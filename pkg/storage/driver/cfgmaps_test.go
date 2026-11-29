@@ -16,6 +16,7 @@ package driver
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -210,4 +211,14 @@ func TestConfigMapDelete(t *testing.T) {
 	assert.Equalf(t, rel, rls, "Expected {%v}, got {%v}", rel, rls)
 	_, err = cfgmaps.Get(key)
 	assert.ErrorIs(t, err, ErrReleaseNotFound)
+}
+
+
+func TestConfigMapUpdateMissing(t *testing.T) {
+	cfgmaps := newTestFixtureCfgMaps(t)
+	rel := releaseStub("missing", 1, "default", common.StatusDeployed)
+	err := cfgmaps.Update("sh.helm.release.v1.missing.v1", rel)
+	if !errors.Is(err, ErrReleaseNotFound) {
+		t.Fatalf("expected ErrReleaseNotFound, got %v", err)
+	}
 }

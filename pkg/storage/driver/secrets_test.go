@@ -16,6 +16,7 @@ package driver
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -195,4 +196,14 @@ func TestSecretDelete(t *testing.T) {
 	assert.Equalf(t, rel, rls, "Expected {%v}, got {%v}", rel, rls)
 	_, err = secrets.Get(key)
 	assert.ErrorIs(t, err, ErrReleaseNotFound)
+}
+
+
+func TestSecretUpdateMissing(t *testing.T) {
+	secrets := newTestFixtureSecrets(t)
+	rel := releaseStub("missing", 1, "default", common.StatusDeployed)
+	err := secrets.Update("sh.helm.release.v1.missing.v1", rel)
+	if !errors.Is(err, ErrReleaseNotFound) {
+		t.Fatalf("expected ErrReleaseNotFound, got %v", err)
+	}
 }

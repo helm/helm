@@ -561,3 +561,18 @@ func TestSqlCheckAppliedMigrations(t *testing.T) {
 		assert.Equal(t, c.expectedResult, sqlDriver.checkAlreadyApplied(c.migrationsToApply), "Test case: %v, Expected: %v, Have: %v, Explanation: %v", i, c.expectedResult, !c.expectedResult, c.errorExplanation)
 	}
 }
+
+
+func TestSqlUpdateMissing(t *testing.T) {
+	sqlDriver, mock := newTestFixtureSQL(t)
+	defer sqlDriver.db.Close()
+
+	mock.ExpectExec("UPDATE releases").
+		WillReturnResult(sqlmock.NewResult(0, 0))
+
+	rel := releaseStub("missing", 1, "default", common.StatusDeployed)
+	err := sqlDriver.Update("sh.helm.release.v1.missing.v1", rel)
+	if !errors.Is(err, ErrReleaseNotFound) {
+		t.Fatalf("expected ErrReleaseNotFound, got %v", err)
+	}
+}
