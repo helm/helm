@@ -44,6 +44,7 @@ import (
 	"github.com/oras-project/oras-go/v3/registry/remote/retry"
 	"github.com/oras-project/oras-go/v3/registry/remote/signature"
 	authv2 "oras.land/oras-go/v2/registry/remote/auth"
+	retryv2 "oras.land/oras-go/v2/registry/remote/retry"
 
 	"helm.sh/helm/v4/internal/version"
 	chart "helm.sh/helm/v4/pkg/chart/v2"
@@ -141,7 +142,7 @@ func NewClient(options ...ClientOption) (*Client, error) {
 	}
 	if client.httpClient == nil {
 		client.httpClient = &http.Client{
-			Transport: NewTransport(client.debug),
+			Transport: newTransport(client.debug),
 		}
 	}
 
@@ -657,21 +658,7 @@ func LoginOptPlainText(isPlainText bool) LoginOption {
 }
 
 func ensureTLSConfig(client *auth.Client, setConfig *tls.Config) (*tls.Config, error) {
-	var transport *http.Transport
-
-	switch t := client.Client.Transport.(type) {
-	case *http.Transport:
-		transport = t
-	case *retry.Transport:
-		switch t := t.Base.(type) {
-		case *http.Transport:
-			transport = t
-		case *LoggingTransport:
-			if t, ok := t.RoundTripper.(*http.Transport); ok {
-				transport = t
-			}
-		}
-	}
+	transport := httpTransport(client.Client.Transport)
 
 	if transport == nil {
 		// we don't know how to access the http.Transport, most likely the
@@ -692,6 +679,26 @@ func ensureTLSConfig(client *auth.Client, setConfig *tls.Config) (*tls.Config, e
 	transport.CloseIdleConnections()
 
 	return transport.TLSClientConfig, nil
+}
+
+// httpTransport returns the *http.Transport underneath a transport Helm built,
+// or nil if it cannot be reached. The oras-go v2 retry transport is accepted
+// because the exported NewTransport still returns it, so SDK callers may pass
+// it in through ClientOptHTTPClient.
+func httpTransport(rt http.RoundTripper) *http.Transport {
+	switch t := rt.(type) {
+	case *http.Transport:
+		return t
+	case *retry.Transport:
+		return httpTransport(t.Base)
+	case *retryv2.Transport:
+		return httpTransport(t.Base)
+	case *LoggingTransport:
+		if t, ok := t.RoundTripper.(*http.Transport); ok {
+			return t
+		}
+	}
+	return nil
 }
 
 // LoginOptInsecure returns a function that sets the insecure setting on login

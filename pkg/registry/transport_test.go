@@ -29,6 +29,7 @@ import (
 	"github.com/oras-project/oras-go/v3/registry/remote/retry"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	retryv2 "oras.land/oras-go/v2/registry/remote/retry"
 )
 
 var errMockRead = errors.New("mock read error")
@@ -48,13 +49,27 @@ func (*nonClonableTransport) RoundTrip(*http.Request) (*http.Response, error) {
 	return nil, errors.New("never called")
 }
 
-// baseTransport unwraps the transport NewTransport built the retry transport from.
-func baseTransport(t *testing.T, transport *retry.Transport) http.RoundTripper {
+// retryBase returns the transport a v2 or v3 retry transport wraps.
+func retryBase(t *testing.T, transport http.RoundTripper) http.RoundTripper {
 	t.Helper()
-	if logged, ok := transport.Base.(*LoggingTransport); ok {
+	switch rt := transport.(type) {
+	case *retry.Transport:
+		return rt.Base
+	case *retryv2.Transport:
+		return rt.Base
+	}
+	require.Failf(t, "not a retry transport", "got %T", transport)
+	return nil
+}
+
+// baseTransport unwraps the transport a retry transport was built from.
+func baseTransport(t *testing.T, transport http.RoundTripper) http.RoundTripper {
+	t.Helper()
+	base := retryBase(t, transport)
+	if logged, ok := base.(*LoggingTransport); ok {
 		return logged.RoundTripper
 	}
-	return transport.Base
+	return base
 }
 
 func Test_isPrintableContentType(t *testing.T) {
@@ -421,33 +436,55 @@ func Test_NewTransport(t *testing.T) {
 		{name: "replaced default transport, debug", debug: true, installed: &nonClonableTransport{}},
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			http.DefaultTransport = tt.installed
+	// NewTransport is exported and keeps the oras-go v2 return type for SDK
+	// source compatibility; newTransport is what the client uses.
+	constructors := []struct {
+		name  string
+		build func(debug bool) http.RoundTripper
+		want  http.RoundTripper
+	}{
+		{
+			name:  "NewTransport (v2)",
+			build: func(debug bool) http.RoundTripper { return NewTransport(debug) },
+			want:  &retryv2.Transport{},
+		},
+		{
+			name:  "newTransport (v3)",
+			build: func(debug bool) http.RoundTripper { return newTransport(debug) },
+			want:  &retry.Transport{},
+		},
+	}
 
-			transport := NewTransport(tt.debug)
-			base := baseTransport(t, transport)
+	for _, ctor := range constructors {
+		for _, tt := range tests {
+			t.Run(ctor.name+"/"+tt.name, func(t *testing.T) {
+				http.DefaultTransport = tt.installed
 
-			if tt.debug {
-				_, ok := transport.Base.(*LoggingTransport)
-				require.True(t, ok, "expected the transport to be wrapped for debug output, got %T", transport.Base)
-			}
+				transport := ctor.build(tt.debug)
+				assert.IsType(t, ctor.want, transport)
+				base := baseTransport(t, transport)
 
-			assert.NotSame(t, tt.installed, base, "the process-wide default transport must not be handed out")
+				if tt.debug {
+					_, ok := retryBase(t, transport).(*LoggingTransport)
+					require.True(t, ok, "expected the transport to be wrapped for debug output, got %T", retryBase(t, transport))
+				}
 
-			httpTransport, ok := base.(*http.Transport)
-			require.True(t, ok, "TLS settings can only be applied to an *http.Transport, got %T", base)
+				assert.NotSame(t, tt.installed, base, "the process-wide default transport must not be handed out")
 
-			conf := &tls.Config{InsecureSkipVerify: true}
-			_, err := ensureTLSConfig(&auth.Client{Client: &http.Client{Transport: transport}}, conf)
-			require.NoError(t, err, "TLS settings should be applicable to a Helm registry transport")
-			assert.Same(t, conf, httpTransport.TLSClientConfig)
+				inner, ok := base.(*http.Transport)
+				require.True(t, ok, "TLS settings can only be applied to an *http.Transport, got %T", base)
 
-			if shared, ok := tt.installed.(*http.Transport); ok {
-				assert.NotSame(t, conf, shared.TLSClientConfig,
-					"configuring Helm's transport must not reach the process-wide default transport")
-			}
-		})
+				conf := &tls.Config{InsecureSkipVerify: true}
+				_, err := ensureTLSConfig(&auth.Client{Client: &http.Client{Transport: transport}}, conf)
+				require.NoError(t, err, "TLS settings should be applicable to a Helm registry transport")
+				assert.Same(t, conf, inner.TLSClientConfig)
+
+				if shared, ok := tt.installed.(*http.Transport); ok {
+					assert.NotSame(t, conf, shared.TLSClientConfig,
+						"configuring Helm's transport must not reach the process-wide default transport")
+				}
+			})
+		}
 	}
 }
 
