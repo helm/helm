@@ -352,12 +352,12 @@ func TestSqlUpdate(t *testing.T) {
 					sqlCustomLabelsTableKeyColumn,
 					sqlCustomLabelsTableValueColumn,
 				)
-				mock.MatchExpectationsInOrder(false)
-				for k, v := range filterSystemLabels(rel.Labels) {
-					mock.ExpectExec(regexp.QuoteMeta(insertLabelsQuery)).
-						WithArgs(key, namespace, k, v).
-						WillReturnResult(sqlmock.NewResult(0, 1))
-				}
+				mock.ExpectExec(regexp.QuoteMeta(insertLabelsQuery)).
+					WithArgs(key, namespace, "key1", "val1").
+					WillReturnResult(sqlmock.NewResult(0, 1))
+				mock.ExpectExec(regexp.QuoteMeta(insertLabelsQuery)).
+					WithArgs(key, namespace, "key2", "val2").
+					WillReturnResult(sqlmock.NewResult(0, 1))
 				mock.ExpectCommit()
 			}
 

@@ -650,7 +650,13 @@ func (s *SQL) Update(key string, rel release.Releaser) error {
 		return err
 	}
 
-	for k, v := range filterSystemLabels(rls.Labels) {
+	labels := filterSystemLabels(rls.Labels)
+	labelKeys := make([]string, 0, len(labels))
+	for k := range labels {
+		labelKeys = append(labelKeys, k)
+	}
+	sort.Strings(labelKeys)
+	for _, k := range labelKeys {
 		insertLabelsQuery, args, err := s.statementBuilder.
 			Insert(sqlCustomLabelsTableName).
 			Columns(
@@ -663,7 +669,7 @@ func (s *SQL) Update(key string, rel release.Releaser) error {
 				key,
 				namespace,
 				k,
-				v,
+				labels[k],
 			).ToSql()
 		if err != nil {
 			transaction.Rollback()
