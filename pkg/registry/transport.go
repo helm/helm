@@ -56,9 +56,10 @@ type LoggingTransport struct {
 
 // NewTransport creates and returns a new instance of LoggingTransport
 //
-// It keeps returning the oras-go v2 retry transport for SDK source
-// compatibility. The registry client itself uses the oras-go v3 retry
-// transport.
+// Deprecated: NewTransport returns the oras-go v2 retry transport, which the
+// registry client no longer uses; it builds its own oras-go v3 transport. It
+// is kept only for source compatibility. To supply a custom transport, pass an
+// http.Client with any http.RoundTripper to ClientOptHTTPClient.
 func NewTransport(debug bool) *retryv2.Transport {
 	return retryv2.NewTransport(baseRoundTripper(debug))
 }
