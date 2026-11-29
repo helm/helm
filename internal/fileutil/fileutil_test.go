@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -48,6 +49,32 @@ func TestAtomicWriteFile(t *testing.T) {
 	require.NoError(t, err)
 
 	require.Equal(t, mode, gotinfo.Mode())
+}
+
+func TestAtomicWriteFile_RelativeFilename(t *testing.T) {
+	dir := t.TempDir()
+	originalDir, err := os.Getwd()
+	require.NoError(t, err)
+	require.NoError(t, os.Chdir(dir))
+	t.Cleanup(func() {
+		require.NoError(t, os.Chdir(originalDir))
+	})
+
+	missingTempDir := filepath.Join(dir, "missing-temp-dir")
+	if runtime.GOOS == "windows" {
+		for _, key := range []string{"TMP", "TEMP", "USERPROFILE"} {
+			t.Setenv(key, missingTempDir)
+		}
+	} else {
+		t.Setenv("TMPDIR", missingTempDir)
+	}
+
+	const filename = "relative-file"
+	require.NoError(t, AtomicWriteFile(filename, bytes.NewReader([]byte("content")), 0o644))
+
+	got, err := os.ReadFile(filename)
+	require.NoError(t, err)
+	require.Equal(t, "content", string(got))
 }
 
 // TestAtomicWriteFile_CreateTempError tests the error path when os.CreateTemp fails
