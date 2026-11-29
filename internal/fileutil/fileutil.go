@@ -27,7 +27,12 @@ import (
 // AtomicWriteFile atomically (as atomic as os.Rename allows) writes a file to a
 // disk.
 func AtomicWriteFile(filename string, reader io.Reader, mode os.FileMode) error {
-	tempFile, err := os.CreateTemp(filepath.Dir(filename), "")
+	tempDir, pattern := filepath.Split(filename)
+	if tempDir == "" {
+		tempDir = "."
+	}
+
+	tempFile, err := os.CreateTemp(tempDir, pattern)
 	if err != nil {
 		return err
 	}
