@@ -417,6 +417,16 @@ func (s *scriptedStatusWatcher) Watch(ctx context.Context, _ object.ObjMetadataS
 	return ch
 }
 
+// failingRESTMapper fails every REST mapping with err.
+type failingRESTMapper struct {
+	meta.RESTMapper
+	err error
+}
+
+func (m failingRESTMapper) RESTMapping(schema.GroupKind, ...string) (*meta.RESTMapping, error) {
+	return nil, m.err
+}
+
 // TestStatusWaitForDeleteInformerSync deterministically covers the informer
 // initialization window at the root of #32261: every watched resource reports
 // UnknownStatus until the watcher's caches sync, and the Sync event can be
@@ -426,8 +436,10 @@ func (s *scriptedStatusWatcher) Watch(ctx context.Context, _ object.ObjMetadataS
 // still complete promptly (#32214). The Sync event also never arrives while an
 // informer keeps retrying a failed initial list, so resources that are gone
 // must complete without it, and one that still exists must not. A kind with no
-// REST mapping, such as one whose CRD was deleted with it, counts as gone. A
-// timer recheck retries failed lookups and covers waits with no events at all.
+// REST mapping, such as one whose CRD was deleted with it, counts as gone, but
+// any other lookup or mapping error, Forbidden included, does not. The first
+// lookup round covers waits with no events at all, and a timer recheck retries
+// failed lookups.
 func TestStatusWaitForDeleteInformerSync(t *testing.T) {
 	t.Parallel()
 	timeout := time.Second
@@ -458,9 +470,11 @@ func TestStatusWaitForDeleteInformerSync(t *testing.T) {
 		unsynced         string
 		createUnsynced   bool
 		unmappedUnsynced bool
-		failGets         bool
+		getErr           error
+		mapErr           error
 		failFirstGet     bool
 		recheck          time.Duration
+		delay            time.Duration
 		events           func(id object.ObjMetadata) []event.Event
 		expectErrs       []string
 		expectPrompt     bool
@@ -491,12 +505,28 @@ func TestStatusWaitForDeleteInformerSync(t *testing.T) {
 			expectPrompt: true,
 		},
 		{
-			name:     "lookup errors do not confirm deletion",
-			failGets: true,
+			name:   "lookup errors do not confirm deletion",
+			getErr: errors.New("transient apiserver error"),
 			events: func(_ object.ObjMetadata) []event.Event {
 				return []event.Event{{Type: event.SyncEvent}}
 			},
 			expectErrs: []string{"resource Pod/ns/current-pod not confirmed deleted. status: Unknown, last lookup error: transient apiserver error", "context deadline exceeded"},
+		},
+		{
+			name:   "forbidden lookups do not confirm deletion",
+			getErr: apierrors.NewForbidden(v1.Resource("pods"), "current-pod", errors.New("access denied")),
+			events: func(_ object.ObjMetadata) []event.Event {
+				return []event.Event{{Type: event.SyncEvent}}
+			},
+			expectErrs: []string{`resource Pod/ns/current-pod not confirmed deleted. status: Unknown, last lookup error: pods "current-pod" is forbidden`, "context deadline exceeded"},
+		},
+		{
+			name:   "mapping errors do not confirm deletion",
+			mapErr: errors.New("discovery unavailable"),
+			events: func(_ object.ObjMetadata) []event.Event {
+				return []event.Event{{Type: event.SyncEvent}}
+			},
+			expectErrs: []string{"resource Pod/ns/current-pod not confirmed deleted. status: Unknown, last lookup error: discovery unavailable", "context deadline exceeded"},
 		},
 		{
 			name: "resource reported NotFound completes promptly without the Sync event",
@@ -543,11 +573,24 @@ func TestStatusWaitForDeleteInformerSync(t *testing.T) {
 			expectGets: 1,
 		},
 		{
-			name: "absent resource with no watcher event completes on a recheck",
+			// The pod is confirmed absent while Unknown, then reported again
+			// while the job is still being deleted.
+			name:           "resource reported again after it was confirmed absent does not complete",
+			unsynced:       jobNoStatusManifest,
+			createUnsynced: true,
+			delay:          300 * time.Millisecond,
+			events: func(id object.ObjMetadata) []event.Event {
+				jobID := object.ObjMetadata{Namespace: "qual", Name: "test", GroupKind: schema.GroupKind{Group: "batch", Kind: "Job"}}
+				return []event.Event{current(id), notFound(jobID)}
+			},
+			expectErrs: []string{"resource Pod/ns/current-pod still exists. status: Current", "context deadline exceeded"},
+		},
+		{
+			name: "absent resource completes without any watcher event",
 			events: func(_ object.ObjMetadata) []event.Event {
 				return nil
 			},
-			recheck:      50 * time.Millisecond,
+			recheck:      time.Hour,
 			expectPrompt: true,
 		},
 		{
@@ -584,6 +627,9 @@ func TestStatusWaitForDeleteInformerSync(t *testing.T) {
 				client:                fakeClient,
 				deleteRecheckInterval: tt.recheck,
 			}
+			if tt.mapErr != nil {
+				statusWaiter.restMapper = failingRESTMapper{RESTMapper: fakeMapper, err: tt.mapErr}
+			}
 			statusWaiter.SetLogger(slog.Default().Handler())
 			manifests := []string{podCurrentManifest}
 			if tt.unsynced != "" {
@@ -599,9 +645,9 @@ func TestStatusWaitForDeleteInformerSync(t *testing.T) {
 				other := objs[1].(*unstructured.Unstructured)
 				require.NoError(t, fakeClient.Tracker().Create(getGVR(t, fakeMapper, other), other, other.GetNamespace()))
 			}
-			if tt.failGets {
+			if tt.getErr != nil {
 				fakeClient.PrependReactor("get", "pods", func(_ clienttesting.Action) (bool, runtime.Object, error) {
-					return true, nil, errors.New("transient apiserver error")
+					return true, nil, tt.getErr
 				})
 			}
 			if tt.failFirstGet {
@@ -615,7 +661,7 @@ func TestStatusWaitForDeleteInformerSync(t *testing.T) {
 			}
 			id, err := object.RuntimeToObjMeta(u)
 			require.NoError(t, err)
-			sw := &scriptedStatusWatcher{events: tt.events(id)}
+			sw := &scriptedStatusWatcher{events: tt.events(id), delay: tt.delay}
 			resourceList := getResourceListFromRuntimeObjs(t, c, objs)
 
 			ctx, cancel := context.WithTimeout(context.Background(), timeout)
