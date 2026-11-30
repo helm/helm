@@ -58,6 +58,11 @@ storing semantic versions, Helm adopts the convention of changing plus (+) to
 an underscore (_) in chart version tags when pushing to a registry and back to
 a plus (+) when pulling from a registry.`
 
+// loginPlaceholderRepository is appended to a registry host to look up its
+// registries.conf and certs.d settings, because Configs.RegistryProperties only
+// accepts a reference that names a repository.
+const loginPlaceholderRepository = "helm-registry-login"
+
 type (
 	// RemoteClient shadows the ORAS remote.Client interface
 	// (hiding the ORAS type from Helm client visibility)
@@ -80,9 +85,12 @@ type (
 		credentialsStore   credentials.Store
 		httpClient         *http.Client
 		plainHTTP          bool
-		// containers holds the container ecosystem config stack and the
-		// settings that control how it is loaded and enforced.
-		containers containersConfig
+		// containers holds the loaded container ecosystem config stack; it is
+		// nil unless ClientOptContainersConfig(true) was used.
+		containers *containersConfig
+		// containersOpts holds the settings that control how the container
+		// ecosystem config stack is loaded and enforced.
+		containersOpts containersOptions
 		// tls holds TLS settings from client and login options, applied on
 		// top of registries.conf and certs.d.
 		tls              tlsOverrides
@@ -90,24 +98,25 @@ type (
 		customHTTPClient bool // true when ClientOptHTTPClient, ClientOptAuthorizer or LoginOptTLSClientConfigFromConfig was used
 	}
 
-	// containersConfig holds the container ecosystem config stack: Docker
-	// config.json, containers auth.json, registries.conf, certs.d, policy.json
-	// and registries.d.
-	containersConfig struct {
-		// enabled loads the config stack; Docker config.json credentials are
-		// used either way.
-		enabled               bool
+	// containersOptions holds the settings for the container ecosystem config
+	// stack. They have no effect unless the stack is enabled.
+	containersOptions struct {
 		policyEnforcement     bool
 		signatureVerification bool
 		// registriesConfigPath overrides the registries.conf path; empty means
 		// the container ecosystem default search locations are used. Test-only.
 		registriesConfigPath string
-		// policyConfigPath overrides the containers-policy.json path; empty
+		// policyJSONPath overrides the containers-policy.json path; empty
 		// means the default search locations are used. Test-only.
-		policyConfigPath string
+		policyJSONPath string
+	}
 
-		// configs is the loaded config stack; it is empty when the stack is
-		// disabled or failed to load.
+	// containersConfig holds the container ecosystem config stack: Docker
+	// config.json, containers auth.json, registries.conf, certs.d, policy.json
+	// and registries.d.
+	containersConfig struct {
+		// configs is the loaded config stack; it is empty when the stack
+		// failed to load.
 		configs         *remoteconfig.Configs
 		policyEvaluator *policy.Evaluator
 		// loadErr is the error from loading the config stack, returned by
@@ -162,7 +171,7 @@ func NewClient(options ...ClientOption) (*Client, error) {
 	// fallback for Helm's own credentials, as it was with oras-go v2.
 	configs := &remoteconfig.Configs{}
 	var credStore credentials.Store = helmStore
-	if !client.containers.enabled {
+	if client.containers == nil {
 		if dockerStore, err := credentials.NewStoreFromDocker(storeOptions); err == nil {
 			credStore = credentials.NewStoreWithFallbacks(helmStore, dockerStore)
 		}
@@ -174,8 +183,8 @@ func NewClient(options ...ClientOption) (*Client, error) {
 		// (empty means default search); all other config files always resolve to
 		// their default locations.
 		loaderOpts := remoteconfig.LoadConfigsOptions{
-			RegistriesConfigPath: client.containers.registriesConfigPath,
-			PolicyConfigPath:     client.containers.policyConfigPath,
+			RegistriesConfigPath: client.containersOpts.registriesConfigPath,
+			PolicyConfigPath:     client.containersOpts.policyJSONPath,
 		}
 		// A config file that exists but cannot be parsed must not break commands
 		// that never contact a registry, so the error is kept and returned by the
@@ -189,8 +198,8 @@ func NewClient(options ...ClientOption) (*Client, error) {
 
 		// policy.json is written for container images, so it is only enforced on
 		// charts when the caller opts in.
-		if (client.containers.policyEnforcement || client.containers.signatureVerification) && configs.PolicyConfig != nil {
-			evaluator, err := newPolicyEvaluator(configs, client.containers.signatureVerification)
+		if (client.containersOpts.policyEnforcement || client.containersOpts.signatureVerification) && configs.PolicyConfig != nil {
+			evaluator, err := newPolicyEvaluator(configs, client.containersOpts.signatureVerification)
 			if err != nil {
 				return nil, fmt.Errorf("failed to build policy evaluator: %w", err)
 			}
@@ -203,8 +212,8 @@ func NewClient(options ...ClientOption) (*Client, error) {
 		if configStore, err := configs.CredentialStore(storeOptions); err == nil {
 			credStore = credentials.NewStoreWithFallbacks(helmStore, configStore)
 		}
+		client.containers.configs = configs
 	}
-	client.containers.configs = configs
 
 	// Build the ClientBuilder used by the config-driven repository creation path.
 	var logger *slog.Logger
@@ -221,7 +230,7 @@ func NewClient(options ...ClientOption) (*Client, error) {
 	builder.BaseTransport = defaultTransport()
 	builder.UserAgent = version.GetUserAgent()
 	builder.Logger = logger
-	builder.PolicyEvaluator = client.containers.policyEvaluator
+	builder.PolicyEvaluator = client.policyEvaluator()
 	// The builder's default factory allocates a new cache for every client
 	// it builds, and a client is built per operation, so share one cache to
 	// reuse tokens across operations. A nil cache disables caching.
@@ -257,6 +266,33 @@ func NewClient(options ...ClientOption) (*Client, error) {
 	return client, nil
 }
 
+// registryConfigs returns the loaded container ecosystem config stack, or an
+// empty one (no mirrors, rewrites, certs.d or policy) when it is disabled.
+func (c *Client) registryConfigs() *remoteconfig.Configs {
+	if c.containers == nil || c.containers.configs == nil {
+		return &remoteconfig.Configs{}
+	}
+	return c.containers.configs
+}
+
+// policyEvaluator returns the policy.json evaluator, or nil when the policy is
+// not enforced.
+func (c *Client) policyEvaluator() *policy.Evaluator {
+	if c.containers == nil {
+		return nil
+	}
+	return c.containers.policyEvaluator
+}
+
+// containersLoadErr returns the error from loading the container ecosystem
+// config stack, if any.
+func (c *Client) containersLoadErr() error {
+	if c.containers == nil {
+		return nil
+	}
+	return c.containers.loadErr
+}
+
 // applyOverrides applies client-level CLI flag overrides to registry properties.
 func (c *Client) applyOverrides(props *properties.Registry) {
 	if c.plainHTTP {
@@ -284,8 +320,8 @@ func (c *Client) applyOverrides(props *properties.Registry) {
 // used: registry properties are resolved from registries.conf and certs.d, CLI
 // overrides are applied, and the repository is built via ClientBuilder.NewRepository.
 func (c *Client) newRepository(ref string) (*remote.Repository, error) {
-	if c.containers.loadErr != nil {
-		return nil, c.containers.loadErr
+	if err := c.containersLoadErr(); err != nil {
+		return nil, err
 	}
 	if c.customHTTPClient {
 		// Legacy path: use c.authorizer directly (preserves custom TLS transport).
@@ -305,11 +341,11 @@ func (c *Client) newRepository(ref string) (*remote.Repository, error) {
 		} else {
 			repo.Registry.Client = c.authorizer
 		}
-		repo.Registry.Policy = c.containers.policyEvaluator
+		repo.Registry.Policy = c.policyEvaluator()
 		return repo, nil
 	}
 	// Config-driven path: resolve properties from registries.conf, certs.d, etc.
-	props, err := c.containers.configs.RegistryProperties(ref)
+	props, err := c.registryConfigs().RegistryProperties(ref)
 	if err != nil {
 		return nil, err
 	}
@@ -333,11 +369,6 @@ func newPolicyEvaluator(configs *remoteconfig.Configs, signatureVerification boo
 	return configs.PolicyEvaluator(opts...)
 }
 
-// loginPlaceholderRepository is appended to a registry host to look up its
-// registries.conf and certs.d settings, because Configs.RegistryProperties only
-// accepts a reference that names a repository.
-const loginPlaceholderRepository = "helm-registry-login"
-
 // newRegistry creates a configured remote.Registry for Login.
 //
 // ref is a registry host optionally followed by a namespace path. The
@@ -346,14 +377,14 @@ const loginPlaceholderRepository = "helm-registry-login"
 // registry's Reference names the canonical registry and namespace the
 // credential is verified against and stored under.
 func (c *Client) newRegistry(ref string) (*remote.Registry, error) {
-	if c.containers.loadErr != nil {
-		return nil, c.containers.loadErr
+	if err := c.containersLoadErr(); err != nil {
+		return nil, err
 	}
 	if c.customHTTPClient {
 		// Legacy path: use c.authorizer directly. registryAuthorizer is not
 		// used here because remote.Login only accepts an *auth.Client.
 		target := ref
-		if rc := c.containers.configs.RegistriesConfig; rc != nil {
+		if rc := c.registryConfigs().RegistriesConfig; rc != nil {
 			target = rc.RewriteReference(ref)
 		}
 		host, namespace, _ := strings.Cut(target, "/")
@@ -393,7 +424,7 @@ func (c *Client) newRegistry(ref string) (*remote.Registry, error) {
 // references naming it, is cleared: a login has no references to re-root.
 func (c *Client) loginProperties(ref string) (*properties.Registry, error) {
 	if strings.Contains(ref, "/") {
-		props, err := c.containers.configs.RegistryProperties(ref)
+		props, err := c.registryConfigs().RegistryProperties(ref)
 		if err != nil {
 			return nil, err
 		}
@@ -401,7 +432,7 @@ func (c *Client) loginProperties(ref string) (*properties.Registry, error) {
 		return props, nil
 	}
 	probe := ref + "/" + loginPlaceholderRepository
-	if rc := c.containers.configs.RegistriesConfig; rc != nil {
+	if rc := c.registryConfigs().RegistriesConfig; rc != nil {
 		if rc.IsBlocked(ref) {
 			return nil, fmt.Errorf("%w: %s", remoteconfig.ErrRegistryBlocked, ref)
 		}
@@ -411,7 +442,7 @@ func (c *Client) loginProperties(ref string) (*properties.Registry, error) {
 			return nil, fmt.Errorf("registries.conf has a rule for %q, which Helm uses to look up the settings for %q", probe, ref)
 		}
 	}
-	props, err := c.containers.configs.RegistryProperties(probe)
+	props, err := c.registryConfigs().RegistryProperties(probe)
 	if err != nil {
 		return nil, err
 	}
@@ -521,7 +552,11 @@ func ClientOptPlainHTTP() ClientOption {
 // signature verification have no effect unless it is enabled.
 func ClientOptContainersConfig(enabled bool) ClientOption {
 	return func(c *Client) {
-		c.containers.enabled = enabled
+		if !enabled {
+			c.containers = nil
+		} else if c.containers == nil {
+			c.containers = &containersConfig{}
+		}
 	}
 }
 
@@ -532,7 +567,7 @@ func ClientOptContainersConfig(enabled bool) ClientOption {
 // charts unless signature verification is also enabled.
 func ClientOptPolicyEnforcement(enabled bool) ClientOption {
 	return func(c *Client) {
-		c.containers.policyEnforcement = enabled
+		c.containersOpts.policyEnforcement = enabled
 	}
 }
 
@@ -541,7 +576,7 @@ func ClientOptPolicyEnforcement(enabled bool) ClientOption {
 // Enabling it also enforces the containers-policy.json trust policy.
 func ClientOptSignatureVerification(enabled bool) ClientOption {
 	return func(c *Client) {
-		c.containers.signatureVerification = enabled
+		c.containersOpts.signatureVerification = enabled
 	}
 }
 
@@ -573,15 +608,15 @@ func ClientOptInsecureSkipVerifyTLS(insecure bool) ClientOption {
 // container ecosystem default search locations.
 func withRegistriesConfigPath(path string) ClientOption {
 	return func(c *Client) {
-		c.containers.registriesConfigPath = path
+		c.containersOpts.registriesConfigPath = path
 	}
 }
 
-// withPolicyConfigPath overrides the containers-policy.json path. Like
+// withPolicyJSONPath overrides the containers-policy.json path. Like
 // withRegistriesConfigPath, it exists only for hermetic tests.
-func withPolicyConfigPath(path string) ClientOption {
+func withPolicyJSONPath(path string) ClientOption {
 	return func(c *Client) {
-		c.containers.policyConfigPath = path
+		c.containersOpts.policyJSONPath = path
 	}
 }
 
@@ -793,14 +828,14 @@ func (c *Client) Logout(host string, opts ...LogoutOption) error {
 	for _, opt := range opts {
 		opt(operation)
 	}
-	if c.containers.loadErr != nil {
-		return c.containers.loadErr
+	if err := c.containersLoadErr(); err != nil {
+		return err
 	}
 
 	// Apply the registries.conf Location rewrite to the full input, matching
 	// Login, since a rule may be scoped to a repository path.
-	if c.containers.configs != nil && c.containers.configs.RegistriesConfig != nil {
-		host = c.containers.configs.RegistriesConfig.RewriteReference(host)
+	if rc := c.registryConfigs().RegistriesConfig; rc != nil {
+		host = rc.RewriteReference(host)
 	}
 
 	// remote.Logout removes the namespaced key for a "host/namespace" input,

@@ -48,7 +48,7 @@ func TestPush_PolicyScopes(t *testing.T) {
 		ClientOptPlainHTTP(),
 		ClientOptContainersConfig(true),
 		ClientOptPolicyEnforcement(true),
-		withPolicyConfigPath(policyPath),
+		withPolicyJSONPath(policyPath),
 	)
 	require.NoError(t, err)
 

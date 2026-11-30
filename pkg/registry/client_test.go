@@ -902,14 +902,12 @@ func TestNewClient_ContainersConfigDisabled(t *testing.T) {
 		ClientOptCredentialsFile(filepath.Join(t.TempDir(), "config.json")),
 		ClientOptPolicyEnforcement(true),
 		withRegistriesConfigPath(writeRegistriesConf(t, "[[registry]\nnot valid toml")),
-		withPolicyConfigPath(policyPath),
+		withPolicyJSONPath(policyPath),
 	)
 	require.NoError(t, err)
-	require.NoError(t, c.containers.loadErr, "config files must not be read when disabled")
-	require.Nil(t, c.containers.configs.RegistriesConfig)
-	require.Nil(t, c.containers.configs.PolicyConfig)
-	require.Empty(t, c.containers.configs.CertsDirPaths)
-	require.Nil(t, c.containers.policyEvaluator, "policy must not be enforced when disabled")
+	require.Nil(t, c.containers, "config files must not be read when disabled")
+	require.Nil(t, c.policyEvaluator(), "policy must not be enforced when disabled")
+	require.Nil(t, c.builder.PolicyEvaluator, "policy must not be enforced when disabled")
 }
 
 func TestNewClient_PolicyEnforcement(t *testing.T) {
@@ -934,12 +932,12 @@ func TestNewClient_PolicyEnforcement(t *testing.T) {
 				ClientOptWriter(io.Discard),
 				ClientOptCredentialsFile(filepath.Join(t.TempDir(), "config.json")),
 				ClientOptContainersConfig(true),
-				withPolicyConfigPath(policyPath),
+				withPolicyJSONPath(policyPath),
 			}, tt.options...)
 			c, err := NewClient(options...)
 			require.NoError(t, err)
 
-			require.Equal(t, tt.wantEvaluator, c.containers.policyEvaluator != nil)
+			require.Equal(t, tt.wantEvaluator, c.policyEvaluator() != nil)
 			require.Equal(t, tt.wantEvaluator, c.builder.PolicyEvaluator != nil)
 		})
 	}
