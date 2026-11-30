@@ -274,9 +274,11 @@ func (i IndexFile) WriteJSONFile(dest string, mode os.FileMode) error {
 func (i *IndexFile) Merge(f *IndexFile) {
 	for _, cvs := range f.Entries {
 		for _, cv := range cvs {
-			if !i.Has(cv.Name, cv.Version) {
-				e := i.Entries[cv.Name]
-				i.Entries[cv.Name] = append(e, cv)
+			entries := i.Entries[cv.Name]
+			if !slices.ContainsFunc(entries, func(entry *ChartVersion) bool {
+				return entry.Version == cv.Version
+			}) {
+				i.Entries[cv.Name] = append(entries, cv)
 			}
 		}
 	}
