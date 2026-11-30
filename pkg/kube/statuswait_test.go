@@ -2278,3 +2278,30 @@ func TestStatusWaitForDeleteConfirmsLastUnknownOnEvent(t *testing.T) {
 		})
 	}
 }
+
+// TestStatusWaitForDeleteClusterScopedLookup covers a cluster-scoped resource
+// whose identifier carries a namespace, as a ResourceList built by hand can.
+// Its lookup must not be namespaced: the 404 from a namespaced path would
+// confirm a deletion that never happened.
+func TestStatusWaitForDeleteClusterScopedLookup(t *testing.T) {
+	t.Parallel()
+	timeout := time.Second
+	fakeClient := dynamicfake.NewSimpleDynamicClient(scheme.Scheme)
+	clusterRoleGVK := schema.GroupVersion{Group: "rbac.authorization.k8s.io", Version: "v1"}.WithKind("ClusterRole")
+	mapper := meta.NewDefaultRESTMapper([]schema.GroupVersion{clusterRoleGVK.GroupVersion()})
+	mapper.Add(clusterRoleGVK, meta.RESTScopeRoot)
+	statusWaiter := statusWaiter{restMapper: mapper, client: fakeClient}
+	statusWaiter.SetLogger(slog.Default().Handler())
+	clusterRole := getRuntimeObjFromManifests(t, []string{clusterRoleManifest})[0].(*unstructured.Unstructured)
+	require.NoError(t, fakeClient.Tracker().Create(getGVR(t, mapper, clusterRole), clusterRole, ""))
+	withNamespace := clusterRole.DeepCopy()
+	withNamespace.SetNamespace("ns")
+
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	start := time.Now()
+	err := statusWaiter.waitForDelete(ctx, ResourceList{{Object: withNamespace}}, &scriptedStatusWatcher{})
+	elapsed := time.Since(start)
+	require.ErrorContains(t, err, "context deadline exceeded")
+	assert.GreaterOrEqual(t, elapsed, timeout/2, "delete wait completed for a cluster-scoped resource that still exists")
+}

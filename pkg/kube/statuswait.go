@@ -451,7 +451,13 @@ func (w *statusWaiter) isResourceGone(ctx context.Context, id object.ObjMetadata
 		w.Logger().Debug("unable to map resource to confirm deletion", "namespace", id.Namespace, "name", id.Name, "kind", id.GroupKind.Kind, "error", err)
 		return false
 	}
-	_, err = w.client.Resource(mapping.Resource).Namespace(id.Namespace).Get(ctx, id.Name, metav1.GetOptions{})
+	// A cluster-scoped identifier can still carry a namespace when the caller
+	// built the ResourceList by hand, and a namespaced path would 404.
+	var client dynamic.ResourceInterface = w.client.Resource(mapping.Resource)
+	if mapping.Scope.Name() == meta.RESTScopeNameNamespace {
+		client = w.client.Resource(mapping.Resource).Namespace(id.Namespace)
+	}
+	_, err = client.Get(ctx, id.Name, metav1.GetOptions{})
 	if err != nil && !apierrors.IsNotFound(err) {
 		w.Logger().Debug("unable to confirm resource deletion", "namespace", id.Namespace, "name", id.Name, "kind", id.GroupKind.Kind, "error", err)
 	}
