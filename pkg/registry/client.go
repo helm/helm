@@ -851,11 +851,21 @@ func (c *Client) ValidateReference(ref, version string, u *url.URL) (string, *ur
 		return "", nil, err
 	}
 
+	// OCI tags cannot contain a plus (+) sign, so the build metadata of a chart
+	// version is stored with an underscore (_) in its place.
+	// See https://github.com/helm/helm/issues/10166
+	refVersion := registryReference.Tag
+	if v := strings.ReplaceAll(refVersion, "_", "+"); v != refVersion {
+		if _, err := semver.NewVersion(v); err == nil {
+			refVersion = v
+		}
+	}
+
 	if version == "" {
 		// Use OCI URI tag as default
-		version = registryReference.Tag
-	} else if registryReference.Tag != "" && registryReference.Tag != version {
-		return "", nil, fmt.Errorf("chart reference and version mismatch: %s is not %s", version, registryReference.Tag)
+		version = refVersion
+	} else if registryReference.Tag != "" && registryReference.Tag != version && refVersion != version {
+		return "", nil, fmt.Errorf("chart reference and version mismatch: %s is not %s", version, refVersion)
 	}
 
 	if registryReference.Digest != "" {
@@ -866,7 +876,7 @@ func (c *Client) ValidateReference(ref, version string, u *url.URL) (string, *ur
 		u.Path = fmt.Sprintf("%s@%s", registryReference.Repository, registryReference.Digest)
 
 		// Validate the tag if it was specified
-		path := registryReference.Registry + "/" + registryReference.Repository + ":" + version
+		path := registryReference.Registry + "/" + registryReference.Repository + ":" + strings.ReplaceAll(version, "+", "_")
 		desc, err := c.Resolve(path)
 		if err != nil {
 			// The resource does not have to be tagged when digest is specified
