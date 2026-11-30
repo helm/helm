@@ -473,7 +473,7 @@ func TestStatusWaitForDeleteInformerSync(t *testing.T) {
 			events: func(_ object.ObjMetadata) []event.Event {
 				return []event.Event{{Type: event.SyncEvent}}
 			},
-			expectErrs: []string{"context deadline exceeded"},
+			expectErrs: []string{"resource Pod/ns/current-pod not confirmed deleted. status: Unknown", "context deadline exceeded"},
 		},
 		{
 			name:         "status event delivered after sync does not complete",
@@ -496,7 +496,7 @@ func TestStatusWaitForDeleteInformerSync(t *testing.T) {
 			events: func(_ object.ObjMetadata) []event.Event {
 				return []event.Event{{Type: event.SyncEvent}}
 			},
-			expectErrs: []string{"context deadline exceeded"},
+			expectErrs: []string{"resource Pod/ns/current-pod not confirmed deleted. status: Unknown, last lookup error: transient apiserver error", "context deadline exceeded"},
 		},
 		{
 			name: "resource reported NotFound completes promptly without the Sync event",
@@ -520,7 +520,7 @@ func TestStatusWaitForDeleteInformerSync(t *testing.T) {
 			events: func(id object.ObjMetadata) []event.Event {
 				return []event.Event{notFound(id)}
 			},
-			expectErrs: []string{"context deadline exceeded"},
+			expectErrs: []string{"resource Job/qual/test not confirmed deleted. status: Unknown", "context deadline exceeded"},
 		},
 		{
 			name:             "resource whose kind has no REST mapping completes promptly",
@@ -539,7 +539,7 @@ func TestStatusWaitForDeleteInformerSync(t *testing.T) {
 			events: func(_ object.ObjMetadata) []event.Event {
 				return []event.Event{{Type: event.SyncEvent}}
 			},
-			expectErrs: []string{"context deadline exceeded"},
+			expectErrs: []string{"resource Pod/ns/current-pod not confirmed deleted. status: Unknown", "resource Job/qual/test not confirmed deleted. status: Unknown", "context deadline exceeded"},
 			expectGets: 1,
 		},
 		{
@@ -557,7 +557,7 @@ func TestStatusWaitForDeleteInformerSync(t *testing.T) {
 				return nil
 			},
 			recheck:    50 * time.Millisecond,
-			expectErrs: []string{"context deadline exceeded"},
+			expectErrs: []string{"resource Pod/ns/current-pod not confirmed deleted. status: Unknown", "context deadline exceeded"},
 		},
 		{
 			name:         "failed lookup is retried on a recheck",
@@ -2302,6 +2302,7 @@ func TestStatusWaitForDeleteClusterScopedLookup(t *testing.T) {
 	start := time.Now()
 	err := statusWaiter.waitForDelete(ctx, ResourceList{{Object: withNamespace}}, &scriptedStatusWatcher{})
 	elapsed := time.Since(start)
+	require.ErrorContains(t, err, "resource ClusterRole/ns/test-cluster-role not confirmed deleted. status: Unknown")
 	require.ErrorContains(t, err, "context deadline exceeded")
 	assert.GreaterOrEqual(t, elapsed, timeout/2, "delete wait completed for a cluster-scoped resource that still exists")
 }

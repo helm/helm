@@ -190,7 +190,20 @@ func (w *statusWaiter) waitForDelete(ctx context.Context, resourceList ResourceL
 	errs := []error{}
 	for _, id := range resources {
 		rs := statusCollector.ResourceStatuses[id]
-		if rs.Status == status.NotFoundStatus || rs.Status == status.UnknownStatus {
+		if rs.Status == status.NotFoundStatus {
+			continue
+		}
+		// An Unknown resource only counts as deleted once a lookup confirmed it.
+		if rs.Status == status.UnknownStatus {
+			if confirmed.gone(id) {
+				continue
+			}
+			err := fmt.Errorf("resource %s/%s/%s not confirmed deleted. status: %s",
+				rs.Identifier.GroupKind.Kind, rs.Identifier.Namespace, rs.Identifier.Name, rs.Status)
+			if lookupErr := confirmed.lookupError(id); lookupErr != nil {
+				err = fmt.Errorf("%w, last lookup error: %w", err, lookupErr)
+			}
+			errs = append(errs, err)
 			continue
 		}
 		errs = append(errs, fmt.Errorf("resource %s/%s/%s still exists. status: %s, message: %s",
@@ -349,16 +362,21 @@ func (w *statusWaiter) deleteStatusCheck(ctx context.Context, cancel context.Can
 }
 
 // deleteConfirmations records, for each resource looked up, whether the last
-// live lookup confirmed it absent from the cluster. Lookups happen on
-// confirmDeletes' goroutine and the results are read by the collector's event
-// goroutine, so access is guarded, but the lock is never held across a lookup.
+// live lookup confirmed it absent from the cluster and the error it hit, if
+// any. Lookups happen on confirmDeletes' goroutine and the results are read by
+// the collector's event goroutine, so access is guarded, but the lock is never
+// held across a lookup.
 type deleteConfirmations struct {
-	mu   sync.Mutex
-	done map[object.ObjMetadata]bool
+	mu      sync.Mutex
+	done    map[object.ObjMetadata]bool
+	lastErr map[object.ObjMetadata]error
 }
 
 func newDeleteConfirmations() *deleteConfirmations {
-	return &deleteConfirmations{done: map[object.ObjMetadata]bool{}}
+	return &deleteConfirmations{
+		done:    map[object.ObjMetadata]bool{},
+		lastErr: map[object.ObjMetadata]error{},
+	}
 }
 
 func (c *deleteConfirmations) gone(id object.ObjMetadata) bool {
@@ -374,10 +392,17 @@ func (c *deleteConfirmations) looked(id object.ObjMetadata) bool {
 	return ok
 }
 
-func (c *deleteConfirmations) set(id object.ObjMetadata, gone bool) {
+func (c *deleteConfirmations) lookupError(id object.ObjMetadata) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.lastErr[id]
+}
+
+func (c *deleteConfirmations) set(id object.ObjMetadata, gone bool, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.done[id] = gone
+	c.lastErr[id] = err
 }
 
 // confirmDeletes owns the live lookups for a delete wait. It confirms once
@@ -418,8 +443,12 @@ func (w *statusWaiter) confirmDeletes(ctx context.Context, statusCollector *coll
 			if woken && confirmed.looked(rs.Identifier) {
 				break
 			}
-			gone := w.isResourceGone(ctx, rs.Identifier)
-			confirmed.set(rs.Identifier, gone)
+			gone, err := w.isResourceGone(ctx, rs.Identifier)
+			// A lookup cut short by the end of the wait says nothing about the resource.
+			if ctx.Err() != nil {
+				return
+			}
+			confirmed.set(rs.Identifier, gone, err)
 			if !gone {
 				break
 			}
@@ -437,19 +466,20 @@ func (w *statusWaiter) confirmDeletes(ctx context.Context, statusCollector *coll
 }
 
 // isResourceGone reports whether the resource is confirmed absent from the
-// cluster by a live lookup. A kind with no REST mapping can't be looked up and
-// counts as gone; a CRD deleted along with its CRs leaves its kind unmapped.
-// Any other error (including transient API errors) reports false so the wait
-// keeps running; the lookup is retried on the next check.
-func (w *statusWaiter) isResourceGone(ctx context.Context, id object.ObjMetadata) bool {
+// cluster by a live lookup, and the error that kept the lookup from telling.
+// A kind with no REST mapping can't be looked up and counts as gone; a CRD
+// deleted along with its CRs leaves its kind unmapped. Any other error,
+// transient API errors included, reports false so the wait keeps running; the
+// lookup is retried on the next round.
+func (w *statusWaiter) isResourceGone(ctx context.Context, id object.ObjMetadata) (bool, error) {
 	mapping, err := w.restMapper.RESTMapping(id.GroupKind)
 	if meta.IsNoMatchError(err) {
 		w.Logger().Debug("resource kind has no REST mapping, treating it as deleted", "namespace", id.Namespace, "name", id.Name, "kind", id.GroupKind.Kind, "error", err)
-		return true
+		return true, nil
 	}
 	if err != nil {
 		w.Logger().Debug("unable to map resource to confirm deletion", "namespace", id.Namespace, "name", id.Name, "kind", id.GroupKind.Kind, "error", err)
-		return false
+		return false, err
 	}
 	// A cluster-scoped identifier can still carry a namespace when the caller
 	// built the ResourceList by hand, and a namespaced path would 404.
@@ -458,10 +488,13 @@ func (w *statusWaiter) isResourceGone(ctx context.Context, id object.ObjMetadata
 		client = w.client.Resource(mapping.Resource).Namespace(id.Namespace)
 	}
 	_, err = client.Get(ctx, id.Name, metav1.GetOptions{})
-	if err != nil && !apierrors.IsNotFound(err) {
+	if apierrors.IsNotFound(err) {
+		return true, nil
+	}
+	if err != nil {
 		w.Logger().Debug("unable to confirm resource deletion", "namespace", id.Namespace, "name", id.Name, "kind", id.GroupKind.Kind, "error", err)
 	}
-	return apierrors.IsNotFound(err)
+	return false, err
 }
 
 // logFirstNonDesiredResource logs a single resource so the user knows what
