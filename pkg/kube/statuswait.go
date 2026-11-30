@@ -165,6 +165,7 @@ func (w *statusWaiter) waitForDelete(ctx context.Context, resourceList ResourceL
 	statusCollector := collector.NewResourceStatusCollector(resources)
 	confirmed := newDeleteConfirmations()
 	check := w.deleteStatusCheck(cancelCtx, cancel, confirmed)
+	wake := make(chan struct{}, 1)
 	done := statusCollector.ListenWithObserver(eventCh, collector.ObserverFunc(func(rsc *collector.ResourceStatusCollector, _ event.Event) {
 		// The collector goroutine is the only writer and runs this callback,
 		// so the map can be read without the collector's lock.
@@ -172,9 +173,14 @@ func (w *statusWaiter) waitForDelete(ctx context.Context, resourceList ResourceL
 		for _, rs := range rsc.ResourceStatuses {
 			statuses = append(statuses, rs)
 		}
-		check(statuses)
+		if check(statuses) {
+			select {
+			case wake <- struct{}{}:
+			default:
+			}
+		}
 	}))
-	go w.confirmDeletes(cancelCtx, statusCollector, check, confirmed)
+	go w.confirmDeletes(cancelCtx, statusCollector, check, confirmed, wake)
 	<-done
 
 	if statusCollector.Error != nil {
@@ -305,14 +311,17 @@ func statusObserver(cancel context.CancelFunc, desired status.Status, logger *sl
 //
 // This check itself never looks anything up, so it is cheap enough to run on
 // the collector's event goroutine, which cli-utils requires to return quickly.
-func (w *statusWaiter) deleteStatusCheck(ctx context.Context, cancel context.CancelFunc, confirmed *deleteConfirmations) func([]*event.ResourceStatus) {
+// It reports whether only Unknown resources hold up the wait and at least one
+// of them has not been looked up yet, so a lookup now could complete it.
+func (w *statusWaiter) deleteStatusCheck(ctx context.Context, cancel context.CancelFunc, confirmed *deleteConfirmations) func([]*event.ResourceStatus) bool {
 	desired := status.NotFoundStatus
-	return func(statuses []*event.ResourceStatus) {
+	return func(statuses []*event.ResourceStatus) bool {
 		if ctx.Err() != nil {
-			return
+			return false
 		}
 		var rss []*event.ResourceStatus
 		var nonDesiredResources []*event.ResourceStatus
+		onlyUnknown, notLooked := true, false
 		for _, rs := range statuses {
 			if rs == nil {
 				continue
@@ -323,23 +332,26 @@ func (w *statusWaiter) deleteStatusCheck(ctx context.Context, cancel context.Can
 			rss = append(rss, rs)
 			if rs.Status != desired {
 				nonDesiredResources = append(nonDesiredResources, rs)
+				onlyUnknown = onlyUnknown && rs.Status == status.UnknownStatus
+				notLooked = notLooked || (rs.Status == status.UnknownStatus && !confirmed.looked(rs.Identifier))
 			}
 		}
 
 		if aggregator.AggregateStatus(rss, desired) == desired {
 			w.Logger().Debug("all resources achieved desired status", "desiredStatus", desired, "resourceCount", len(rss))
 			cancel()
-			return
+			return false
 		}
 
 		logFirstNonDesiredResource(w.Logger(), desired, nonDesiredResources)
+		return onlyUnknown && notLooked
 	}
 }
 
-// deleteConfirmations records which resources a live lookup has confirmed
-// absent from the cluster. Lookups happen on confirmDeletes' goroutine and the
-// results are read by the collector's event goroutine, so access is guarded,
-// but the lock is never held across a lookup.
+// deleteConfirmations records, for each resource looked up, whether the last
+// live lookup confirmed it absent from the cluster. Lookups happen on
+// confirmDeletes' goroutine and the results are read by the collector's event
+// goroutine, so access is guarded, but the lock is never held across a lookup.
 type deleteConfirmations struct {
 	mu   sync.Mutex
 	done map[object.ObjMetadata]bool
@@ -353,6 +365,13 @@ func (c *deleteConfirmations) gone(id object.ObjMetadata) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.done[id]
+}
+
+func (c *deleteConfirmations) looked(id object.ObjMetadata) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, ok := c.done[id]
+	return ok
 }
 
 func (c *deleteConfirmations) set(id object.ObjMetadata, gone bool) {
@@ -374,13 +393,19 @@ func (c *deleteConfirmations) set(id object.ObjMetadata, gone bool) {
 // Lookups stop at the first resource not confirmed gone, since the wait cannot
 // complete while that resource is unconfirmed, so a round costs at most one
 // lookup beyond those that confirm a deletion.
-func (w *statusWaiter) confirmDeletes(ctx context.Context, statusCollector *collector.ResourceStatusCollector, check func([]*event.ResourceStatus), confirmed *deleteConfirmations) {
+//
+// That leaves resources after the stop unchecked until the next tick, even
+// once an event leaves them as all that holds up the wait. The event goroutine
+// then wakes this one for an extra round, which only looks up resources not
+// looked up before and leaves repeat lookups to the ticker.
+func (w *statusWaiter) confirmDeletes(ctx context.Context, statusCollector *collector.ResourceStatusCollector, check func([]*event.ResourceStatus) bool, confirmed *deleteConfirmations, wake <-chan struct{}) {
 	interval := w.deleteRecheckInterval
 	if interval <= 0 {
 		interval = defaultDeleteRecheckInterval
 	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+	woken := false
 	for {
 		statuses := statusCollector.LatestObservation().ResourceStatuses
 		for _, rs := range statuses {
@@ -389,6 +414,9 @@ func (w *statusWaiter) confirmDeletes(ctx context.Context, statusCollector *coll
 			}
 			if rs == nil || rs.Status != status.UnknownStatus || confirmed.gone(rs.Identifier) {
 				continue
+			}
+			if woken && confirmed.looked(rs.Identifier) {
+				break
 			}
 			gone := w.isResourceGone(ctx, rs.Identifier)
 			confirmed.set(rs.Identifier, gone)
@@ -401,6 +429,9 @@ func (w *statusWaiter) confirmDeletes(ctx context.Context, statusCollector *coll
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			woken = false
+		case <-wake:
+			woken = true
 		}
 	}
 }
