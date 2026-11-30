@@ -25,6 +25,9 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // orasModulePrefixes are the import paths of oras-go, whose types must not
@@ -57,17 +60,12 @@ func TestExportedAPIDoesNotExposeOrasTypes(t *testing.T) {
 			leaks = append(leaks, ref)
 		}
 	}
-	if len(leaks) > 0 {
-		t.Errorf("the exported API of package registry exposes oras-go types:\n\t%s\n"+
-			"Exposing oras-go types ties Helm's SDK to one oras-go major version. "+
-			"Use a Helm-owned type or an interface instead.",
-			strings.Join(leaks, "\n\t"))
-	}
+	assert.Empty(t, leaks, "the exported API of package registry exposes oras-go types. "+
+		"Exposing oras-go types ties Helm's SDK to one oras-go major version. "+
+		"Use a Helm-owned type or an interface instead.")
 
 	for _, ref := range legacyOrasAPI {
-		if !slices.Contains(found, ref) {
-			t.Errorf("legacyOrasAPI entry %q no longer matches the exported API; remove it", ref)
-		}
+		assert.Containsf(t, found, ref, "legacyOrasAPI entry %q no longer matches the exported API; remove it", ref)
 	}
 }
 
@@ -78,9 +76,7 @@ func exportedOrasReferences(t *testing.T, dir string) []string {
 	t.Helper()
 
 	files, err := filepath.Glob(filepath.Join(dir, "*.go"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 
 	var refs []string
 	fset := token.NewFileSet()
@@ -89,9 +85,7 @@ func exportedOrasReferences(t *testing.T, dir string) []string {
 			continue
 		}
 		file, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		orasImports := orasImportNames(file)
 		if len(orasImports) == 0 {
 			continue
