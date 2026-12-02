@@ -37,9 +37,16 @@ func AtomicWriteFile(filename string, reader io.Reader, mode os.FileMode) error 
 		return err
 	}
 	tempName := tempFile.Name()
+	renamed := false
+	defer func() {
+		if !renamed {
+			// Close before Remove so Windows does not fail to delete an open handle.
+			_ = tempFile.Close()
+			_ = os.Remove(tempName)
+		}
+	}()
 
 	if _, err := io.Copy(tempFile, reader); err != nil {
-		tempFile.Close() // return value is ignored as we are already on error path
 		return err
 	}
 
@@ -51,5 +58,9 @@ func AtomicWriteFile(filename string, reader io.Reader, mode os.FileMode) error 
 		return err
 	}
 
-	return fs.RenameWithFallback(tempName, filename)
+	if err := fs.RenameWithFallback(tempName, filename); err != nil {
+		return err
+	}
+	renamed = true
+	return nil
 }
