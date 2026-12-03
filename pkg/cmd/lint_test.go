@@ -18,8 +18,40 @@ package cmd
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
+
+func TestLintReleaseName(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "templates"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "Chart.yaml"), []byte("apiVersion: v2\nname: example\nversion: 1.0.0\n"), 0o644))
+	template := `apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ (index .Values.releases .Release.Name).name }}
+`
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "templates", "configmap.yaml"), []byte(template), 0o644))
+	for _, tc := range []struct {
+		name  string
+		flags string
+	}{
+		{"default", "--set releases.test-release.name=example"},
+		{"custom", "--release-name my-app --set releases.my-app.name=example"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, output, err := executeActionCommand(fmt.Sprintf("lint %q %s", dir, tc.flags))
+			require.NoError(t, err, output)
+		})
+	}
+
+	_, output, err := executeActionCommand(fmt.Sprintf("lint %q --release-name INVALID", dir))
+	require.Error(t, err)
+	require.Contains(t, output, "release name")
+}
 
 func TestLintCmdWithSubchartsFlag(t *testing.T) {
 	testChart := "testdata/testcharts/chart-with-bad-subcharts"

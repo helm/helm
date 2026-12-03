@@ -19,6 +19,7 @@ package rules
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -50,6 +51,13 @@ func Templates(linter *support.Linter, namespace string, values map[string]any, 
 
 type TemplateLinterOption func(*templateLinter)
 
+// TemplateLinterReleaseName sets the release name used when rendering templates.
+func TemplateLinterReleaseName(releaseName string) TemplateLinterOption {
+	return func(tl *templateLinter) {
+		tl.releaseName = releaseName
+	}
+}
+
 func TemplateLinterKubeVersion(kubeVersion *common.KubeVersion) TemplateLinterOption {
 	return func(tl *templateLinter) {
 		tl.kubeVersion = kubeVersion
@@ -80,6 +88,7 @@ type templateLinter struct {
 	linter               *support.Linter
 	values               map[string]any
 	namespace            string
+	releaseName          string
 	kubeVersion          *common.KubeVersion
 	skipSchemaValidation bool
 }
@@ -115,7 +124,7 @@ func (t *templateLinter) Lint() {
 	}
 
 	options := common.ReleaseOptions{
-		Name:      "test-release",
+		Name:      cmp.Or(t.releaseName, "test-release"),
 		Namespace: t.namespace,
 	}
 
