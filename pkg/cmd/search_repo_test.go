@@ -18,6 +18,8 @@ package cmd
 
 import (
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestSearchRepositoriesCmd(t *testing.T) {
@@ -97,6 +99,18 @@ func TestSearchRepositoriesCmd(t *testing.T) {
 		tests[i].cmd += " --repository-cache " + repoCache
 	}
 	runTestCmd(t, tests)
+}
+
+func TestSearchRepoCreatedTimestamp(t *testing.T) {
+	const base = "search repo alpine --versions --repository-config testdata/helmhome/helm/repositories.yaml --repository-cache testdata/helmhome/helm/repository"
+	for _, format := range []string{"table", "json", "yaml"} {
+		t.Run(format, func(t *testing.T) {
+			_, out, err := executeActionCommand(base + " --output " + format + " --with-created-timestamp")
+			require.NoError(t, err)
+			require.Contains(t, out, "2018-07-09T11:34:37.797864902Z")
+			require.Contains(t, out, "2018-06-27T10:00:18.230700509Z")
+		})
+	}
 }
 
 func TestSearchRepoOutputCompletion(t *testing.T) {
