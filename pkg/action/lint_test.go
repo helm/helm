@@ -89,7 +89,8 @@ func TestLintChart(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := lintChart(tt.chartPath, map[string]any{}, namespace, nil, tt.skipSchemaValidation)
+			client := Lint{Namespace: namespace, SkipSchemaValidation: tt.skipSchemaValidation}
+			_, err := client.lintChart(tt.chartPath, map[string]any{})
 			if tt.err {
 				require.Error(t, err, "Expected a chart parsing error")
 			} else {
