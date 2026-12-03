@@ -21,6 +21,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -80,6 +81,21 @@ entries:
     - https://charts.helm.sh/stable/alpine-1.0.0.tgz
 `
 )
+
+func TestGetLogsLatestStableVersion(t *testing.T) {
+	index, err := LoadIndexFile(testfile)
+	require.NoError(t, err)
+
+	var logs bytes.Buffer
+	previous := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+
+	version, err := index.Get("nginx", "")
+	require.NoError(t, err)
+	require.Equal(t, "0.2.0", version.Version)
+	assert.Contains(t, logs.String(), `level=DEBUG msg="selected latest stable chart version" chart=nginx selected=0.2.0`)
+}
 
 func TestIndexFile(t *testing.T) {
 	i := NewIndexFile()
