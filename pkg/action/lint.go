@@ -34,6 +34,7 @@ import (
 type Lint struct {
 	Strict               bool
 	Namespace            string
+	ReleaseName          string
 	WithSubcharts        bool
 	Quiet                bool
 	SkipSchemaValidation bool
@@ -59,8 +60,14 @@ func (l *Lint) Run(paths []string, vals map[string]any) *LintResult {
 		lowestTolerance = support.WarningSev
 	}
 	result := &LintResult{}
+	if l.ReleaseName != "" {
+		if err := chartutil.ValidateReleaseName(l.ReleaseName); err != nil {
+			result.Errors = append(result.Errors, err)
+			return result
+		}
+	}
 	for _, path := range paths {
-		linter, err := lintChart(path, vals, l.Namespace, l.KubeVersion, l.SkipSchemaValidation)
+		linter, err := l.lintChart(path, vals)
 		if err != nil {
 			result.Errors = append(result.Errors, err)
 			continue
@@ -87,7 +94,7 @@ func HasWarningsOrErrors(result *LintResult) bool {
 	return len(result.Errors) > 0
 }
 
-func lintChart(path string, vals map[string]any, namespace string, kubeVersion *common.KubeVersion, skipSchemaValidation bool) (support.Linter, error) {
+func (l *Lint) lintChart(path string, vals map[string]any) (support.Linter, error) {
 	var chartPath string
 	linter := support.Linter{}
 
@@ -129,8 +136,9 @@ func lintChart(path string, vals map[string]any, namespace string, kubeVersion *
 	return lint.RunAll(
 		chartPath,
 		vals,
-		namespace,
-		lint.WithKubeVersion(kubeVersion),
-		lint.WithSkipSchemaValidation(skipSchemaValidation),
+		l.Namespace,
+		lint.WithReleaseName(l.ReleaseName),
+		lint.WithKubeVersion(l.KubeVersion),
+		lint.WithSkipSchemaValidation(l.SkipSchemaValidation),
 	), nil
 }
