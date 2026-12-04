@@ -17,10 +17,13 @@ package plugin
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -130,4 +133,63 @@ func TestSubprocessPostrendererReportsStderr(t *testing.T) {
 	require.ErrorAs(t, err, &ieerr, "expected InvokeExecError")
 	require.Contains(t, err.Error(), "renderer refused the manifests",
 		"the plugin stderr must reach the returned error")
+}
+
+func TestWithPluginStderr(t *testing.T) {
+	base := errors.New("exit status 1")
+
+	tests := []struct {
+		name    string
+		stderr  string
+		wantErr func(t *testing.T, got error)
+	}{
+		{
+			name:   "empty stderr leaves the error alone",
+			stderr: "",
+			wantErr: func(t *testing.T, got error) {
+				t.Helper()
+				require.Equal(t, "exit status 1", got.Error(), "no trailing separator when stderr is empty")
+			},
+		},
+		{
+			name:   "whitespace only stderr leaves the error alone",
+			stderr: " \n\t\n",
+			wantErr: func(t *testing.T, got error) {
+				t.Helper()
+				require.Equal(t, "exit status 1", got.Error())
+			},
+		},
+		{
+			name:   "stderr is appended and trimmed",
+			stderr: "renderer refused\nthe manifests\n",
+			wantErr: func(t *testing.T, got error) {
+				t.Helper()
+				require.Equal(t, "exit status 1: renderer refused\nthe manifests", got.Error())
+			},
+		},
+		{
+			name:   "long stderr keeps its tail",
+			stderr: strings.Repeat("y", pluginStderrLimit*3),
+			wantErr: func(t *testing.T, got error) {
+				t.Helper()
+				require.True(t, strings.HasPrefix(got.Error(), "exit status 1: ..."), got.Error())
+				require.LessOrEqual(t, len(got.Error()), len("exit status 1: ")+pluginStderrLimit+3, "the message must stay bounded")
+			},
+		},
+		{
+			name:   "truncation does not split a rune",
+			stderr: strings.Repeat("é", pluginStderrLimit),
+			wantErr: func(t *testing.T, got error) {
+				t.Helper()
+				require.True(t, utf8.ValidString(got.Error()), "truncated stderr must stay valid UTF-8")
+				require.True(t, strings.HasSuffix(got.Error(), "é"), got.Error())
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.wantErr(t, withPluginStderr(base, bytes.NewBufferString(tt.stderr)))
+		})
+	}
 }
