@@ -21,6 +21,7 @@ package kubeenv
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -67,12 +68,21 @@ func (rt *RetryingRoundTripper) roundTrip(req *http.Request, retry int, prevResp
 	if ke.Code < 500 {
 		return resp, nil
 	}
-	// Matches messages like "etcdserver: leader changed"
-	if strings.HasSuffix(ke.Message, "etcdserver: leader changed") {
-		return rt.roundTrip(req, retry-1, resp)
-	}
-	// Matches messages like "rpc error: code = Unknown desc = raft proposal dropped"
-	if strings.HasSuffix(ke.Message, "raft proposal dropped") {
+	// Matches messages like "etcdserver: leader changed" or
+	// "rpc error: code = Unknown desc = raft proposal dropped".
+	if strings.HasSuffix(ke.Message, "etcdserver: leader changed") || strings.HasSuffix(ke.Message, "raft proposal dropped") {
+		if retry > 0 && req.Body != nil && req.Body != http.NoBody {
+			if req.GetBody == nil {
+				return resp, nil
+			}
+			body, err := req.GetBody()
+			if err != nil {
+				resp.Body.Close()
+				return nil, fmt.Errorf("unable to recreate request body for retry: %w", err)
+			}
+			req = req.Clone(req.Context())
+			req.Body = body
+		}
 		return rt.roundTrip(req, retry-1, resp)
 	}
 	return resp, nil
