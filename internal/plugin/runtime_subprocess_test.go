@@ -16,6 +16,7 @@ limitations under the License.
 package plugin
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -81,4 +82,52 @@ func TestSubprocessPluginRuntime(t *testing.T) {
 	assert.Equal(t, 56, ieerr.ExitCode)
 
 	assert.Nil(t, output)
+}
+
+func mockSubprocessPostrendererPluginErrorExit(t *testing.T, pluginName string) *SubprocessPluginRuntime {
+	t.Helper()
+
+	rc := RuntimeConfigSubprocess{
+		PlatformCommand: []PlatformCommand{
+			{Command: "sh", Args: []string{"-c", "cat > /dev/null; echo 'renderer refused the manifests' >&2; exit 1"}},
+		},
+	}
+
+	pluginDir := t.TempDir()
+
+	md := Metadata{
+		Name:          pluginName,
+		Version:       "0.1.2",
+		Type:          "postrenderer/v1",
+		APIVersion:    "v1",
+		Runtime:       "subprocess",
+		Config:        &schema.ConfigPostRendererV1{},
+		RuntimeConfig: &rc,
+	}
+
+	data, err := yaml.Marshal(md)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(pluginDir, "plugin.yaml"), data, 0o644))
+
+	return &SubprocessPluginRuntime{
+		metadata:      md,
+		pluginDir:     pluginDir,
+		RuntimeConfig: rc,
+	}
+}
+
+func TestSubprocessPostrendererReportsStderr(t *testing.T) {
+	p := mockSubprocessPostrendererPluginErrorExit(t, "errpr")
+
+	_, err := p.Invoke(t.Context(), &Input{
+		Message: schema.InputMessagePostRendererV1{
+			Manifests: bytes.NewBufferString("kind: ConfigMap\n"),
+		},
+	})
+
+	require.Error(t, err)
+	var ieerr *InvokeExecError
+	require.ErrorAs(t, err, &ieerr, "expected InvokeExecError")
+	require.Contains(t, err.Error(), "renderer refused the manifests",
+		"the plugin stderr must reach the returned error")
 }

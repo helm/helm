@@ -26,6 +26,7 @@ import (
 	"os"
 	"os/exec"
 	"slices"
+	"strings"
 
 	"helm.sh/helm/v4/internal/plugin/schema"
 )
@@ -265,7 +266,7 @@ func (r *SubprocessPluginRuntime) runPostrenderer(ctx context.Context, input *In
 
 	slog.Debug("executing plugin command", slog.String("pluginName", r.metadata.Name), slog.String("command", cmd.String()))
 	if err := executeCmd(cmd, r.metadata.Name); err != nil {
-		return nil, err
+		return nil, withPluginStderr(err, stderr)
 	}
 
 	return &Output{
@@ -273,4 +274,14 @@ func (r *SubprocessPluginRuntime) runPostrenderer(ctx context.Context, input *In
 			Manifests: postRendered,
 		},
 	}, nil
+}
+
+// withPluginStderr appends what the plugin wrote to stderr to err. The command
+// writes its stderr to a buffer, so exec.ExitError.Stderr stays empty and the
+// message the plugin printed would otherwise be lost.
+func withPluginStderr(err error, stderr *bytes.Buffer) error {
+	if msg := strings.TrimSpace(stderr.String()); msg != "" {
+		return fmt.Errorf("%w: %s", err, msg)
+	}
+	return err
 }
