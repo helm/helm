@@ -104,16 +104,13 @@ func parsePluginMessageBlock(data []byte) (*Metadata, *provenance.SumCollection,
 // CreatePluginTarball creates a gzipped tarball from a plugin directory
 func CreatePluginTarball(sourceDir, pluginName string, w io.Writer) error {
 	gzw := gzip.NewWriter(w)
-	defer gzw.Close()
-
 	tw := tar.NewWriter(gzw)
-	defer tw.Close()
 
 	// Use the plugin name as the base directory in the tarball
 	baseDir := pluginName
 
 	// Walk the directory tree
-	return filepath.Walk(sourceDir, func(path string, info os.FileInfo, err error) error {
+	err := filepath.Walk(sourceDir, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}
@@ -144,13 +141,23 @@ func CreatePluginTarball(sourceDir, pluginName string, w io.Writer) error {
 			if err != nil {
 				return err
 			}
-			defer file.Close()
-
-			if _, err := io.Copy(tw, file); err != nil {
+			_, err = io.Copy(tw, file)
+			file.Close()
+			if err != nil {
 				return err
 			}
 		}
 
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+
+	// The tar footer and the gzip trailer are only written on Close, so a
+	// failure here means the archive is incomplete.
+	if err := tw.Close(); err != nil {
+		return err
+	}
+	return gzw.Close()
 }

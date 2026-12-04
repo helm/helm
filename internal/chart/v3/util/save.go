@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -129,28 +130,39 @@ func Save(c *chart.Chart, outDir string) (string, error) {
 		return "", err
 	}
 
+	if err := writeArchive(f, c); err != nil {
+		f.Close()
+		os.Remove(filename)
+		return filename, err
+	}
+	// Close can report a delayed write failure such as a full disk, so the
+	// archive is only complete once it succeeds.
+	if err := f.Close(); err != nil {
+		os.Remove(filename)
+		return filename, err
+	}
+	return filename, nil
+}
+
+// writeArchive writes the chart to w as a gzipped tar archive.
+//
+// The tar and gzip writers buffer their output, so their Close errors are
+// returned: a short write often only shows up when the footer is flushed.
+func writeArchive(w io.Writer, c *chart.Chart) error {
 	// Wrap in gzip writer
-	zipper := gzip.NewWriter(f)
+	zipper := gzip.NewWriter(w)
 	zipper.Extra = headerBytes
 	zipper.Comment = "Helm"
 
 	// Wrap in tar writer
 	twriter := tar.NewWriter(zipper)
-	rollback := false
-	defer func() {
-		twriter.Close()
-		zipper.Close()
-		f.Close()
-		if rollback {
-			os.Remove(filename)
-		}
-	}()
-
 	if err := writeTarContents(twriter, c, ""); err != nil {
-		rollback = true
-		return filename, err
+		return err
 	}
-	return filename, nil
+	if err := twriter.Close(); err != nil {
+		return err
+	}
+	return zipper.Close()
 }
 
 func writeTarContents(out *tar.Writer, c *chart.Chart, prefix string) error {
