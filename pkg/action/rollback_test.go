@@ -29,6 +29,7 @@ import (
 	"helm.sh/helm/v4/pkg/kube"
 	kubefake "helm.sh/helm/v4/pkg/kube/fake"
 	"helm.sh/helm/v4/pkg/release/common"
+	release "helm.sh/helm/v4/pkg/release/v1"
 )
 
 func rollbackAction(t *testing.T) *Rollback {
@@ -52,7 +53,7 @@ func TestNewRollback(t *testing.T) {
 
 func TestRollbackRun_UnreachableKubeClient(t *testing.T) {
 	config := actionConfigFixture(t)
-	failingKubeClient := kubefake.FailingKubeClient{PrintingKubeClient: kubefake.PrintingKubeClient{Out: io.Discard}, DummyResources: nil}
+	failingKubeClient := kubefake.FailingKubeClient{Out: io.Discard, DummyResources: nil}
 	failingKubeClient.ConnectionError = errors.New("connection refused")
 	config.KubeClient = &failingKubeClient
 
@@ -359,4 +360,98 @@ func TestRollback_DescriptionMultiByteCharacters(t *testing.T) {
 	req.NoError(err)
 
 	is.Equal(strings.Repeat("é", MaxDescriptionLength), newRelease.Info.Description)
+}
+
+func TestRollback_FailureMarksReleaseFailed(t *testing.T) {
+	const name = "rollback-fail"
+	tests := []struct {
+		name            string
+		hookEvent       release.HookEvent
+		watchErr        error
+		waitErr         error
+		buildErr        error
+		wantErr         string
+		wantDescription string
+	}{
+		{
+			name:            "pre-rollback hook fails",
+			hookEvent:       release.HookPreRollback,
+			watchErr:        errors.New("hook failed"),
+			wantErr:         "hook failed",
+			wantDescription: `Rollback "rollback-fail" failed: hook failed`,
+		},
+		{
+			name:            "post-rollback hook fails",
+			hookEvent:       release.HookPostRollback,
+			watchErr:        errors.New("hook failed"),
+			wantErr:         "hook failed",
+			wantDescription: `Rollback "rollback-fail" failed: hook failed`,
+		},
+		{
+			name:            "build fails",
+			buildErr:        errors.New("build failed"),
+			wantErr:         "build failed",
+			wantDescription: `Rollback "rollback-fail" failed: unable to build kubernetes objects from current release manifest: build failed`,
+		},
+		{
+			// The wait failure path records its own status, which must be kept.
+			name:            "wait fails",
+			waitErr:         errors.New("wait failed"),
+			wantErr:         "wait failed",
+			wantDescription: `Release "rollback-fail" failed: wait failed`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			is := assert.New(t)
+			req := require.New(t)
+
+			rollAction := rollbackAction(t)
+
+			rel1 := releaseStub()
+			rel1.Name = name
+			rel1.Version = 1
+			rel1.Info.Status = common.StatusSuperseded
+			if tt.hookEvent != "" {
+				rel1.Hooks[0].Events = []release.HookEvent{tt.hookEvent}
+			}
+			req.NoError(rollAction.cfg.Releases.Create(rel1))
+
+			rel2 := releaseStub()
+			rel2.Name = name
+			rel2.Version = 2
+			rel2.Info.Status = common.StatusDeployed
+			req.NoError(rollAction.cfg.Releases.Create(rel2))
+
+			failer := rollAction.cfg.KubeClient.(*kubefake.FailingKubeClient)
+			failer.WatchUntilReadyError = tt.watchErr
+			failer.WaitError = tt.waitErr
+			failer.BuildError = tt.buildErr
+
+			rollAction.Version = 1
+
+			err := rollAction.Run(name)
+			req.ErrorContains(err, tt.wantErr)
+
+			targeti, err := rollAction.cfg.Releases.Get(name, 3)
+			req.NoError(err)
+			target, err := releaserToV1Release(targeti)
+			req.NoError(err)
+			is.Equal(common.StatusFailed, target.Info.Status)
+			is.Equal(tt.wantDescription, target.Info.Description)
+
+			// The memory driver only recomputes labels on Create/Update, so this
+			// checks that the failed status was actually written to storage.
+			failed, err := rollAction.cfg.Releases.Query(map[string]string{"name": name, "owner": "helm", "status": "failed"})
+			req.NoError(err)
+			req.Len(failed, 1)
+
+			currenti, err := rollAction.cfg.Releases.Get(name, 2)
+			req.NoError(err)
+			current, err := releaserToV1Release(currenti)
+			req.NoError(err)
+			is.Equal(common.StatusDeployed, current.Info.Status)
+		})
+	}
 }
