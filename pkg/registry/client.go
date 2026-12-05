@@ -842,6 +842,19 @@ func (c *Client) Resolve(ref string) (desc ocispec.Descriptor, err error) {
 	return remoteRepository.Resolve(ctx, parsedString)
 }
 
+// tagFromVersion returns the OCI tag spelling of a chart version. Registry tags
+// cannot contain "+", so Helm stores build metadata with "_" instead.
+// See https://github.com/helm/helm/issues/10166
+func tagFromVersion(version string) string {
+	return strings.ReplaceAll(version, "+", "_")
+}
+
+// versionFromTag is the inverse of tagFromVersion and matches the normalisation
+// that Client.Tags() applies to the tags it reports.
+func versionFromTag(tag string) string {
+	return strings.ReplaceAll(tag, "_", "+")
+}
+
 // ValidateReference for path and version
 func (c *Client) ValidateReference(ref, version string, u *url.URL) (string, *url.URL, error) {
 	var tag string
@@ -853,9 +866,15 @@ func (c *Client) ValidateReference(ref, version string, u *url.URL) (string, *ur
 
 	if version == "" {
 		// Use OCI URI tag as default
-		version = registryReference.Tag
-	} else if registryReference.Tag != "" && registryReference.Tag != version {
-		return "", nil, fmt.Errorf("chart reference and version mismatch: %s is not %s", version, registryReference.Tag)
+		version = versionFromTag(registryReference.Tag)
+	} else {
+		// A version with build metadata is stored under a tag with "+" replaced by
+		// "_" (see #10166), so compare the version against the tag in that spelling
+		// while keeping the semver spelling for the constraint matching below.
+		version = versionFromTag(version)
+		if registryReference.Tag != "" && tagFromVersion(version) != registryReference.Tag {
+			return "", nil, fmt.Errorf("chart reference and version mismatch: %s is not %s", version, registryReference.Tag)
+		}
 	}
 
 	if registryReference.Digest != "" {
@@ -866,7 +885,7 @@ func (c *Client) ValidateReference(ref, version string, u *url.URL) (string, *ur
 		u.Path = fmt.Sprintf("%s@%s", registryReference.Repository, registryReference.Digest)
 
 		// Validate the tag if it was specified
-		path := registryReference.Registry + "/" + registryReference.Repository + ":" + version
+		path := registryReference.Registry + "/" + registryReference.Repository + ":" + tagFromVersion(version)
 		desc, err := c.Resolve(path)
 		if err != nil {
 			// The resource does not have to be tagged when digest is specified
@@ -902,7 +921,7 @@ func (c *Client) ValidateReference(ref, version string, u *url.URL) (string, *ur
 		}
 	}
 
-	u.Path = fmt.Sprintf("%s:%s", registryReference.Repository, tag)
+	u.Path = fmt.Sprintf("%s:%s", registryReference.Repository, tagFromVersion(tag))
 	// desc, err := c.Resolve(u.Path)
 
 	return "", u, err
