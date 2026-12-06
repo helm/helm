@@ -523,6 +523,31 @@ func TestInstallReleaseIncorrectTemplate_DryRun(t *testing.T) {
 	is.ErrorContains(err, expectedErr)
 }
 
+func TestInstallRelease_ClientSideValidationOnlyWithClientSideApply(t *testing.T) {
+	tests := []struct {
+		name                     string
+		serverSideApply          bool
+		expectedValidatingBuilds int
+	}{
+		{name: "server-side apply", serverSideApply: true, expectedValidatingBuilds: 0},
+		{name: "client-side apply", serverSideApply: false, expectedValidatingBuilds: 3},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			instAction := installAction(t)
+			kubeClient := &validationRecordingKubeClient{FailingKubeClient: &kubefake.FailingKubeClient{Out: io.Discard}}
+			instAction.cfg.KubeClient = kubeClient
+			instAction.ServerSideApply = tt.serverSideApply
+			instAction.CreateNamespace = true
+
+			_, err := instAction.Run(buildChart(), map[string]any{})
+			require.NoError(t, err)
+			assert.Equal(t, tt.expectedValidatingBuilds, kubeClient.validatingBuilds)
+		})
+	}
+}
+
 func TestInstallRelease_NoHooks(t *testing.T) {
 	is := assert.New(t)
 	req := require.New(t)

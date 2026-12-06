@@ -123,6 +123,18 @@ subjects:
   namespace: {{ .Release.Namespace }}
 `
 
+type validationRecordingKubeClient struct {
+	*kubefake.FailingKubeClient
+	validatingBuilds int
+}
+
+func (c *validationRecordingKubeClient) Build(r io.Reader, validate bool) (kube.ResourceList, error) {
+	if validate {
+		c.validatingBuilds++
+	}
+	return c.FailingKubeClient.Build(r, validate)
+}
+
 type chartOptions struct {
 	*chart.Chart
 }
