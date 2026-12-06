@@ -34,14 +34,20 @@ import (
 
 // MaxDecompressedChartSize is the maximum size of a chart archive that will be
 // decompressed. This is the decompressed size of all the files.
-// The default value is 100 MiB.
-var MaxDecompressedChartSize int64 = 100 * 1024 * 1024 // Default 100 MiB
+// The default value is 300 MiB.
+var MaxDecompressedChartSize int64 = 300 * 1024 * 1024 // Default 300 MiB
 
 // MaxDecompressedFileSize was the per-file size limit enforced during chart loading.
 // It is no longer used internally; aggregate chart size is enforced via MaxDecompressedChartSize.
 //
 // Deprecated: Retained for backward compatibility with external callers. Will be removed in Helm v5.
 var MaxDecompressedFileSize int64 = 5 * 1024 * 1024 // Default 5 MiB
+
+// MaxChartDependencyDepth is the maximum supported nesting depth of subchart
+// archives/directories within a chart. It bounds the recursion performed while
+// loading a chart so that a maliciously deep chart cannot exhaust memory or the
+// goroutine stack. Legitimate charts nest only a few levels deep.
+var MaxChartDependencyDepth = 30
 
 var drivePathPattern = regexp.MustCompile(`^[a-zA-Z]:/`)
 
@@ -56,8 +62,20 @@ type BufferedFile struct {
 
 // LoadArchiveFiles reads in files out of an archive into memory. This function
 // performs important path security checks and should always be used before
-// expanding a tarball
+// expanding a tarball.
+//
+// The total decompressed size is bounded by MaxDecompressedChartSize. To share a
+// single decompression budget across a chart and its subchart archives, use
+// LoadArchiveFilesWithBudget instead.
 func LoadArchiveFiles(in io.Reader) ([]*BufferedFile, error) {
+	return LoadArchiveFilesWithBudget(in, NewBudgetedReader(MaxDecompressedChartSize))
+}
+
+// LoadArchiveFilesWithBudget behaves like LoadArchiveFiles but charges the bytes
+// it decompresses against the supplied budget. Passing the same BudgetedReader
+// to every archive in a chart tree makes MaxDecompressedChartSize apply
+// cumulatively across the whole tree rather than being reset per archive.
+func LoadArchiveFilesWithBudget(in io.Reader, budget *BudgetedReader) ([]*BufferedFile, error) {
 	unzipped, err := gzip.NewReader(in)
 	if err != nil {
 		return nil, err
@@ -66,9 +84,7 @@ func LoadArchiveFiles(in io.Reader) ([]*BufferedFile, error) {
 
 	files := []*BufferedFile{}
 	tr := tar.NewReader(unzipped)
-	remainingSize := MaxDecompressedChartSize
 	for {
-		b := bytes.NewBuffer(nil)
 		hd, err := tr.Next()
 		if errors.Is(err, io.EOF) {
 			break
@@ -126,30 +142,18 @@ func LoadArchiveFiles(in io.Reader) ([]*BufferedFile, error) {
 			return nil, errors.New("chart yaml not in base directory")
 		}
 
-		if hd.Size > remainingSize {
-			return nil, fmt.Errorf("decompressed chart is larger than the maximum size %d", MaxDecompressedChartSize)
-		}
-
-		limitedReader := io.LimitReader(tr, remainingSize)
-
-		bytesWritten, err := io.Copy(b, limitedReader)
+		// Charge the decompressed bytes against the shared budget. This enforces
+		// MaxDecompressedChartSize across the entire chart tree (this archive plus
+		// any subchart archives sharing the same budget), and guards against a tar
+		// header that understates the real size of its payload.
+		data, err := budget.ReadWithBudget(tr, hd.Size)
 		if err != nil {
 			return nil, err
 		}
 
-		remainingSize -= bytesWritten
-		// When the bytesWritten are less than the file size it means the limit reader ended
-		// copying early. Here we report that error. This is important if the last file extracted
-		// is the one that goes over the limit. It assumes the Size stored in the tar header
-		// is correct, something many applications do.
-		if bytesWritten < hd.Size || remainingSize <= 0 {
-			return nil, fmt.Errorf("decompressed chart is larger than the maximum size %d", MaxDecompressedChartSize)
-		}
-
-		data := bytes.TrimPrefix(b.Bytes(), utf8bom)
+		data = bytes.TrimPrefix(data, utf8bom)
 
 		files = append(files, &BufferedFile{Name: n, ModTime: hd.ModTime, Data: data})
-		b.Reset()
 	}
 
 	if len(files) == 0 {
