@@ -21,6 +21,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -621,4 +622,74 @@ func TestIsVersionRange(t *testing.T) {
 			assert.Equalf(t, tt.expected, got, "isVersionRange(%q) = %v, want %v", tt.version, got, tt.expected)
 		})
 	}
+}
+
+// buildIndexYAML returns an index.yaml with names chart entries, each carrying
+// versionsPerName versions.
+func buildIndexYAML(names, versionsPerName int) []byte {
+	var sb strings.Builder
+	sb.WriteString("apiVersion: v1\nentries:\n")
+	for n := range names {
+		fmt.Fprintf(&sb, "  chart-%d:\n", n)
+		for v := range versionsPerName {
+			fmt.Fprintf(&sb, "  - name: chart-%d\n    version: 1.0.%d\n    apiVersion: v2\n    urls:\n    - https://example.com/chart-%d-1.0.%d.tgz\n", n, v, n, v)
+		}
+	}
+	return []byte(sb.String())
+}
+
+func TestLoadIndexMaxEntries(t *testing.T) {
+	orig := MaxIndexEntries
+	t.Cleanup(func() { MaxIndexEntries = orig })
+
+	t.Run("over the limit by chart name", func(t *testing.T) {
+		MaxIndexEntries = 10
+		_, err := loadIndex(buildIndexYAML(11, 1), "test")
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "contains 11 chart entries, exceeding the maximum of 10")
+	})
+
+	// An index with one chart name and a very long version list costs the same
+	// as one with many names. Counting names rather than versions would let
+	// this through.
+	t.Run("over the limit by version, under a single name", func(t *testing.T) {
+		MaxIndexEntries = 10
+		_, err := loadIndex(buildIndexYAML(1, 11), "test")
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "contains 11 chart entries, exceeding the maximum of 10")
+	})
+
+	t.Run("at the limit", func(t *testing.T) {
+		MaxIndexEntries = 10
+		i, err := loadIndex(buildIndexYAML(5, 2), "test")
+		require.NoError(t, err)
+		assert.Len(t, i.Entries, 5)
+	})
+
+	t.Run("limit disabled", func(t *testing.T) {
+		MaxIndexEntries = 0
+		i, err := loadIndex(buildIndexYAML(20, 1), "test")
+		require.NoError(t, err)
+		assert.Len(t, i.Entries, 20)
+	})
+
+	// The limit has to be enforced before the per-entry validation and sort
+	// passes, not merely before the caller sees the result -- those passes are
+	// part of the cost being bounded.
+	t.Run("rejected before entries are sorted", func(t *testing.T) {
+		MaxIndexEntries = 2
+		raw, err := os.ReadFile(unorderedTestfile)
+		require.NoError(t, err)
+
+		i, err := loadIndex(raw, "test")
+		require.Error(t, err)
+		require.NotNil(t, i)
+
+		// The fixture lists nginx 0.1.0 before 0.2.0; SortEntries would put
+		// 0.2.0 first. Still seeing file order proves the sort never ran.
+		versions := i.Entries["nginx"]
+		require.Len(t, versions, 2)
+		assert.Equal(t, "0.1.0", versions[0].Version,
+			"entries were sorted despite the index exceeding MaxIndexEntries")
+	})
 }
