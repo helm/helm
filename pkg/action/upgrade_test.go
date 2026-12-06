@@ -51,12 +51,12 @@ func upgradeAction(t *testing.T) *Upgrade {
 
 func TestUpgradeRelease_ClientSideValidationOnlyWithClientSideApply(t *testing.T) {
 	tests := []struct {
-		name                     string
-		serverSideApply          string
-		expectedValidatingBuilds int
+		name                       string
+		serverSideApply            string
+		expectClientSideValidation bool
 	}{
-		{name: "server-side apply", serverSideApply: "true", expectedValidatingBuilds: 0},
-		{name: "client-side apply", serverSideApply: "false", expectedValidatingBuilds: 3},
+		{name: "server-side apply", serverSideApply: "true", expectClientSideValidation: false},
+		{name: "client-side apply", serverSideApply: "false", expectClientSideValidation: true},
 	}
 
 	for _, tt := range tests {
@@ -68,9 +68,16 @@ func TestUpgradeRelease_ClientSideValidationOnlyWithClientSideApply(t *testing.T
 			rel := releaseStub()
 			require.NoError(t, upAction.cfg.Releases.Create(rel))
 
-			_, err := upAction.Run(rel.Name, buildChart(), map[string]any{})
+			resi, err := upAction.Run(rel.Name, buildChart(), map[string]any{})
 			require.NoError(t, err)
-			assert.Equal(t, tt.expectedValidatingBuilds, kubeClient.validatingBuilds)
+			res, err := releaserToV1Release(resi)
+			require.NoError(t, err)
+
+			var expectedValidatedManifests []string
+			if tt.expectClientSideValidation {
+				expectedValidatedManifests = []string{res.Manifest, res.Manifest, manifestWithHook}
+			}
+			assert.Equal(t, expectedValidatedManifests, kubeClient.validatedManifests)
 		})
 	}
 }

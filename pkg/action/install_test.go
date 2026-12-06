@@ -525,12 +525,12 @@ func TestInstallReleaseIncorrectTemplate_DryRun(t *testing.T) {
 
 func TestInstallRelease_ClientSideValidationOnlyWithClientSideApply(t *testing.T) {
 	tests := []struct {
-		name                     string
-		serverSideApply          bool
-		expectedValidatingBuilds int
+		name                       string
+		serverSideApply            bool
+		expectClientSideValidation bool
 	}{
-		{name: "server-side apply", serverSideApply: true, expectedValidatingBuilds: 0},
-		{name: "client-side apply", serverSideApply: false, expectedValidatingBuilds: 3},
+		{name: "server-side apply", serverSideApply: true, expectClientSideValidation: false},
+		{name: "client-side apply", serverSideApply: false, expectClientSideValidation: true},
 	}
 
 	for _, tt := range tests {
@@ -541,9 +541,17 @@ func TestInstallRelease_ClientSideValidationOnlyWithClientSideApply(t *testing.T
 			instAction.ServerSideApply = tt.serverSideApply
 			instAction.CreateNamespace = true
 
-			_, err := instAction.Run(buildChart(), map[string]any{})
+			resi, err := instAction.Run(buildChart(), map[string]any{})
 			require.NoError(t, err)
-			assert.Equal(t, tt.expectedValidatingBuilds, kubeClient.validatingBuilds)
+			res, err := releaserToV1Release(resi)
+			require.NoError(t, err)
+
+			var expectedValidatedManifests []string
+			if tt.expectClientSideValidation {
+				namespaceManifest := "apiVersion: v1\nkind: Namespace\nmetadata:\n  labels:\n    name: spaced\n  name: spaced\nspec: {}\nstatus: {}\n"
+				expectedValidatedManifests = []string{res.Manifest, namespaceManifest, manifestWithHook}
+			}
+			assert.Equal(t, expectedValidatedManifests, kubeClient.validatedManifests)
 		})
 	}
 }

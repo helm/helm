@@ -125,14 +125,19 @@ subjects:
 
 type validationRecordingKubeClient struct {
 	*kubefake.FailingKubeClient
-	validatingBuilds int
+	validatedManifests []string
 }
 
 func (c *validationRecordingKubeClient) Build(r io.Reader, validate bool) (kube.ResourceList, error) {
-	if validate {
-		c.validatingBuilds++
+	if !validate {
+		return c.FailingKubeClient.Build(r, validate)
 	}
-	return c.FailingKubeClient.Build(r, validate)
+	manifest, err := io.ReadAll(r)
+	if err != nil {
+		return nil, err
+	}
+	c.validatedManifests = append(c.validatedManifests, string(manifest))
+	return c.FailingKubeClient.Build(bytes.NewReader(manifest), validate)
 }
 
 type chartOptions struct {
