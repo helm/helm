@@ -719,3 +719,92 @@ func TestLoadIndex_DuplicateChartDeps(t *testing.T) {
 		})
 	}
 }
+
+// buildIndexYAML returns an index.yaml with names chart entries, each carrying
+// versionsPerName versions.
+func buildIndexYAML(names, versionsPerName int) []byte {
+	var sb strings.Builder
+	sb.WriteString("apiVersion: v1\nentries:\n")
+	for n := range names {
+		fmt.Fprintf(&sb, "  chart-%d:\n", n)
+		for v := range versionsPerName {
+			fmt.Fprintf(&sb, "  - name: chart-%d\n    version: 1.0.%d\n    apiVersion: v2\n    urls:\n    - https://example.com/chart-%d-1.0.%d.tgz\n", n, v, n, v)
+		}
+	}
+	return []byte(sb.String())
+}
+
+func TestLoadIndexMaxEntries(t *testing.T) {
+	orig := MaxIndexEntries
+	t.Cleanup(func() { MaxIndexEntries = orig })
+
+	t.Run("over the limit by chart name", func(t *testing.T) {
+		MaxIndexEntries = 10
+		_, err := loadIndex(buildIndexYAML(11, 1), "test")
+		if err == nil || !strings.Contains(err.Error(), "contains 11 chart entries, exceeding the maximum of 10") {
+			t.Fatalf("expected a maximum entries error, got %v", err)
+		}
+	})
+
+	// An index with one chart name and a very long version list costs the same
+	// as one with many names. Counting names rather than versions would let
+	// this through.
+	t.Run("over the limit by version, under a single name", func(t *testing.T) {
+		MaxIndexEntries = 10
+		_, err := loadIndex(buildIndexYAML(1, 11), "test")
+		if err == nil || !strings.Contains(err.Error(), "contains 11 chart entries, exceeding the maximum of 10") {
+			t.Fatalf("expected a maximum entries error, got %v", err)
+		}
+	})
+
+	t.Run("at the limit", func(t *testing.T) {
+		MaxIndexEntries = 10
+		i, err := loadIndex(buildIndexYAML(5, 2), "test")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(i.Entries) != 5 {
+			t.Errorf("got %d entries, want 5", len(i.Entries))
+		}
+	})
+
+	t.Run("limit disabled", func(t *testing.T) {
+		MaxIndexEntries = 0
+		i, err := loadIndex(buildIndexYAML(20, 1), "test")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(i.Entries) != 20 {
+			t.Errorf("got %d entries, want 20", len(i.Entries))
+		}
+	})
+
+	// The limit has to be enforced before the per-entry validation and sort
+	// passes, not merely before the caller sees the result -- those passes are
+	// part of the cost being bounded.
+	t.Run("rejected before entries are sorted", func(t *testing.T) {
+		MaxIndexEntries = 2
+		raw, err := os.ReadFile(unorderedTestfile)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		i, err := loadIndex(raw, "test")
+		if err == nil {
+			t.Fatal("expected a maximum entries error")
+		}
+		if i == nil {
+			t.Fatal("expected a partially loaded index")
+		}
+
+		// The fixture lists nginx 0.1.0 before 0.2.0; SortEntries would put
+		// 0.2.0 first. Still seeing file order proves the sort never ran.
+		versions := i.Entries["nginx"]
+		if len(versions) != 2 {
+			t.Fatalf("got %d nginx versions, want 2", len(versions))
+		}
+		if versions[0].Version != "0.1.0" {
+			t.Errorf("entries were sorted despite the index exceeding MaxIndexEntries: first version %s", versions[0].Version)
+		}
+	})
+}
