@@ -400,3 +400,65 @@ func TestResolveReferenceURL(t *testing.T) {
 		}
 	}
 }
+
+func TestDownloadIndexFileMaxIndexSize(t *testing.T) {
+	// Lower the cap for the test and restore it afterwards.
+	orig := MaxIndexGetSize
+	MaxIndexGetSize = 1024
+	t.Cleanup(func() { MaxIndexGetSize = orig })
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Write(bytes.Repeat([]byte("A"), int(MaxIndexGetSize)+1))
+	}))
+	defer srv.Close()
+
+	repo, err := NewChartRepository(&Entry{
+		Name: "big",
+		URL:  srv.URL,
+	}, getter.All(&cli.EnvSettings{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo.CachePath = t.TempDir()
+
+	_, err = repo.DownloadIndexFile()
+	if err == nil || !strings.Contains(err.Error(), "exceeds maximum allowed size") {
+		t.Fatalf("expected a maximum size error, got %v", err)
+	}
+}
+
+func TestDownloadIndexFileMaxIndexEntries(t *testing.T) {
+	orig := MaxIndexEntries
+	MaxIndexEntries = 2
+	t.Cleanup(func() { MaxIndexEntries = orig })
+
+	index := buildIndexYAML(3, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Write(index)
+	}))
+	defer srv.Close()
+
+	repo, err := NewChartRepository(&Entry{
+		Name: "dense",
+		URL:  srv.URL,
+	}, getter.All(&cli.EnvSettings{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo.CachePath = t.TempDir()
+
+	_, err = repo.DownloadIndexFile()
+	if err == nil || !strings.Contains(err.Error(), "exceeding the maximum of 2") {
+		t.Fatalf("expected a maximum entries error, got %v", err)
+	}
+
+	// A bounded parse that still caches the rejected index has moved the
+	// problem rather than fixed it: every later command would re-parse it.
+	entries, err := os.ReadDir(repo.CachePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("an over-limit index must not be written to the cache, found %d entries", len(entries))
+	}
+}

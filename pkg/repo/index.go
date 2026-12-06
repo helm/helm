@@ -54,6 +54,21 @@ var (
 	ErrEmptyIndexYaml = errors.New("empty index.yaml file")
 )
 
+// MaxIndexEntries is the maximum number of chart versions accepted from a
+// single repository index. A value <= 0 disables the limit.
+//
+// This bounds what a parsed index retains, along with the validation, sorting
+// and caching work that follows parsing. It does not bound the peak allocation
+// of the parse itself, which happens before the entry count can be known and is
+// instead a function of MaxIndexGetSize -- see the note on that variable.
+//
+// The default is deliberately far above any legitimate repository rather than
+// sized to a particular memory budget. Deployments running under a hard memory
+// limit should lower it to match the memory available.
+//
+// Also see MaxIndexGetSize for the limit on the size of the index file that will be downloaded.
+var MaxIndexEntries = 100_000
+
 // ChartVersions is a list of versioned chart references.
 // Implements a sorter on Version.
 type ChartVersions []*ChartVersion
@@ -351,6 +366,19 @@ func loadIndex(data []byte, source string) (*IndexFile, error) {
 
 	if err := jsonOrYamlUnmarshal(data, i); err != nil {
 		return i, err
+	}
+
+	// Bound the entry count before validating, sorting and caching the index.
+	// Count versions rather than chart names: an index with a single name and
+	// a very long version list costs the same as many names.
+	if MaxIndexEntries > 0 {
+		entries := 0
+		for _, cvs := range i.Entries {
+			entries += len(cvs)
+		}
+		if entries > MaxIndexEntries {
+			return i, errors.Errorf("repository index from %s contains %d chart entries, exceeding the maximum of %d", source, entries, MaxIndexEntries)
+		}
 	}
 
 	for name, cvs := range i.Entries {
