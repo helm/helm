@@ -85,13 +85,6 @@ func newTemplateCmd(cfg *action.Configuration, out io.Writer) *cobra.Command {
 				client.KubeVersion = parsedKubeVersion
 			}
 
-			registryClient, err := newRegistryClient(cmd.ErrOrStderr(), client.CertFile, client.KeyFile, client.CaFile,
-				client.InsecureSkipTLSVerify, client.PlainHTTP, client.Username, client.Password)
-			if err != nil {
-				return fmt.Errorf("missing registry client: %w", err)
-			}
-			client.SetRegistryClient(registryClient)
-
 			dryRunStrategy, err := cmdGetDryRunFlagStrategy(cmd, true)
 			if err != nil {
 				return err
@@ -105,7 +98,7 @@ func newTemplateCmd(cfg *action.Configuration, out io.Writer) *cobra.Command {
 			client.Replace = true // Skip the name check
 			client.APIVersions = common.VersionSet(extraAPIs)
 			client.IncludeCRDs = includeCrds
-			rel, err := runInstall(args, client, valueOpts, out)
+			rel, err := runInstall(args, client, valueOpts, out, cmd.ErrOrStderr())
 
 			if err != nil && !settings.Debug {
 				if rel != nil {

@@ -59,6 +59,7 @@ type Package struct {
 	KeyFile               string
 	CaFile                string
 	InsecureSkipTLSVerify bool
+	PassCredentialsAll    bool // --pass-credentials-all
 	// SourceDateEpoch, when set, normalizes chart timestamps for reproducible archives.
 	SourceDateEpoch *time.Time
 }

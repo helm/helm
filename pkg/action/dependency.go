@@ -45,6 +45,7 @@ type Dependency struct {
 	CaFile                string
 	InsecureSkipTLSVerify bool
 	PlainHTTP             bool
+	PassCredentialsAll    bool // Pass Username/Password credentials to *all* registries
 }
 
 // NewDependency creates a new Dependency object with the given configuration.

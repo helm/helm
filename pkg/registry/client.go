@@ -67,15 +67,18 @@ type (
 		debug       bool
 		enableCache bool
 		// path to repository config file e.g. ~/.docker/config.json
-		credentialsFile    string
-		username           string
-		password           string
-		out                io.Writer
-		authorizer         *auth.Client
-		registryAuthorizer RemoteClient
-		credentialsStore   credentials.Store
-		httpClient         *http.Client
-		plainHTTP          bool
+		credentialsFile string
+		username        string
+		password        string
+		// adHocCredentialRegistryScope is either the registry host that username/password are used for
+		// nil (unset) means the ad-hoc credential is not scoped to any specific registry host.
+		adHocCredentialRegistryScope *string
+		out                          io.Writer
+		authorizer                   *auth.Client
+		registryAuthorizer           RemoteClient
+		credentialsStore             credentials.Store
+		httpClient                   *http.Client
+		plainHTTP                    bool
 	}
 
 	// ClientOption allows specifying various settings configurable by the user for overriding the defaults
@@ -119,17 +122,45 @@ func NewClient(options ...ClientOption) (*Client, error) {
 	}
 
 	if client.authorizer == nil {
+		fromStore := credentials.Credential(client.credentialsStore)
+
 		authorizer := auth.Client{
 			Client: client.httpClient,
 		}
 		authorizer.SetUserAgent(version.GetUserAgent())
 
-		if client.username != "" && client.password != "" {
-			authorizer.Credential = func(_ context.Context, _ string) (auth.Credential, error) {
-				return auth.Credential{Username: client.username, Password: client.password}, nil
+		switch {
+		case client.username != "" && client.password != "":
+			if client.adHocCredentialRegistryScope != nil {
+				// Scope the ad-hoc credential to the registry the operator
+				// named. auth.StaticCredential returns EmptyCredential for any
+				// other host, so it fails closed rather than leaking the
+				// credential to a registry the operator did not name -- an
+				// empty credentialScope matches nothing, deliberately. Fall
+				// back to the credentials store for hosts the static credential
+				// does not answer for, so `helm registry login`-ed hosts keep
+				// working alongside an ad-hoc credential for a different host.
+				adHoc := auth.StaticCredential(*client.adHocCredentialRegistryScope, auth.Credential{Username: client.username, Password: client.password})
+				authorizer.Credential = func(ctx context.Context, hostport string) (auth.Credential, error) {
+					if cred, err := adHoc(ctx, hostport); err != nil || cred != auth.EmptyCredential {
+						return cred, err
+					}
+					return fromStore(ctx, hostport)
+				}
+			} else {
+				// The operator asked for these credentials to be offered to
+				// every registry the client contacts (ClientOptBasicAuthAllHosts,
+				// including the deprecated ClientOptBasicAuth). The credentials
+				// store is deliberately not consulted here: it exists to answer
+				// per-host, and "all hosts" already covers whatever it would
+				// have returned.
+				cred := auth.Credential{Username: client.username, Password: client.password}
+				authorizer.Credential = func(_ context.Context, _ string) (auth.Credential, error) {
+					return cred, nil
+				}
 			}
-		} else {
-			authorizer.Credential = credentials.Credential(client.credentialsStore)
+		default:
+			authorizer.Credential = fromStore
 		}
 
 		if client.enableCache {
@@ -160,11 +191,41 @@ func ClientOptEnableCache(enableCache bool) ClientOption {
 	}
 }
 
-// ClientOptBasicAuth returns a function that sets the username and password setting on client options set
+// ClientOptBasicAuth returns a function that sets the username and password
+// setting on client options set. The credentials are offered to every registry
+// the client contacts.
+//
+// Deprecated: Use ClientOptBasicAuthAllHosts, or ClientOptBasicAuthForHost to
+// scope the credentials to a single registry.
+//
+//go:fix inline
 func ClientOptBasicAuth(username, password string) ClientOption {
+	return ClientOptBasicAuthAllHosts(username, password)
+}
+
+// ClientOptBasicAuthForHost sets the registry client's username and password scoped to the given host
+// (matched the way `auth.StaticCredential` matches, including e.g. the docker.io -> registry-1.docker.io normalisation).
+//
+// For any other host the client falls back to the credentials store.
+func ClientOptBasicAuthForHost(host, username, password string) ClientOption {
 	return func(client *Client) {
 		client.username = username
 		client.password = password
+		client.adHocCredentialRegistryScope = &host
+	}
+}
+
+// ClientOptBasicAuthAllHosts sets the registry client's username and password *unscoped*:
+// The credentials will be passed to every registry.
+// Furthermore the normal registry credential store is bypassed entirely.
+//
+// This implementation is the grandfathered behaviour the adhoc credential implementation
+// see: ghsa-qjw6-785x-f32h
+func ClientOptBasicAuthAllHosts(username, password string) ClientOption {
+	return func(client *Client) {
+		client.username = username
+		client.password = password
+		client.adHocCredentialRegistryScope = nil
 	}
 }
 
@@ -252,6 +313,9 @@ func (c *Client) Login(host string, options ...LoginOption) error {
 	}
 	reg.PlainHTTP = c.plainHTTP
 	cred := auth.Credential{Username: c.username, Password: c.password}
+	if cred == auth.EmptyCredential {
+		return fmt.Errorf("authenticating to %q: no username/password credential set", host)
+	}
 	c.authorizer.ForceAttemptOAuth2 = true
 	reg.Client = c.authorizer
 
