@@ -17,6 +17,7 @@ limitations under the License.
 package chartutil
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -260,7 +261,7 @@ func TestHTTPURLLoader_Load(t *testing.T) {
 		}))
 		defer server.Close()
 
-		loader := newHTTPURLLoader()
+		loader := &HTTPURLLoader{}
 		result, err := loader.Load(server.URL)
 		if err != nil {
 			t.Fatalf("Expected no error, got: %v", err)
@@ -276,7 +277,7 @@ func TestHTTPURLLoader_Load(t *testing.T) {
 		}))
 		defer server.Close()
 
-		loader := newHTTPURLLoader()
+		loader := &HTTPURLLoader{}
 		_, err := loader.Load(server.URL)
 		if err == nil {
 			t.Fatal("Expected error for HTTP 404")
@@ -285,6 +286,50 @@ func TestHTTPURLLoader_Load(t *testing.T) {
 			t.Errorf("Expected error message to contain '404', got: %v", err)
 		}
 	})
+
+}
+
+// A remote http/https $ref must not be fetched: it fails closed and the remote
+// server is never contacted (guards against SSRF and remote-fetch DoS).
+func TestValidateAgainstSingleSchema_RemoteRefDenied(t *testing.T) {
+	var hits int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits++
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(`{"type": "object"}`))
+	}))
+	defer server.Close()
+
+	schema := []byte(fmt.Sprintf(
+		`{"$schema":"https://json-schema.org/draft-07/schema#","$ref":"%s/evil.json"}`,
+		server.URL,
+	))
+
+	err := ValidateAgainstSingleSchema(map[string]interface{}{"any": "value"}, schema)
+	if err == nil {
+		t.Fatal("expected remote $ref resolution to be denied")
+	}
+	if !strings.Contains(err.Error(), "external schema $ref resolution is not supported") {
+		t.Errorf("Expected denial error, got: %v", err)
+	}
+	if hits != 0 {
+		t.Errorf("remote server must not be contacted, got %d request(s)", hits)
+	}
+}
+
+// A file:// $ref must not be resolved: it fails closed without reading local files
+// (guards against arbitrary local file reads). The target need not exist, proving
+// the denial happens before any read.
+func TestValidateAgainstSingleSchema_FileRefDenied(t *testing.T) {
+	schema := []byte(`{"$schema":"https://json-schema.org/draft-07/schema#","$ref":"file:///etc/hostname"}`)
+
+	err := ValidateAgainstSingleSchema(map[string]interface{}{"any": "value"}, schema)
+	if err == nil {
+		t.Fatal("expected file $ref resolution to be denied")
+	}
+	if !strings.Contains(err.Error(), "external schema $ref resolution is not supported") {
+		t.Errorf("Expected denial error, got: %v", err)
+	}
 }
 
 // Non-regression tests for https://github.com/helm/helm/issues/31202
