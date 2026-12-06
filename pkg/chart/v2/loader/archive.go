@@ -65,10 +65,17 @@ func LoadFile(name string) (*chart.Chart, error) {
 
 // LoadArchive loads from a reader containing a compressed tar archive.
 func LoadArchive(in io.Reader) (*chart.Chart, error) {
-	files, err := archive.LoadArchiveFiles(in)
+	return loadArchive(in, 0, archive.NewBudgetedReader(archive.MaxDecompressedChartSize))
+}
+
+// loadArchive loads a chart archive tracking the recursion depth and a shared
+// decompression budget so that nested subchart archives are bounded across the
+// whole chart tree.
+func loadArchive(in io.Reader, depth int, budget *archive.BudgetedReader) (*chart.Chart, error) {
+	files, err := archive.LoadArchiveFilesWithBudget(in, budget)
 	if err != nil {
 		return nil, err
 	}
 
-	return LoadFiles(files)
+	return loadFiles(files, depth, budget)
 }

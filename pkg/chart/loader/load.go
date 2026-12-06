@@ -160,7 +160,13 @@ func LoadFile(name string) (chart.Charter, error) {
 func LoadArchive(in io.Reader) (chart.Charter, error) {
 	// Note: This function is for use by SDK users such as Flux.
 
-	files, err := archive.LoadArchiveFiles(in)
+	// Share one decompression budget between this archive and the subchart
+	// archives nested inside it, so that MaxDecompressedChartSize bounds the
+	// whole chart tree rather than resetting once the files are handed to the
+	// version-specific loader.
+	budget := archive.NewBudgetedReader(archive.MaxDecompressedChartSize)
+
+	files, err := archive.LoadArchiveFilesWithBudget(in, budget)
 	if err != nil {
 		if errors.Is(err, gzip.ErrHeader) {
 			return nil, fmt.Errorf("stream does not appear to be a valid chart file (details: %w)", err)
@@ -176,9 +182,9 @@ func LoadArchive(in io.Reader) (chart.Charter, error) {
 			}
 			switch c.APIVersion {
 			case c2.APIVersionV1, c2.APIVersionV2, "":
-				return c2load.LoadFiles(files)
+				return c2load.LoadFilesWithBudget(files, budget)
 			case c3.APIVersionV3:
-				return c3load.LoadFiles(files)
+				return c3load.LoadFilesWithBudget(files, budget)
 			default:
 				return nil, errors.New("unsupported chart version")
 			}
