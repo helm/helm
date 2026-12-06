@@ -461,6 +461,8 @@ type nilResultUpdateKubeClient struct {
 	updateErr error
 }
 
+var _ kube.Interface = (*nilResultUpdateKubeClient)(nil)
+
 func (c *nilResultUpdateKubeClient) Update(_, _ kube.ResourceList, _ ...kube.ClientUpdateOption) (*kube.Result, error) {
 	return nil, c.updateErr
 }
