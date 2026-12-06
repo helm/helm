@@ -80,7 +80,7 @@ func newDependencyBuildCmd(out io.Writer) *cobra.Command {
 				SourceDateEpoch:  sourceDateEpoch,
 			}
 			if client.Verify {
-				man.Verify = downloader.VerifyIfPossible
+				man.Verify = downloader.VerifyAlways
 			}
 			err = man.Build()
 			if e, ok := errors.AsType[downloader.ErrRepoNotFound](err); ok {
