@@ -455,3 +455,41 @@ func TestRollback_FailureMarksReleaseFailed(t *testing.T) {
 		})
 	}
 }
+
+type nilResultUpdateKubeClient struct {
+	*kubefake.FailingKubeClient
+	updateErr error
+}
+
+func (c *nilResultUpdateKubeClient) Update(_, _ kube.ResourceList, _ ...kube.ClientUpdateOption) (*kube.Result, error) {
+	return nil, c.updateErr
+}
+
+func TestRollbackRelease_CleanupOnFailNilResult(t *testing.T) {
+	req := require.New(t)
+
+	rollAction := rollbackAction(t)
+	rel1 := releaseStub()
+	rel1.Name = "cleanup-nil-result"
+	rel1.Version = 1
+	rel1.Info.Status = common.StatusSuperseded
+	req.NoError(rollAction.cfg.Releases.Create(rel1))
+
+	rel2 := releaseStub()
+	rel2.Name = "cleanup-nil-result"
+	rel2.Version = 2
+	rel2.Info.Status = common.StatusDeployed
+	req.NoError(rollAction.cfg.Releases.Create(rel2))
+
+	rollAction.cfg.KubeClient = &nilResultUpdateKubeClient{
+		FailingKubeClient: rollAction.cfg.KubeClient.(*kubefake.FailingKubeClient),
+		updateErr:         errors.New("update failed"),
+	}
+	rollAction.Version = 1
+	rollAction.CleanupOnFail = true
+
+	req.NotPanics(func() {
+		err := rollAction.Run("cleanup-nil-result")
+		req.ErrorContains(err, "update failed")
+	})
+}

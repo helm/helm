@@ -277,12 +277,13 @@ func (r *Rollback) performRollback(currentRelease, targetRelease *release.Releas
 		targetRelease.Info.Description = msg
 		r.cfg.recordRelease(currentRelease)
 		r.cfg.recordRelease(targetRelease)
-		if r.CleanupOnFail {
+		if r.CleanupOnFail && results != nil && len(results.Created) > 0 {
 			r.cfg.Logger().Debug("cleanup on fail set, cleaning up resources", "count", len(results.Created))
 			_, errs := r.cfg.KubeClient.Delete(results.Created, metav1.DeletePropagationBackground)
 			if errs != nil {
 				return targetRelease, fmt.Errorf(
-					"an error occurred while cleaning up resources. original rollback error: %w",
+					"an error occurred while cleaning up resources. original rollback error: %w: %w",
+					err,
 					fmt.Errorf("unable to cleanup resources: %w", joinErrors(errs, ", ")))
 			}
 			r.cfg.Logger().Debug("resource cleanup complete")
