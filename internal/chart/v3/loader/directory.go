@@ -119,5 +119,8 @@ func loadDir(dir string, budget int64) (*chart.Chart, error) {
 		return c, err
 	}
 
-	return LoadFiles(files)
+	// Hand the same budget to the subchart archives under charts/, so
+	// MaxDecompressedChartSize covers the directory and its subcharts together
+	// rather than restarting at the charts/ boundary.
+	return loadFiles(files, 0, budgetReader)
 }

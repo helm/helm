@@ -17,11 +17,61 @@ limitations under the License.
 package archive
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
+
+func TestBudgetedReaderCheckRemaining(t *testing.T) {
+	t.Parallel()
+
+	tests := map[string]struct {
+		max       int64
+		remaining int64
+		size      int64
+		wantErr   string
+	}{
+		"size below remaining budget succeeds": {
+			max:       10,
+			remaining: 10,
+			size:      9,
+		},
+		"size equal to remaining budget succeeds": {
+			max:       10,
+			remaining: 10,
+			size:      10,
+		},
+		"size above remaining budget returns configured maximum": {
+			max:       10,
+			remaining: 4,
+			size:      5,
+			wantErr:   "chart exceeds maximum decompressed size of 10 bytes",
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			r := &BudgetedReader{max: test.max, remaining: test.remaining}
+
+			err := r.checkRemaining(test.size)
+
+			if test.wantErr == "" {
+				require.NoError(t, err)
+			} else {
+				require.EqualError(t, err, test.wantErr)
+			}
+			assert.Equal(t, test.remaining, r.remaining)
+		})
+	}
+}
 
 func TestReadFileWithBudget(t *testing.T) {
 	dir := t.TempDir()
@@ -125,4 +175,47 @@ func TestReadFileWithBudget(t *testing.T) {
 	for _, tc := range tcs {
 		t.Run(tc.name, tc.check)
 	}
+}
+
+func TestBudgetedReader_ExactFit(t *testing.T) {
+	r := NewBudgetedReader(10)
+	data, err := r.ReadWithBudget(bytes.NewReader(bytes.Repeat([]byte("a"), 10)), 10)
+	require.NoError(t, err)
+	assert.Len(t, data, 10)
+	assert.Equal(t, int64(0), r.remaining)
+}
+
+func TestBudgetedReader_DeclaredSizeOverBudget(t *testing.T) {
+	r := NewBudgetedReader(10)
+	_, err := r.ReadWithBudget(bytes.NewReader(bytes.Repeat([]byte("a"), 11)), 11)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "maximum decompressed size")
+	// Budget must be untouched when the read is rejected up front.
+	assert.Equal(t, int64(10), r.remaining)
+}
+
+// A source that under-reports its size (e.g. a lying tar header) must still be
+// caught by the actual-bytes check.
+func TestBudgetedReader_LyingSize(t *testing.T) {
+	r := NewBudgetedReader(10)
+	_, err := r.ReadWithBudget(bytes.NewReader(bytes.Repeat([]byte("a"), 20)), 5)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "maximum decompressed size")
+}
+
+// The budget is cumulative across successive reads.
+func TestBudgetedReader_CumulativeAcrossReads(t *testing.T) {
+	r := NewBudgetedReader(10)
+
+	_, err := r.ReadWithBudget(strings.NewReader("aaaaaa"), 6) // 6 bytes, 4 remaining
+	require.NoError(t, err)
+	assert.Equal(t, int64(4), r.remaining)
+
+	_, err = r.ReadWithBudget(strings.NewReader("bbb"), 3) // 3 bytes, 1 remaining
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), r.remaining)
+
+	_, err = r.ReadWithBudget(strings.NewReader("cc"), 2) // over the remaining budget
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "maximum decompressed size")
 }
