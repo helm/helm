@@ -396,7 +396,7 @@ func TestPullWithCredentialsCmd(t *testing.T) {
 		},
 		{
 			name:       "Chart located on different domain with credentials passed",
-			args:       "reqtest --repo " + srv2.URL + " --username username --password password --pass-credentials",
+			args:       "reqtest --repo " + srv2.URL + " --username username --password password --pass-credentials-all",
 			expectFile: "./reqtest-0.1.0.tgz",
 		},
 	}
