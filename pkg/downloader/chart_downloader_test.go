@@ -18,6 +18,8 @@ package downloader
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -428,6 +430,151 @@ func TestDownloadToCache(t *testing.T) {
 		c.Verify = VerifyNever
 		c.Keyring = ""
 	})
+}
+
+// The content cache is shared across repositories, so DownloadToCache must key
+// downloaded charts by the SHA256 of the bytes actually received, and refuse
+// content that does not match the digest advertised by the repository.
+func TestDownloadToCacheContentDigest(t *testing.T) {
+	chartData, err := os.ReadFile("testdata/signtest-0.1.0.tgz")
+	require.NoError(t, err)
+	advertisedDigest := sha256.Sum256(chartData)
+
+	tamperedData := []byte("content that does not match the repository index digest")
+	tamperedDigest := sha256.Sum256(tamperedData)
+
+	tests := map[string]struct {
+		// served replaces the chart content after the index has been generated
+		served []byte
+		// directURL bypasses the repository index, so no digest is advertised
+		directURL bool
+		wantErr   string
+		// wantCached is the content expected in the cache under its own digest
+		wantCached []byte
+	}{
+		"repository digest matches content": {
+			served:     chartData,
+			wantCached: chartData,
+		},
+		"repository digest mismatches content": {
+			served:  tamperedData,
+			wantErr: "downloaded content digest mismatched",
+		},
+		"no repository digest": {
+			served:     tamperedData,
+			directURL:  true,
+			wantCached: tamperedData,
+		},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			srv := repotest.NewTempServer(t,
+				repotest.WithChartSourceGlob("testdata/*.tgz*"),
+			)
+			defer srv.Stop()
+			require.NoError(t, srv.CreateIndex())
+			require.NoError(t, srv.LinkIndices())
+
+			// Swap the served chart after indexing so the index digest refers to
+			// the original content.
+			require.NoError(t, os.WriteFile(filepath.Join(srv.Root(), "signtest-0.1.0.tgz"), tc.served, 0o644))
+
+			repoFile := filepath.Join(srv.Root(), "repositories.yaml")
+			repoCache := srv.Root()
+			contentCache := t.TempDir()
+
+			c := ChartDownloader{
+				Out:              os.Stderr,
+				Verify:           VerifyNever,
+				RepositoryConfig: repoFile,
+				RepositoryCache:  repoCache,
+				Getters: getter.All(&cli.EnvSettings{
+					RepositoryConfig: repoFile,
+					RepositoryCache:  repoCache,
+					ContentCache:     contentCache,
+				}),
+				Cache: &DiskCache{Root: contentCache},
+			}
+
+			ref, version := "test/signtest", "0.1.0"
+			if tc.directURL {
+				ref, version = srv.URL()+"/signtest-0.1.0.tgz", ""
+			}
+
+			pth, _, err := c.DownloadToCache(ref, version)
+
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+
+				// Nothing may be written to the cache, in particular not under
+				// the digest the repository advertised.
+				_, err = c.Cache.Get(advertisedDigest, CacheChart)
+				assert.True(t, os.IsNotExist(err), "advertised digest slot must not be populated")
+				_, err = c.Cache.Get(tamperedDigest, CacheChart)
+				assert.True(t, os.IsNotExist(err), "mismatched content must not be cached")
+				return
+			}
+			require.NoError(t, err)
+
+			cachePath, err := c.Cache.Get(sha256.Sum256(tc.wantCached), CacheChart)
+			require.NoError(t, err, "chart should be cached under the digest of its content")
+			assert.Equal(t, cachePath, pth)
+
+			got, err := os.ReadFile(pth)
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantCached, got)
+		})
+	}
+}
+
+func TestDownloadToCachePassesOptionsToProvenance(t *testing.T) {
+	chartData, err := os.ReadFile("testdata/signtest-0.1.0.tgz")
+	require.NoError(t, err)
+	provData, err := os.ReadFile("testdata/signtest-0.1.0.tgz.prov")
+	require.NoError(t, err)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		username, password, ok := r.BasicAuth()
+		if !ok || username != "username" || password != "password" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+
+		switch r.URL.Path {
+		case "/signtest-0.1.0.tgz":
+			_, _ = w.Write(chartData)
+		case "/signtest-0.1.0.tgz.prov":
+			_, _ = w.Write(provData)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	contentCache := t.TempDir()
+	c := ChartDownloader{
+		Out:              os.Stderr,
+		Verify:           VerifyLater,
+		RepositoryConfig: repoConfig,
+		RepositoryCache:  repoCache,
+		Getters: getter.All(&cli.EnvSettings{
+			RepositoryConfig: repoConfig,
+			RepositoryCache:  repoCache,
+			ContentCache:     contentCache,
+		}),
+		Options: []getter.Option{
+			getter.WithBasicAuth("username", "password"),
+		},
+		Cache: &DiskCache{Root: contentCache},
+	}
+
+	_, _, err = c.DownloadToCache(srv.URL+"/signtest-0.1.0.tgz", "")
+	require.NoError(t, err)
+
+	digest := sha256.Sum256(chartData)
+	_, err = c.Cache.Get(digest, CacheProv)
+	require.NoError(t, err, "provenance file should be in cache")
 }
 
 func TestStripDigestAlgorithm(t *testing.T) {
