@@ -577,6 +577,71 @@ func TestDownloadToCachePassesOptionsToProvenance(t *testing.T) {
 	require.NoError(t, err, "provenance file should be in cache")
 }
 
+func TestDownloadTo_VerifyAlways_MissingProv(t *testing.T) {
+	srv := repotest.NewTempServer(
+		t,
+		repotest.WithChartSourceGlob("testdata/local-subchart-0.1.0.tgz"),
+	)
+	defer srv.Stop()
+	require.NoError(t, srv.CreateIndex())
+	require.NoError(t, srv.LinkIndices())
+
+	contentCache := t.TempDir()
+	dest := t.TempDir()
+
+	repoFile := filepath.Join(srv.Root(), "repositories.yaml")
+	repoCache := srv.Root()
+
+	c := ChartDownloader{
+		Out:              os.Stderr,
+		Verify:           VerifyAlways,
+		Keyring:          "testdata/helm-test-key.pub",
+		RepositoryConfig: repoFile,
+		RepositoryCache:  repoCache,
+		ContentCache:     contentCache,
+		Getters: getter.All(&cli.EnvSettings{
+			RepositoryConfig: repoFile,
+			RepositoryCache:  repoCache,
+			ContentCache:     contentCache,
+		}),
+	}
+
+	_, _, err := c.DownloadTo("test/local-subchart", "0.1.0", dest)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "failed to fetch provenance")
+}
+
+func TestDownloadToCache_VerifyAlways_MissingProv(t *testing.T) {
+	srv := repotest.NewTempServer(t,
+		repotest.WithChartSourceGlob("testdata/local-subchart-0.1.0.tgz"),
+	)
+	defer srv.Stop()
+	require.NoError(t, srv.CreateIndex())
+	require.NoError(t, srv.LinkIndices())
+
+	repoFile := filepath.Join(srv.Root(), "repositories.yaml")
+	repoCache := srv.Root()
+	contentCache := t.TempDir()
+
+	c := ChartDownloader{
+		Out:              os.Stderr,
+		Verify:           VerifyAlways,
+		Keyring:          "testdata/helm-test-key.pub",
+		RepositoryConfig: repoFile,
+		RepositoryCache:  repoCache,
+		Getters: getter.All(&cli.EnvSettings{
+			RepositoryConfig: repoFile,
+			RepositoryCache:  repoCache,
+			ContentCache:     contentCache,
+		}),
+		Cache: &DiskCache{Root: contentCache},
+	}
+
+	_, _, err := c.DownloadToCache("test/local-subchart", "0.1.0")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "failed to fetch provenance")
+}
+
 func TestStripDigestAlgorithm(t *testing.T) {
 	tests := map[string]struct {
 		input    string
