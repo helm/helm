@@ -130,7 +130,11 @@ func TestNewClient_ScopedCredential_EmptyScopeMatchesNothing(t *testing.T) {
 	for _, host := range []string{"attacker.example.com", "trusted.example.com", "registry-1.docker.io"} {
 		cred, err := c.authorizer.Credential(ctx, host)
 		require.NoError(t, err)
-		assert.Equalf(t, auth.EmptyCredential, cred, "host %q must not receive a credential from an empty scope", host)
+		// Compare against the ad-hoc credential, not EmptyCredential: hosts the
+		// scope does not answer for fall back to the credentials store, which
+		// includes the host's Docker config (CI runners are logged in to
+		// Docker Hub, so registry-1.docker.io gets a credential from there).
+		assert.NotEqualf(t, auth.Credential{Username: "user", Password: "pass"}, cred, "host %q must not receive the ad-hoc credential from an empty scope", host)
 	}
 }
 
