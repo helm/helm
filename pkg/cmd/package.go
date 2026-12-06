@@ -80,8 +80,9 @@ func newPackageCmd(out io.Writer) *cobra.Command {
 				return err
 			}
 
+			warnPackageCliCredentials(client.Username, client.Password, client.DependencyUpdate, client.PassCredentialsAll)
 			registryClient, err := newRegistryClient(out, client.CertFile, client.KeyFile, client.CaFile,
-				client.InsecureSkipTLSVerify, client.PlainHTTP, client.Username, client.Password)
+				client.InsecureSkipTLSVerify, client.PlainHTTP, nil, client.PassCredentialsAll, client.Username, client.Password)
 			if err != nil {
 				return fmt.Errorf("missing registry client: %w", err)
 			}
@@ -139,6 +140,16 @@ func newPackageCmd(out io.Writer) *cobra.Command {
 	f.BoolVar(&client.InsecureSkipTLSVerify, "insecure-skip-tls-verify", false, "skip tls certificate checks for the chart download")
 	f.BoolVar(&client.PlainHTTP, "plain-http", false, "use insecure HTTP connections for the chart download")
 	f.StringVar(&client.CaFile, "ca-file", "", "verify certificates of HTTPS-enabled servers using this CA bundle")
+	f.BoolVar(&client.PassCredentialsAll, "pass-credentials-all", false, "pass --username/--password credentials across all registries/repositories")
 
 	return cmd
+}
+
+// warnPackageCliCredentials warns about --username/--password on `helm package --dependency-update`.
+// Without --dependency-update no dependencies are resolved, so the credentials are never used.
+func warnPackageCliCredentials(username, password string, dependencyUpdate, passCredentialsAll bool) {
+	if !dependencyUpdate || (username == "" && password == "") {
+		return
+	}
+	warnCliCredentials(passCredentialsAll)
 }
