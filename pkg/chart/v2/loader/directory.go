@@ -68,7 +68,7 @@ func loadDir(dir string, budget int64) (*chart.Chart, error) {
 
 	files := []*archive.BufferedFile{}
 	topdir += string(filepath.Separator)
-	budgetReader := archive.NewBudgetedReader(budget)
+	budgetReader := archive.NewBudgetedReader(budget, archive.MaxChartTarEntryCount)
 
 	walk := func(name string, fi os.FileInfo, err error) error {
 		n := strings.TrimPrefix(name, topdir)

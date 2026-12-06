@@ -50,8 +50,8 @@ func TestLoadDir(t *testing.T) {
 	verifyDependenciesLock(t, c)
 }
 
-func TestLoadDirExceedsBudget(t *testing.T) {
-	_, err := loadDir("testdata/frobnitz", 1)
+func TestLoadDirExceedsSizeBudget(t *testing.T) {
+	_, err := loadDir("testdata/frobnitz", 1, archive.MaxChartTarEntryCount)
 	if err == nil {
 		t.Fatal("expected error when chart directory exceeds budget")
 	}

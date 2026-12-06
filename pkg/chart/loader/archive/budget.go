@@ -23,7 +23,7 @@ import (
 	"os"
 )
 
-// BudgetedReader tracks a shared decompressed-size budget across a chart load.
+// BudgetedReader tracks a shared size and entry budgets across a chart load from a tar archive.
 //
 // A single BudgetedReader is threaded through the loading of an entire chart
 // tree — the top-level archive and every nested subchart archive/directory —
@@ -32,20 +32,32 @@ import (
 // spreading memory pressure across many small archives (deeply nested or wide)
 // to bypass a per-archive limit.
 type BudgetedReader struct {
-	max       int64
-	remaining int64
+	maxBytes         int64
+	remainingBytes   int64
+	maxEntries       int
+	remainingEntries int
 }
 
-// NewBudgetedReader returns a BudgetedReader that permits up to limit bytes to
+// NewBudgetedReader returns a BudgetedReader that permits up to limit bytes and entries to
 // be read in total across all calls.
-func NewBudgetedReader(limit int64) *BudgetedReader {
-	return &BudgetedReader{max: limit, remaining: limit}
+func NewBudgetedReader(limitBytes int64, limitEntries int) *BudgetedReader {
+	return &BudgetedReader{maxBytes: limitBytes, remainingBytes: limitBytes, maxEntries: limitEntries, remainingEntries: limitEntries}
+}
+
+// countTarEntry records one more tar entry read, failing once the total across
+// the chart tree exceeds the tar entry limit.
+func (r *BudgetedReader) countTarEntry() error {
+	r.remainingEntries--
+	if r.remainingEntries < 0 {
+		return fmt.Errorf("chart contains more than %d tar entries", r.maxEntries)
+	}
+	return nil
 }
 
 // checkRemaining checks if size will exceed remaining budget and returns an error if so
-func (r *BudgetedReader) checkRemaining(size int64) error {
-	if size > r.remaining {
-		return fmt.Errorf("chart exceeds maximum decompressed size of %d bytes", r.max)
+func (r *BudgetedReader) checkRemainingBytes(size int64) error {
+	if size > r.remainingBytes {
+		return fmt.Errorf("chart exceeds maximum decompressed size of %d bytes", r.maxBytes)
 	}
 
 	return nil
@@ -56,7 +68,7 @@ func (r *BudgetedReader) checkRemaining(size int64) error {
 // The read is capped so a file that grows between stat and read cannot cause
 // unbounded memory allocation.
 func (r *BudgetedReader) ReadFileWithBudget(path string, size int64) ([]byte, error) {
-	if err := r.checkRemaining(size); err != nil {
+	if err := r.checkRemainingBytes(size); err != nil {
 		return nil, err
 	}
 
@@ -75,14 +87,14 @@ func (r *BudgetedReader) ReadFileWithBudget(path string, size int64) ([]byte, er
 // budget so a source that lies about its size (e.g. a tar header claiming a
 // smaller size than the payload) cannot exceed the limit.
 func (r *BudgetedReader) ReadWithBudget(src io.Reader, size int64) ([]byte, error) {
-	if err := r.checkRemaining(size); err != nil {
+	if err := r.checkRemainingBytes(size); err != nil {
 		return nil, err
 	}
 
 	// Read one byte past the remaining budget so we can detect a source whose
 	// real length exceeds what it declared.
 	// Clamp to avoid int64 overflow when r.remaining is near math.MaxInt64.
-	limit := r.remaining
+	limit := r.remainingBytes
 	if limit < math.MaxInt64 {
 		limit++
 	}
@@ -92,10 +104,10 @@ func (r *BudgetedReader) ReadWithBudget(src io.Reader, size int64) ([]byte, erro
 		return nil, err
 	}
 
-	if int64(len(data)) > r.remaining {
-		return nil, fmt.Errorf("chart exceeds maximum decompressed size of %d bytes", r.max)
+	if int64(len(data)) > r.remainingBytes {
+		return nil, fmt.Errorf("chart exceeds maximum decompressed size of %d bytes", r.maxBytes)
 	}
 
-	r.remaining -= int64(len(data))
+	r.remainingBytes -= int64(len(data))
 	return data, nil
 }

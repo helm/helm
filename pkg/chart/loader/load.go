@@ -164,7 +164,7 @@ func LoadArchive(in io.Reader) (chart.Charter, error) {
 	// archives nested inside it, so that MaxDecompressedChartSize bounds the
 	// whole chart tree rather than resetting once the files are handed to the
 	// version-specific loader.
-	budget := archive.NewBudgetedReader(archive.MaxDecompressedChartSize)
+	budget := archive.NewBudgetedReader(archive.MaxDecompressedChartSize, archive.MaxChartTarEntryCount)
 
 	files, err := archive.LoadArchiveFilesWithBudget(in, budget)
 	if err != nil {

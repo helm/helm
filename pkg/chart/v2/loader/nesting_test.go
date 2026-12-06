@@ -192,3 +192,29 @@ func TestLoadDir_HappyPathWithSubchartArchive(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, c.Dependencies(), 1)
 }
+
+// The tar entry limit must accumulate across sibling subchart archives. Each
+// archive here is under the limit on its own; a counter that reset per archive
+// would let this chart load.
+func TestLoadArchive_TarEntryCountAcrossSubcharts(t *testing.T) {
+	old := archive.MaxChartTarEntryCount
+	archive.MaxChartTarEntryCount = 100
+	t.Cleanup(func() { archive.MaxChartTarEntryCount = old })
+
+	files := map[string][]byte{
+		"c/Chart.yaml": []byte("apiVersion: v2\nname: c\nversion: 0.1.0\n"),
+	}
+	for i := range 2 {
+		sub := map[string][]byte{
+			"d/Chart.yaml": fmt.Appendf(nil, "apiVersion: v2\nname: leaf%d\nversion: 0.1.0\n", i),
+		}
+		for j := range 59 {
+			sub[fmt.Sprintf("d/files/f%d", j)] = nil
+		}
+		files[fmt.Sprintf("c/charts/sub%d.tgz", i)] = tgz(t, sub)
+	}
+
+	_, err := LoadArchive(bytes.NewReader(tgz(t, files)))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "more than 100 tar entries")
+}

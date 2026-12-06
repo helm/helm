@@ -20,6 +20,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"fmt"
 	"testing"
 	"time"
 
@@ -123,4 +124,31 @@ func TestLoadArchive_HappyPath(t *testing.T) {
 	c, err := LoadArchive(bytes.NewReader(nestedChart(t, 2, 1024, "v2")))
 	require.NoError(t, err)
 	require.NotNil(t, c)
+}
+
+// The tar entry limit must also be shared between LoadArchive's own pass over
+// the outer archive and the versioned loader's pass over the subchart. Each is
+// under the limit on its own (61 and 60 entries); together they exceed it.
+func TestLoadArchive_TarEntryCountSharedWithVersionedLoader(t *testing.T) {
+	old := archive.MaxChartTarEntryCount
+	archive.MaxChartTarEntryCount = 100
+	t.Cleanup(func() { archive.MaxChartTarEntryCount = old })
+
+	for _, apiVersion := range []string{"v2", "v3"} {
+		t.Run(apiVersion, func(t *testing.T) {
+			chartYAML := []byte("apiVersion: " + apiVersion + "\nname: c\nversion: 0.1.0\n")
+
+			sub := map[string][]byte{"d/Chart.yaml": chartYAML}
+			outer := map[string][]byte{"c/Chart.yaml": chartYAML}
+			for i := range 59 {
+				sub[fmt.Sprintf("d/files/f%d", i)] = nil
+				outer[fmt.Sprintf("c/files/f%d", i)] = nil
+			}
+			outer["c/charts/sub.tgz"] = tgz(t, sub)
+
+			_, err := LoadArchive(bytes.NewReader(tgz(t, outer)))
+			require.Error(t, err, "combined entry count exceeds the cap; count must be shared")
+			assert.Contains(t, err.Error(), "more than 100 tar entries")
+		})
+	}
 }
