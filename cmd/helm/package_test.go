@@ -195,3 +195,127 @@ func TestPackageFileCompletion(t *testing.T) {
 	checkFileCompletion(t, "package", true)
 	checkFileCompletion(t, "package mypath", true) // Multiple paths can be given
 }
+
+func TestWarnPackageCliCredentials(t *testing.T) {
+	const (
+		ignoredMsg  = warnCliCredentialsIgnored
+		passAllMsg  = warnCliCredentialsPassAll
+		loginHint   = "helm registry login <host>"
+		trustedHint = "trusted charts"
+	)
+
+	testCases := map[string]struct {
+		username           string
+		password           string
+		dependencyUpdate   bool
+		passCredentialsAll bool
+		// wantWarnings is the number of "WARNING: " lines expected.
+		wantWarnings int
+		wantContains []string
+		wantExcludes []string
+	}{
+		// Without --dependency-update no dependencies are resolved, so the
+		// credentials are never used and no warning is warranted.
+		"no credentials": {},
+		"no credentials, --pass-credentials-all is silent": {
+			passCredentialsAll: true,
+		},
+		"no credentials + dependency update": {
+			dependencyUpdate: true,
+		},
+		"no credentials + dependency update + pass-credentials-all is silent": {
+			dependencyUpdate:   true,
+			passCredentialsAll: true,
+		},
+		"credentials without dependency update are silent": {
+			username: "user",
+			password: "pass",
+		},
+		"credentials + pass-credentials-all without dependency update are silent": {
+			username:           "user",
+			password:           "pass",
+			passCredentialsAll: true,
+		},
+		"username only without dependency update is silent": {
+			username: "user",
+		},
+		"username and password + dependency update: credentials ignored": {
+			username:         "user",
+			password:         "pass",
+			dependencyUpdate: true,
+			wantWarnings:     1,
+			wantContains:     []string{ignoredMsg, loginHint},
+			wantExcludes:     []string{passAllMsg},
+		},
+		"username only + dependency update: credentials ignored": {
+			username:         "user",
+			dependencyUpdate: true,
+			wantWarnings:     1,
+			wantContains:     []string{ignoredMsg, loginHint},
+			wantExcludes:     []string{passAllMsg},
+		},
+		"password only + dependency update: credentials ignored": {
+			password:         "pass",
+			dependencyUpdate: true,
+			wantWarnings:     1,
+			wantContains:     []string{ignoredMsg, loginHint},
+			wantExcludes:     []string{passAllMsg},
+		},
+		"username and password + dependency update + pass-credentials-all: sent everywhere": {
+			username:           "user",
+			password:           "pass",
+			dependencyUpdate:   true,
+			passCredentialsAll: true,
+			wantWarnings:       1,
+			wantContains:       []string{passAllMsg, trustedHint, loginHint},
+			wantExcludes:       []string{ignoredMsg},
+		},
+		"username only + dependency update + pass-credentials-all: sent everywhere": {
+			username:           "user",
+			dependencyUpdate:   true,
+			passCredentialsAll: true,
+			wantWarnings:       1,
+			wantContains:       []string{passAllMsg, trustedHint},
+			wantExcludes:       []string{ignoredMsg},
+		},
+		"password only + dependency update + pass-credentials-all: sent everywhere": {
+			password:           "pass",
+			dependencyUpdate:   true,
+			passCredentialsAll: true,
+			wantWarnings:       1,
+			wantContains:       []string{passAllMsg, trustedHint},
+			wantExcludes:       []string{ignoredMsg},
+		},
+	}
+
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			got := captureStderr(t, func() {
+				warnPackageCliCredentials(tc.username, tc.password, tc.dependencyUpdate, tc.passCredentialsAll)
+			})
+
+			if n := strings.Count(got, "WARNING: "); n != tc.wantWarnings {
+				t.Errorf("got %d warnings, want %d; output: %q", n, tc.wantWarnings, got)
+			}
+			if tc.wantWarnings == 0 && got != "" {
+				t.Errorf("unexpected log output: %q", got)
+			}
+			for _, want := range tc.wantContains {
+				if !strings.Contains(got, want) {
+					t.Errorf("log output %q does not contain %q", got, want)
+				}
+			}
+			for _, unwanted := range tc.wantExcludes {
+				if strings.Contains(got, unwanted) {
+					t.Errorf("log output %q unexpectedly contains %q", got, unwanted)
+				}
+			}
+			// The credential values themselves must never be logged.
+			for _, secret := range []string{tc.username, tc.password} {
+				if secret != "" && strings.Contains(got, "="+secret) {
+					t.Errorf("log output leaks credential value %q: %q", secret, got)
+				}
+			}
+		})
+	}
+}
