@@ -65,7 +65,7 @@ func LoadFile(name string) (*chart.Chart, error) {
 
 // LoadArchive loads from a reader containing a compressed tar archive.
 func LoadArchive(in io.Reader) (*chart.Chart, error) {
-	return loadArchive(in, 0, archive.NewBudgetedReader(archive.MaxDecompressedChartSize))
+	return loadArchive(in, 0, archive.NewBudgetedReader(archive.MaxDecompressedChartSize, archive.MaxChartTarEntryCount))
 }
 
 // loadArchive loads a chart archive tracking the recursion depth and a shared
