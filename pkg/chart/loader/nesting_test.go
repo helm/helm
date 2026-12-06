@@ -255,3 +255,106 @@ func TestLoadDir_HappyPathWithSubchartArchive(t *testing.T) {
 		t.Errorf("expected 1 dependency, got %d", n)
 	}
 }
+
+// entryArchive builds a gzipped tar archive holding a Chart.yaml, then dirs
+// directory entries, then files zero-byte files.
+func entryArchive(t *testing.T, dirs, files int) []byte {
+	t.Helper()
+	var out bytes.Buffer
+	gz := gzip.NewWriter(&out)
+	tw := tar.NewWriter(gz)
+	write := func(h *tar.Header, body []byte) {
+		if err := tw.WriteHeader(h); err != nil {
+			t.Fatalf("writing tar header for %s: %v", h.Name, err)
+		}
+		if _, err := tw.Write(body); err != nil {
+			t.Fatalf("writing tar body for %s: %v", h.Name, err)
+		}
+	}
+	chartYAML := []byte("apiVersion: v2\nname: c\nversion: 0.1.0\n")
+	write(&tar.Header{Name: "c/Chart.yaml", Mode: 0o600, Size: int64(len(chartYAML))}, chartYAML)
+	for i := 0; i < dirs; i++ {
+		write(&tar.Header{Typeflag: tar.TypeDir, Name: fmt.Sprintf("c/sub%d/", i), Mode: 0o755}, nil)
+	}
+	for i := 0; i < files; i++ {
+		write(&tar.Header{Typeflag: tar.TypeReg, Name: fmt.Sprintf("c/files/f%d", i), Mode: 0o600}, nil)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatalf("closing tar writer: %v", err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatalf("closing gzip writer: %v", err)
+	}
+	return out.Bytes()
+}
+
+func setTarEntryCount(t *testing.T, n int) {
+	t.Helper()
+	old := MaxChartTarEntryCount
+	MaxChartTarEntryCount = n
+	t.Cleanup(func() { MaxChartTarEntryCount = old })
+}
+
+// The tar entry count may reach the limit, and fails one entry past it.
+// Directory entries are skipped but still count.
+func TestLoadArchiveFiles_TarEntryCountLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		limit       int // 0 keeps the default
+		dirs, files int
+		wantErr     bool
+	}{
+		{"many empty files under the default limit", 0, 0, 99, false},
+		{"files at the limit", 100, 0, 99, false},
+		{"files past the limit", 100, 0, 100, true},
+		{"directories at the limit", 100, 99, 0, false},
+		{"directories past the limit", 100, 100, 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.limit != 0 {
+				setTarEntryCount(t, tc.limit)
+			}
+			_, err := LoadArchiveFiles(bytes.NewReader(entryArchive(t, tc.dirs, tc.files)))
+			if !tc.wantErr {
+				if err != nil {
+					t.Fatalf("expected no error, got: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("expected an error past the tar entry limit")
+			}
+			if err.Error() != "chart contains more than 100 tar entries" {
+				t.Errorf("expected tar entry error, got: %v", err)
+			}
+		})
+	}
+}
+
+// The tar entry limit must accumulate across sibling subchart archives. Each
+// archive here is under the limit on its own; a counter that reset per archive
+// would let this chart load.
+func TestLoadArchive_TarEntryCountAcrossSubcharts(t *testing.T) {
+	setTarEntryCount(t, 100)
+
+	files := map[string][]byte{
+		"c/Chart.yaml": []byte("apiVersion: v2\nname: c\nversion: 0.1.0\n"),
+	}
+	for i := 0; i < 2; i++ {
+		sub := map[string][]byte{
+			"d/Chart.yaml": []byte(fmt.Sprintf("apiVersion: v2\nname: leaf%d\nversion: 0.1.0\n", i)),
+		}
+		for j := 0; j < 59; j++ {
+			sub[fmt.Sprintf("d/files/f%d", j)] = nil
+		}
+		files[fmt.Sprintf("c/charts/sub%d.tgz", i)] = tgz(t, sub)
+	}
+
+	_, err := LoadArchive(bytes.NewReader(tgz(t, files)))
+	if err == nil {
+		t.Fatal("expected the combined tar entry count to exceed the limit")
+	}
+	if !strings.Contains(err.Error(), "more than 100 tar entries") {
+		t.Errorf("expected tar entry error, got: %v", err)
+	}
+}

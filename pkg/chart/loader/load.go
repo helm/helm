@@ -70,7 +70,7 @@ type BufferedFile struct {
 
 // LoadFiles loads from in-memory files.
 func LoadFiles(files []*BufferedFile) (*chart.Chart, error) {
-	return loadFiles(files, 0, NewBudgetedReader(MaxDecompressedChartSize))
+	return loadFiles(files, 0, NewBudgetedReader(MaxDecompressedChartSize, MaxChartTarEntryCount))
 }
 
 // LoadFilesWithBudget behaves like LoadFiles but charges the bytes decompressed

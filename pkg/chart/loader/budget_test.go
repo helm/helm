@@ -56,9 +56,9 @@ func TestBudgetedReaderCheckRemaining(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			r := &BudgetedReader{max: test.max, remaining: test.remaining}
+			r := &BudgetedReader{maxBytes: test.max, remainingBytes: test.remaining}
 
-			err := r.checkRemaining(test.size)
+			err := r.checkRemainingBytes(test.size)
 
 			if test.wantErr == "" {
 				if err != nil {
@@ -67,15 +67,15 @@ func TestBudgetedReaderCheckRemaining(t *testing.T) {
 			} else if err == nil || err.Error() != test.wantErr {
 				t.Fatalf("expected error %q, got: %v", test.wantErr, err)
 			}
-			if r.remaining != test.remaining {
-				t.Errorf("expected remaining=%d, got %d", test.remaining, r.remaining)
+			if r.remainingBytes != test.remaining {
+				t.Errorf("expected remaining=%d, got %d", test.remaining, r.remainingBytes)
 			}
 		})
 	}
 }
 
 func TestBudgetedReader_ExactFit(t *testing.T) {
-	r := NewBudgetedReader(10)
+	r := NewBudgetedReader(10, MaxChartTarEntryCount)
 	data, err := r.ReadWithBudget(bytes.NewReader(bytes.Repeat([]byte("a"), 10)), 10)
 	if err != nil {
 		t.Fatalf("expected no error, got: %v", err)
@@ -83,13 +83,13 @@ func TestBudgetedReader_ExactFit(t *testing.T) {
 	if len(data) != 10 {
 		t.Errorf("expected 10 bytes, got %d", len(data))
 	}
-	if r.remaining != 0 {
-		t.Errorf("expected 0 remaining, got %d", r.remaining)
+	if r.remainingBytes != 0 {
+		t.Errorf("expected 0 remaining, got %d", r.remainingBytes)
 	}
 }
 
 func TestBudgetedReader_DeclaredSizeOverBudget(t *testing.T) {
-	r := NewBudgetedReader(10)
+	r := NewBudgetedReader(10, MaxChartTarEntryCount)
 	_, err := r.ReadWithBudget(bytes.NewReader(bytes.Repeat([]byte("a"), 11)), 11)
 	if err == nil {
 		t.Fatal("expected an error for a declared size over budget")
@@ -98,15 +98,15 @@ func TestBudgetedReader_DeclaredSizeOverBudget(t *testing.T) {
 		t.Errorf("expected budget error, got: %v", err)
 	}
 	// Budget must be untouched when the read is rejected up front.
-	if r.remaining != 10 {
-		t.Errorf("expected budget untouched at 10, got %d", r.remaining)
+	if r.remainingBytes != 10 {
+		t.Errorf("expected budget untouched at 10, got %d", r.remainingBytes)
 	}
 }
 
 // A source that under-reports its size (e.g. a lying tar header) must still be
 // caught by the actual-bytes check.
 func TestBudgetedReader_LyingSize(t *testing.T) {
-	r := NewBudgetedReader(10)
+	r := NewBudgetedReader(10, MaxChartTarEntryCount)
 	_, err := r.ReadWithBudget(bytes.NewReader(bytes.Repeat([]byte("a"), 20)), 5)
 	if err == nil {
 		t.Fatal("expected an error for a source that under-reports its size")
@@ -118,20 +118,20 @@ func TestBudgetedReader_LyingSize(t *testing.T) {
 
 // The budget is cumulative across successive reads.
 func TestBudgetedReader_CumulativeAcrossReads(t *testing.T) {
-	r := NewBudgetedReader(10)
+	r := NewBudgetedReader(10, MaxChartTarEntryCount)
 
 	if _, err := r.ReadWithBudget(strings.NewReader("aaaaaa"), 6); err != nil { // 6 bytes, 4 remaining
 		t.Fatalf("expected no error, got: %v", err)
 	}
-	if r.remaining != 4 {
-		t.Errorf("expected 4 remaining, got %d", r.remaining)
+	if r.remainingBytes != 4 {
+		t.Errorf("expected 4 remaining, got %d", r.remainingBytes)
 	}
 
 	if _, err := r.ReadWithBudget(strings.NewReader("bbb"), 3); err != nil { // 3 bytes, 1 remaining
 		t.Fatalf("expected no error, got: %v", err)
 	}
-	if r.remaining != 1 {
-		t.Errorf("expected 1 remaining, got %d", r.remaining)
+	if r.remainingBytes != 1 {
+		t.Errorf("expected 1 remaining, got %d", r.remainingBytes)
 	}
 
 	_, err := r.ReadWithBudget(strings.NewReader("cc"), 2) // over the remaining budget
@@ -170,7 +170,7 @@ func TestReadFileWithBudget(t *testing.T) {
 				}
 				limit := int64(1000)
 
-				br := NewBudgetedReader(limit)
+				br := NewBudgetedReader(limit, MaxChartTarEntryCount)
 				data, err := br.ReadFileWithBudget(p, fi.Size())
 				if err != nil {
 					t.Fatalf("unexpected error: %v", err)
@@ -178,8 +178,8 @@ func TestReadFileWithBudget(t *testing.T) {
 				if len(data) != 100 {
 					t.Fatalf("expected 100 bytes, got %d", len(data))
 				}
-				if br.remaining != 900 {
-					t.Fatalf("expected remaining=900, got %d", br.remaining)
+				if br.remainingBytes != 900 {
+					t.Fatalf("expected remaining=900, got %d", br.remainingBytes)
 				}
 			},
 		},
@@ -194,7 +194,7 @@ func TestReadFileWithBudget(t *testing.T) {
 				}
 				limit := int64(100)
 
-				br := NewBudgetedReader(limit)
+				br := NewBudgetedReader(limit, MaxChartTarEntryCount)
 				_, err = br.ReadFileWithBudget(p, fi.Size())
 				if err == nil {
 					t.Fatal("expected error for file exceeding budget")
@@ -203,8 +203,8 @@ func TestReadFileWithBudget(t *testing.T) {
 				if err.Error() != expectedErr {
 					t.Fatalf("expected %q, got %q", expectedErr, err.Error())
 				}
-				if br.remaining != 100 {
-					t.Fatalf("budget should not change on rejection, got %d", br.remaining)
+				if br.remainingBytes != 100 {
+					t.Fatalf("budget should not change on rejection, got %d", br.remainingBytes)
 				}
 			},
 		},
@@ -214,7 +214,7 @@ func TestReadFileWithBudget(t *testing.T) {
 				t.Helper()
 				remaining := int64(250)
 
-				br := NewBudgetedReader(remaining)
+				br := NewBudgetedReader(remaining, MaxChartTarEntryCount)
 				for i := range 3 {
 					p := writeFile(t, fmt.Sprintf("f%d.txt", i), 80)
 					fi, err := os.Stat(p)
@@ -225,8 +225,8 @@ func TestReadFileWithBudget(t *testing.T) {
 						t.Fatalf("read %d: unexpected error: %v", i, err)
 					}
 				}
-				if br.remaining != 10 {
-					t.Fatalf("expected remaining=10, got %d", br.remaining)
+				if br.remainingBytes != 10 {
+					t.Fatalf("expected remaining=10, got %d", br.remainingBytes)
 				}
 
 				p := writeFile(t, "over.txt", 20)
@@ -244,5 +244,37 @@ func TestReadFileWithBudget(t *testing.T) {
 
 	for _, tc := range tcs {
 		t.Run(tc.name, tc.check)
+	}
+}
+
+// The tar entry count may reach the limit, and fails one entry past it.
+func TestBudgetedReader_TarEntryCountCap(t *testing.T) {
+	r := NewBudgetedReader(1024, 2)
+	for i := 0; i < 2; i++ {
+		if err := r.countTarEntry(); err != nil {
+			t.Fatalf("expected no error, got: %v", err)
+		}
+	}
+
+	err := r.countTarEntry()
+	if err == nil {
+		t.Fatal("expected an error past the tar entry limit")
+	}
+	if !strings.Contains(err.Error(), "more than 2 tar entries") {
+		t.Errorf("expected tar entry error, got: %v", err)
+	}
+}
+
+// Counting tar entries is separate from the size budget and must not draw it
+// down.
+func TestBudgetedReader_TarEntryCountLeavesSizeBudget(t *testing.T) {
+	r := NewBudgetedReader(1024, 10)
+	for i := 0; i < 10; i++ {
+		if err := r.countTarEntry(); err != nil {
+			t.Fatalf("expected no error, got: %v", err)
+		}
+	}
+	if r.remainingBytes != 1024 {
+		t.Errorf("expected the size budget untouched at 1024, got %d", r.remainingBytes)
 	}
 }

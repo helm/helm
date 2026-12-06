@@ -48,6 +48,13 @@ var MaxDecompressedFileSize int64 = 5 * 1024 * 1024 // Default 5 MiB
 // goroutine stack. Legitimate charts nest only a few levels deep.
 var MaxChartDependencyDepth = 30
 
+// MaxChartTarEntryCount is the maximum number of tar entries Helm will read
+// from a chart archive and its nested subchart archives combined. Every entry
+// costs memory to process whatever its size, so this bounds what
+// MaxDecompressedChartSize, which counts only file content, cannot.
+// The default value is 50,000.
+var MaxChartTarEntryCount = 50000
+
 var drivePathPattern = regexp.MustCompile(`^[a-zA-Z]:/`)
 
 // FileLoader loads a chart from a file
@@ -130,7 +137,7 @@ func isGZipApplication(data []byte) bool {
 // single decompression budget across a chart and its subchart archives, use
 // LoadArchiveFilesWithBudget instead.
 func LoadArchiveFiles(in io.Reader) ([]*BufferedFile, error) {
-	return LoadArchiveFilesWithBudget(in, NewBudgetedReader(MaxDecompressedChartSize))
+	return LoadArchiveFilesWithBudget(in, NewBudgetedReader(MaxDecompressedChartSize, MaxChartTarEntryCount))
 }
 
 // LoadArchiveFilesWithBudget behaves like LoadArchiveFiles but charges the bytes
@@ -152,6 +159,12 @@ func LoadArchiveFilesWithBudget(in io.Reader, budget *BudgetedReader) ([]*Buffer
 			break
 		}
 		if err != nil {
+			return nil, err
+		}
+
+		// Count the entry before any are skipped: a directory or global header
+		// costs as much to read as a file.
+		if err := budget.countTarEntry(); err != nil {
 			return nil, err
 		}
 
@@ -230,7 +243,7 @@ func LoadArchiveFilesWithBudget(in io.Reader, budget *BudgetedReader) ([]*Buffer
 
 // LoadArchive loads from a reader containing a compressed tar archive.
 func LoadArchive(in io.Reader) (*chart.Chart, error) {
-	return loadArchive(in, 0, NewBudgetedReader(MaxDecompressedChartSize))
+	return loadArchive(in, 0, NewBudgetedReader(MaxDecompressedChartSize, MaxChartTarEntryCount))
 }
 
 // loadArchive loads a chart archive tracking the recursion depth and a shared
