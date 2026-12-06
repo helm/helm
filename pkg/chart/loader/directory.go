@@ -65,6 +65,7 @@ func LoadDir(dir string) (*chart.Chart, error) {
 
 	files := []*BufferedFile{}
 	topdir += string(filepath.Separator)
+	budget := NewBudgetedReader(MaxDecompressedChartSize)
 
 	walk := func(name string, fi os.FileInfo, err error) error {
 		n := strings.TrimPrefix(name, topdir)
@@ -105,7 +106,7 @@ func LoadDir(dir string) (*chart.Chart, error) {
 			return fmt.Errorf("chart file %q is larger than the maximum file size %d", fi.Name(), MaxDecompressedFileSize)
 		}
 
-		data, err := os.ReadFile(name)
+		data, err := budget.ReadFileWithBudget(name, fi.Size())
 		if err != nil {
 			return errors.Wrapf(err, "error reading %s", n)
 		}
@@ -119,5 +120,8 @@ func LoadDir(dir string) (*chart.Chart, error) {
 		return c, err
 	}
 
-	return LoadFiles(files)
+	// Hand the same budget to the subchart archives under charts/, so
+	// MaxDecompressedChartSize covers the directory and its subcharts together
+	// rather than restarting at the charts/ boundary.
+	return loadFiles(files, 0, budget)
 }
