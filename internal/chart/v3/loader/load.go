@@ -95,7 +95,6 @@ func loadFiles(files []*archive.BufferedFile, depth int, budget *archive.Budgete
 
 	c := new(chart.Chart)
 	subcharts := make(map[string][]*archive.BufferedFile)
-	var subChartsKeys []string
 
 	// do not rely on assumed ordering of files in the chart and crash
 	// if Chart.yaml was not coming early enough to initialize metadata
@@ -147,9 +146,6 @@ func loadFiles(files []*archive.BufferedFile, depth int, budget *archive.Budgete
 
 			fname := strings.TrimPrefix(f.Name, "charts/")
 			cname, _, _ := strings.Cut(fname, "/")
-			if slices.Index(subChartsKeys, cname) == -1 {
-				subChartsKeys = append(subChartsKeys, cname)
-			}
 			subcharts[cname] = append(subcharts[cname], &archive.BufferedFile{Name: fname, ModTime: f.ModTime, Data: f.Data})
 		default:
 			c.Files = append(c.Files, &common.File{Name: f.Name, ModTime: f.ModTime, Data: f.Data})
@@ -164,7 +160,9 @@ func loadFiles(files []*archive.BufferedFile, depth int, budget *archive.Budgete
 		return c, err
 	}
 
-	for n, files := range subcharts {
+	// Iterate in sorted key order, not random Go map iteration order, for reproducible tarballs when saving
+	for _, n := range slices.Sorted(maps.Keys(subcharts)) {
+		files := subcharts[n]
 		var sc *chart.Chart
 		var err error
 		switch {
