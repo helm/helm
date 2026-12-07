@@ -425,3 +425,41 @@ func TestChartWithDependencyAliasedTwiceAndDoublyReferencedSubDependency(t *test
 	require.Len(t, c.Dependencies(), 2, "expected two dependencies after processing aliases")
 	validateDependencyTree(t, c)
 }
+
+func TestProcessDependencyConditionsWhitespace(t *testing.T) {
+	tests := []struct {
+		name      string
+		condition string
+		values    common.Values
+		want      bool
+	}{
+		{
+			name:      "first path missing, second path after comma and space is false",
+			condition: "subchart1.enabled, global.subchart1.enabled",
+			values:    common.Values{"global": map[string]any{"subchart1": map[string]any{"enabled": false}}},
+			want:      false,
+		},
+		{
+			name:      "whitespace on both sides of comma",
+			condition: "subchart1.enabled ,  global.subchart1.enabled",
+			values:    common.Values{"global": map[string]any{"subchart1": map[string]any{"enabled": false}}},
+			want:      false,
+		},
+		{
+			name:      "first path takes precedence",
+			condition: "subchart1.enabled, global.subchart1.enabled",
+			values: common.Values{
+				"subchart1": map[string]any{"enabled": true},
+				"global":    map[string]any{"subchart1": map[string]any{"enabled": false}},
+			},
+			want: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			reqs := []*chart.Dependency{{Name: "subchart1", Condition: tt.condition, Enabled: true}}
+			processDependencyConditions(reqs, tt.values, "")
+			assert.Equal(t, tt.want, reqs[0].Enabled)
+		})
+	}
+}
