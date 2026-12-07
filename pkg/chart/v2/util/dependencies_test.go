@@ -431,6 +431,7 @@ func TestProcessDependencyConditionsWhitespace(t *testing.T) {
 	tests := []struct {
 		name      string
 		condition string
+		cpath     string
 		values    common.Values
 		want      bool
 	}{
@@ -455,11 +456,26 @@ func TestProcessDependencyConditionsWhitespace(t *testing.T) {
 			},
 			want: true,
 		},
+		{
+			name:      "nested dependency path prefix applied to trimmed path",
+			condition: "subchart1.enabled, global.subchart1.enabled",
+			cpath:     "parent.",
+			values: common.Values{
+				"parent": map[string]any{"global": map[string]any{"subchart1": map[string]any{"enabled": false}}},
+			},
+			want: false,
+		},
+		{
+			name:      "whitespace-only segment is skipped",
+			condition: "subchart1.enabled, , global.subchart1.enabled",
+			values:    common.Values{"global": map[string]any{"subchart1": map[string]any{"enabled": false}}},
+			want:      false,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			reqs := []*chart.Dependency{{Name: "subchart1", Condition: tt.condition, Enabled: true}}
-			processDependencyConditions(reqs, tt.values, "")
+			processDependencyConditions(reqs, tt.values, tt.cpath)
 			assert.Equal(t, tt.want, reqs[0].Enabled)
 		})
 	}
