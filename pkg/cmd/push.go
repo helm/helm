@@ -19,8 +19,10 @@ package cmd
 import (
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/spf13/cobra"
+	orasregistry "oras.land/oras-go/v2/registry"
 
 	"helm.sh/helm/v4/pkg/action"
 	"helm.sh/helm/v4/pkg/cmd/require"
@@ -74,7 +76,7 @@ func newPushCmd(cfg *action.Configuration, out io.Writer) *cobra.Command {
 			chartRef := args[0]
 			remote := args[1]
 
-			registryHost, err := registry.GetRegistryHost(remote)
+			registryHost, err := pushRegistryHost(remote)
 			if err != nil {
 				return fmt.Errorf("parsing remote: %w", err)
 			}
@@ -110,4 +112,16 @@ func newPushCmd(cfg *action.Configuration, out io.Writer) *cobra.Command {
 	f.StringVar(&o.password, "password", "", "chart repository password where to locate the requested chart")
 
 	return cmd
+}
+
+func pushRegistryHost(remote string) (string, error) {
+	// A push to the registry root has no repository until the pusher appends the chart name.
+	if target, ok := strings.CutPrefix(remote, registry.OCIScheme+"://"); ok {
+		host := strings.TrimSuffix(target, "/")
+		if !strings.Contains(host, "/") {
+			ref := orasregistry.Reference{Registry: host}
+			return host, ref.ValidateRegistry()
+		}
+	}
+	return registry.GetRegistryHost(remote)
 }
