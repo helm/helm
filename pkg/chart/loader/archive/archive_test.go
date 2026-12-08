@@ -20,16 +20,42 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
 
+// emptyFiles writes n zero-byte regular files.
+func emptyFiles(t *testing.T, w *tar.Writer, n int) {
+	t.Helper()
+	for i := range n {
+		require.NoError(t, w.WriteHeader(&tar.Header{
+			Typeflag: tar.TypeReg,
+			Name:     fmt.Sprintf("dir/empty%d", i),
+		}))
+	}
+}
+
+// dirsAndFile writes n directory entries followed by one zero-byte file.
+func dirsAndFile(t *testing.T, w *tar.Writer, n int) {
+	t.Helper()
+	for i := range n {
+		require.NoError(t, w.WriteHeader(&tar.Header{
+			Typeflag: tar.TypeDir,
+			Name:     fmt.Sprintf("dir/sub%d/", i),
+			Mode:     0o755,
+		}))
+	}
+	emptyFiles(t, w, 1)
+}
+
 func TestLoadArchiveFiles(t *testing.T) {
 	tcs := []struct {
-		name     string
-		generate func(w *tar.Writer)
-		check    func(t *testing.T, files []*BufferedFile, err error)
+		name         string
+		limitEntries int
+		generate     func(w *tar.Writer)
+		check        func(t *testing.T, files []*BufferedFile, err error)
 	}{
 		{
 			name:     "empty input should return no files",
@@ -61,10 +87,60 @@ func TestLoadArchiveFiles(t *testing.T) {
 				require.Lenf(t, files, 1, `expected to get one file but got [%v]`, files)
 			},
 		},
+		{
+			name:     "many empty files under the default limit load",
+			generate: func(w *tar.Writer) { emptyFiles(t, w, 100) },
+			check: func(t *testing.T, files []*BufferedFile, err error) {
+				t.Helper()
+				require.NoError(t, err)
+				require.Len(t, files, 100)
+			},
+		},
+		{
+			name:         "tar entry count at the limit loads",
+			limitEntries: 100,
+			generate:     func(w *tar.Writer) { emptyFiles(t, w, 100) },
+			check: func(t *testing.T, files []*BufferedFile, err error) {
+				t.Helper()
+				require.NoError(t, err)
+				require.Len(t, files, 100)
+			},
+		},
+		{
+			name:         "tar entry count past the limit is rejected",
+			limitEntries: 100,
+			generate:     func(w *tar.Writer) { emptyFiles(t, w, 101) },
+			check: func(t *testing.T, _ []*BufferedFile, err error) {
+				t.Helper()
+				require.EqualError(t, err, "chart contains more than 100 tar entries")
+			},
+		},
+		{
+			name:         "skipped directory entries count, at the limit",
+			limitEntries: 100,
+			generate:     func(w *tar.Writer) { dirsAndFile(t, w, 99) },
+			check: func(t *testing.T, files []*BufferedFile, err error) {
+				t.Helper()
+				require.NoError(t, err)
+				require.Len(t, files, 1)
+			},
+		},
+		{
+			name:         "skipped directory entries count, past the limit",
+			limitEntries: 100,
+			generate:     func(w *tar.Writer) { dirsAndFile(t, w, 100) },
+			check: func(t *testing.T, _ []*BufferedFile, err error) {
+				t.Helper()
+				require.EqualError(t, err, "chart contains more than 100 tar entries")
+			},
+		},
 	}
 
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.limitEntries != 0 {
+				setMaxTarEntryCount(t, tc.limitEntries)
+			}
 			buf := &bytes.Buffer{}
 			gzw := gzip.NewWriter(buf)
 			tw := tar.NewWriter(gzw)
@@ -78,4 +154,11 @@ func TestLoadArchiveFiles(t *testing.T) {
 			tc.check(t, files, err)
 		})
 	}
+}
+
+func setMaxTarEntryCount(t *testing.T, n int) {
+	t.Helper()
+	old := MaxChartTarEntryCount
+	MaxChartTarEntryCount = n
+	t.Cleanup(func() { MaxChartTarEntryCount = old })
 }
