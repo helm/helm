@@ -374,13 +374,9 @@ func TestUpgradeRunWithKubeClientKeepsRunConfigurationAfterCancel(t *testing.T) 
 		return fieldManagerCallCount(recorder, sharedRecorder) >= callsAtReturn+2
 	})
 
-	// The run returned through the context path, so upstream leaves the worker
-	// parked on the unbuffered channel it reports on. The test cannot drain that
-	// channel, because it belongs to performUpgrade, and this change does not
-	// alter how an upgrade reports back. What the test checks is that the worker
-	// parks instead of doing anything else: no rollback, no cleanup, no second
-	// failure report, and no call through the client of the shared configuration.
-	time.Sleep(100 * time.Millisecond)
+	// After the post-upgrade hook's mutating calls, the worker has no further
+	// Kubernetes operations. Its result channel is buffered so it can finish
+	// reporting after the run returns through the context path.
 	assert.Equal(t, []string{"update", "delete", "create"}, fieldManagerOps(recorder),
 		"the background upgrade must only update the release and run its hook")
 
