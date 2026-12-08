@@ -94,11 +94,49 @@ type Client struct {
 	Waiter
 	kubeClient kubernetes.Interface
 
+	// fieldManager is the name recorded as the manager of Kubernetes
+	// managedFields for the operations performed by this client. It is set on
+	// the copies returned by WithFieldManager and never mutated afterwards.
+	// When empty, the package level ManagedFieldsManager is used.
+	fieldManager string
+
 	// Embed a LogHolder to provide logger functionality
 	logging.LogHolder
 }
 
 var _ Interface = (*Client)(nil)
+var _ FieldManagerClient = (*Client)(nil)
+
+// WithFieldManager returns a copy of the client that records name as the
+// manager of Kubernetes managedFields. The receiver is not modified, so
+// operations that run concurrently on the original client keep using its own
+// manager. An empty name selects the package level ManagedFieldsManager.
+func (c *Client) WithFieldManager(name string) Interface {
+	// The fields are carried over one by one: the embedded LogHolder holds an
+	// atomic pointer and must not be copied.
+	derived := &Client{
+		Factory:      c.Factory,
+		Namespace:    c.Namespace,
+		WaitContext:  c.WaitContext,
+		Waiter:       c.Waiter,
+		kubeClient:   c.kubeClient,
+		fieldManager: name,
+	}
+	derived.SetLogger(c.Logger().Handler())
+
+	return derived
+}
+
+// managedFieldsManager returns the name recorded as the manager of Kubernetes
+// managedFields. An override set on the client takes precedence over the
+// package level ManagedFieldsManager.
+func (c *Client) managedFieldsManager() string {
+	if c.fieldManager != "" {
+		return c.fieldManager
+	}
+
+	return getManagedFieldsManager()
+}
 
 // WaitStrategy represents the algorithm used to wait for Kubernetes
 // resources to reach their desired state.
@@ -316,6 +354,8 @@ func ClientCreateOptionFieldValidationDirective(fieldValidationDirective FieldVa
 }
 
 func (c *Client) makeCreateApplyFunc(serverSideApply, forceConflicts, dryRun bool, fieldValidationDirective FieldValidationDirective) CreateApplyFunc {
+	fieldManager := c.managedFieldsManager()
+
 	if serverSideApply {
 		c.Logger().Debug(
 			"using server-side apply for resource creation",
@@ -333,7 +373,7 @@ func (c *Client) makeCreateApplyFunc(serverSideApply, forceConflicts, dryRun boo
 				retry.DefaultRetry,
 				isServerSideRetryable,
 				func() error {
-					err := patchResourceServerSide(target, dryRun, forceConflicts, fieldValidationDirective)
+					err := patchResourceServerSide(target, dryRun, forceConflicts, fieldValidationDirective, fieldManager)
 					if err != nil {
 						logger.Debug("Error creating resource via patch", slog.Any("error", err))
 						return err
@@ -346,7 +386,9 @@ func (c *Client) makeCreateApplyFunc(serverSideApply, forceConflicts, dryRun boo
 	}
 
 	c.Logger().Debug("using client-side apply for resource creation")
-	return createResource
+	return func(target *resource.Info) error {
+		return createResource(target, fieldManager)
+	}
 }
 
 // Create creates Kubernetes resources specified in the resource list.
@@ -582,7 +624,7 @@ func (c *Client) update(originals, targets ResourceList, createApplyFunc CreateA
 			return err
 		}
 
-		helper := resource.NewHelper(target.Client, target.Mapping).WithFieldManager(getManagedFieldsManager())
+		helper := resource.NewHelper(target.Client, target.Mapping).WithFieldManager(c.managedFieldsManager())
 		if _, err := helper.Get(target.Namespace, target.Name); err != nil {
 			if !apierrors.IsNotFound(err) {
 				return fmt.Errorf("could not get information about the resource: %w", err)
@@ -681,7 +723,7 @@ func (c *Client) update(originals, targets ResourceList, createApplyFunc CreateA
 			c.Logger().Debug("skipping delete due to annotation", "namespace", info.Namespace, "name", info.Name, "kind", info.Mapping.GroupVersionKind.Kind, "annotation", ResourcePolicyAnno, "value", KeepPolicy)
 			continue
 		}
-		if err := deleteResource(info, metav1.DeletePropagationBackground); err != nil {
+		if err := deleteResource(info, metav1.DeletePropagationBackground, c.managedFieldsManager()); err != nil {
 			c.Logger().Debug(
 				"failed to delete resource",
 				slog.String("namespace", info.Namespace),
@@ -837,13 +879,15 @@ func (c *Client) Update(originals, targets ResourceList, options ...ClientUpdate
 		updateOptions.dryRun,
 		updateOptions.fieldValidationDirective)
 
+	fieldManager := c.managedFieldsManager()
+
 	makeUpdateApplyFunc := func() UpdateApplyFunc {
 		if updateOptions.forceReplace {
 			c.Logger().Debug(
 				"using resource replace update strategy",
 				slog.String("fieldValidationDirective", string(updateOptions.fieldValidationDirective)))
 			return func(original, target *resource.Info) error {
-				if err := replaceResource(target, updateOptions.fieldValidationDirective); err != nil {
+				if err := replaceResource(target, updateOptions.fieldValidationDirective, fieldManager); err != nil {
 					c.Logger().With(
 						slog.String("namespace", target.Namespace),
 						slog.String("name", target.Name),
@@ -874,7 +918,7 @@ func (c *Client) Update(originals, targets ResourceList, options ...ClientUpdate
 					slog.String("gvk", target.Mapping.GroupVersionKind.String()))
 
 				if updateOptions.upgradeClientSideFieldManager {
-					patched, err := upgradeClientSideFieldManager(original, updateOptions.dryRun, updateOptions.fieldValidationDirective)
+					patched, err := upgradeClientSideFieldManager(original, updateOptions.dryRun, updateOptions.fieldValidationDirective, fieldManager)
 					if err != nil {
 						c.Logger().Debug("Error patching resource to replace CSA field management", slog.Any("error", err))
 						return err
@@ -885,7 +929,7 @@ func (c *Client) Update(originals, targets ResourceList, options ...ClientUpdate
 					}
 				}
 
-				if err := patchResourceServerSide(target, updateOptions.dryRun, updateOptions.forceConflicts, updateOptions.fieldValidationDirective); err != nil {
+				if err := patchResourceServerSide(target, updateOptions.dryRun, updateOptions.forceConflicts, updateOptions.fieldValidationDirective, fieldManager); err != nil {
 					logger.Debug("Error patching resource", slog.Any("error", err))
 					return err
 				}
@@ -898,7 +942,7 @@ func (c *Client) Update(originals, targets ResourceList, options ...ClientUpdate
 
 		c.Logger().Debug("using client-side apply for resource update", slog.Bool("threeWayMergeForUnstructured", updateOptions.threeWayMergeForUnstructured))
 		return func(original, target *resource.Info) error {
-			return patchResourceClientSide(original.Object, target, updateOptions.threeWayMergeForUnstructured)
+			return patchResourceClientSide(original.Object, target, updateOptions.threeWayMergeForUnstructured, fieldManager)
 		}
 	}
 
@@ -915,7 +959,7 @@ func (c *Client) Delete(resources ResourceList, policy metav1.DeletionPropagatio
 	mtx := sync.Mutex{}
 	err := perform(resources, func(target *resource.Info) error {
 		c.Logger().Debug("starting delete resource", "namespace", target.Namespace, "name", target.Name, "kind", target.Mapping.GroupVersionKind.Kind)
-		err := deleteResource(target, policy)
+		err := deleteResource(target, policy, c.managedFieldsManager())
 		if err == nil || apierrors.IsNotFound(err) {
 			if err != nil {
 				c.Logger().Debug(
@@ -1047,13 +1091,13 @@ func batchPerform(infos ResourceList, fn func(*resource.Info) error, errs chan<-
 
 var createMutex sync.Mutex
 
-func createResource(info *resource.Info) error {
+func createResource(info *resource.Info, fieldManager string) error {
 	return retry.RetryOnConflict(
 		retry.DefaultRetry,
 		func() error {
 			createMutex.Lock()
 			defer createMutex.Unlock()
-			obj, err := resource.NewHelper(info.Client, info.Mapping).WithFieldManager(getManagedFieldsManager()).Create(info.Namespace, true, info.Object)
+			obj, err := resource.NewHelper(info.Client, info.Mapping).WithFieldManager(fieldManager).Create(info.Namespace, true, info.Object)
 			if err != nil {
 				return err
 			}
@@ -1062,17 +1106,17 @@ func createResource(info *resource.Info) error {
 		})
 }
 
-func deleteResource(info *resource.Info, policy metav1.DeletionPropagation) error {
+func deleteResource(info *resource.Info, policy metav1.DeletionPropagation, fieldManager string) error {
 	return retry.RetryOnConflict(
 		retry.DefaultRetry,
 		func() error {
 			opts := &metav1.DeleteOptions{PropagationPolicy: &policy}
-			_, err := resource.NewHelper(info.Client, info.Mapping).WithFieldManager(getManagedFieldsManager()).DeleteWithOptions(info.Namespace, info.Name, opts)
+			_, err := resource.NewHelper(info.Client, info.Mapping).WithFieldManager(fieldManager).DeleteWithOptions(info.Namespace, info.Name, opts)
 			return err
 		})
 }
 
-func createPatch(original runtime.Object, target *resource.Info, threeWayMergeForUnstructured bool) ([]byte, types.PatchType, error) {
+func createPatch(original runtime.Object, target *resource.Info, threeWayMergeForUnstructured bool, fieldManager string) ([]byte, types.PatchType, error) {
 	oldData, err := json.Marshal(original)
 	if err != nil {
 		return nil, types.StrategicMergePatchType, fmt.Errorf("serializing current configuration: %w", err)
@@ -1083,7 +1127,7 @@ func createPatch(original runtime.Object, target *resource.Info, threeWayMergeFo
 	}
 
 	// Fetch the current object for the three way merge
-	helper := resource.NewHelper(target.Client, target.Mapping).WithFieldManager(getManagedFieldsManager())
+	helper := resource.NewHelper(target.Client, target.Mapping).WithFieldManager(fieldManager)
 	currentObj, err := helper.Get(target.Namespace, target.Name)
 	if err != nil && !apierrors.IsNotFound(err) {
 		return nil, types.StrategicMergePatchType, fmt.Errorf("unable to get data for current object %s/%s: %w", target.Namespace, target.Name, err)
@@ -1135,10 +1179,10 @@ func createPatch(original runtime.Object, target *resource.Info, threeWayMergeFo
 	return patch, types.StrategicMergePatchType, err
 }
 
-func replaceResource(target *resource.Info, fieldValidationDirective FieldValidationDirective) error {
+func replaceResource(target *resource.Info, fieldValidationDirective FieldValidationDirective, fieldManager string) error {
 	helper := resource.NewHelper(target.Client, target.Mapping).
 		WithFieldValidation(string(fieldValidationDirective)).
-		WithFieldManager(getManagedFieldsManager())
+		WithFieldManager(fieldManager)
 
 	obj, err := helper.Replace(target.Namespace, target.Name, true, target.Object)
 	if err != nil {
@@ -1152,8 +1196,8 @@ func replaceResource(target *resource.Info, fieldValidationDirective FieldValida
 	return nil
 }
 
-func patchResourceClientSide(original runtime.Object, target *resource.Info, threeWayMergeForUnstructured bool) error {
-	patch, patchType, err := createPatch(original, target, threeWayMergeForUnstructured)
+func patchResourceClientSide(original runtime.Object, target *resource.Info, threeWayMergeForUnstructured bool, fieldManager string) error {
+	patch, patchType, err := createPatch(original, target, threeWayMergeForUnstructured, fieldManager)
 	if err != nil {
 		return fmt.Errorf("failed to create patch: %w", err)
 	}
@@ -1171,7 +1215,7 @@ func patchResourceClientSide(original runtime.Object, target *resource.Info, thr
 
 	// send patch to server
 	slog.Debug("patching resource", "kind", kind, "name", target.Name, "namespace", target.Namespace)
-	helper := resource.NewHelper(target.Client, target.Mapping).WithFieldManager(getManagedFieldsManager())
+	helper := resource.NewHelper(target.Client, target.Mapping).WithFieldManager(fieldManager)
 	obj, err := helper.Patch(target.Namespace, target.Name, patchType, patch, nil)
 	if err != nil {
 		return fmt.Errorf("cannot patch %q with kind %s: %w", target.Name, kind, err)
@@ -1185,8 +1229,7 @@ func patchResourceClientSide(original runtime.Object, target *resource.Info, thr
 // upgradeClientSideFieldManager is simply a wrapper around csaupgrade.UpgradeManagedFields
 // that upgrade CSA managed fields to SSA apply
 // see: https://github.com/kubernetes/kubernetes/pull/112905
-func upgradeClientSideFieldManager(info *resource.Info, dryRun bool, fieldValidationDirective FieldValidationDirective) (bool, error) {
-	fieldManagerName := getManagedFieldsManager()
+func upgradeClientSideFieldManager(info *resource.Info, dryRun bool, fieldValidationDirective FieldValidationDirective, fieldManagerName string) (bool, error) {
 
 	patched := false
 	err := retry.RetryOnConflict(
@@ -1238,12 +1281,12 @@ func upgradeClientSideFieldManager(info *resource.Info, dryRun bool, fieldValida
 }
 
 // Patch resource using server-side apply
-func patchResourceServerSide(target *resource.Info, dryRun, forceConflicts bool, fieldValidationDirective FieldValidationDirective) error {
+func patchResourceServerSide(target *resource.Info, dryRun, forceConflicts bool, fieldValidationDirective FieldValidationDirective, fieldManager string) error {
 	helper := resource.NewHelper(
 		target.Client,
 		target.Mapping).
 		DryRun(dryRun).
-		WithFieldManager(getManagedFieldsManager()).
+		WithFieldManager(fieldManager).
 		WithFieldValidation(string(fieldValidationDirective))
 
 	// Send the full object to be applied on the server side.
