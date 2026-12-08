@@ -89,7 +89,7 @@ func fieldManagerPodList(manager string) *v1.PodList {
 		Operation:  metav1.ManagedFieldsOperationUpdate,
 		APIVersion: "v1",
 		FieldsType: "FieldsV1",
-		FieldsV1:   &metav1.FieldsV1{Raw: []byte(`{"f:metadata":{"f:labels":{"f:app":{}}}}`)},
+		FieldsV1:   metav1.NewFieldsV1(`{"f:metadata":{"f:labels":{"f:app":{}}}}`),
 	}}
 
 	return &pods
@@ -119,6 +119,8 @@ func TestClientFieldManagerInRequests(t *testing.T) {
 			name:       "create with client-side apply",
 			wantMethod: http.MethodPost,
 			run: func(t *testing.T, c *Client, _, target ResourceList) {
+				t.Helper()
+
 				_, err := c.Create(target, ClientCreateOptionServerSideApply(false, false))
 				require.NoError(t, err)
 			},
@@ -128,6 +130,8 @@ func TestClientFieldManagerInRequests(t *testing.T) {
 			wantMethod:      http.MethodPatch,
 			wantContentType: "application/apply-patch+yaml",
 			run: func(t *testing.T, c *Client, _, target ResourceList) {
+				t.Helper()
+
 				_, err := c.Create(target)
 				require.NoError(t, err)
 			},
@@ -136,6 +140,8 @@ func TestClientFieldManagerInRequests(t *testing.T) {
 			name:       "update with client-side patch",
 			wantMethod: http.MethodPatch,
 			run: func(t *testing.T, c *Client, original, target ResourceList) {
+				t.Helper()
+
 				_, err := c.Update(original, target, ClientUpdateOptionServerSideApply(false, false))
 				require.NoError(t, err)
 			},
@@ -145,6 +151,8 @@ func TestClientFieldManagerInRequests(t *testing.T) {
 			wantMethod:      http.MethodPatch,
 			wantContentType: "application/apply-patch+yaml",
 			run: func(t *testing.T, c *Client, original, target ResourceList) {
+				t.Helper()
+
 				_, err := c.Update(original, target)
 				require.NoError(t, err)
 			},
@@ -153,6 +161,8 @@ func TestClientFieldManagerInRequests(t *testing.T) {
 			name:       "update with force replace",
 			wantMethod: http.MethodPut,
 			run: func(t *testing.T, c *Client, original, target ResourceList) {
+				t.Helper()
+
 				_, err := c.Update(original, target,
 					ClientUpdateOptionForceReplace(true),
 					ClientUpdateOptionServerSideApply(false, false))
@@ -164,6 +174,8 @@ func TestClientFieldManagerInRequests(t *testing.T) {
 			wantMethod:      http.MethodPatch,
 			wantContentType: "application/json-patch+json",
 			run: func(t *testing.T, c *Client, original, target ResourceList) {
+				t.Helper()
+
 				_, err := c.Update(original, target, ClientUpdateOptionUpgradeClientSideFieldManager(true))
 				require.NoError(t, err)
 			},
@@ -287,17 +299,14 @@ func TestClientFieldManagerConcurrentDerivedClients(t *testing.T) {
 	var wg sync.WaitGroup
 	errs := make([]error, len(runs))
 	for i, run := range runs {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-
+		wg.Go(func() {
 			c := client
 			if run.manager != "" {
 				c = client.WithFieldManager(run.manager).(*Client)
 			}
 
 			_, errs[i] = c.Update(lists[i][0], lists[i][1], ClientUpdateOptionServerSideApply(false, false))
-		}()
+		})
 	}
 	wg.Wait()
 
