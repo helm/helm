@@ -104,8 +104,10 @@ type Client struct {
 	logging.LogHolder
 }
 
-var _ Interface = (*Client)(nil)
-var _ FieldManagerClient = (*Client)(nil)
+var (
+	_ Interface          = (*Client)(nil)
+	_ FieldManagerClient = (*Client)(nil)
+)
 
 // WithFieldManager returns a copy of the client that records name as the
 // manager of Kubernetes managedFields. The receiver is not modified, so
@@ -1230,7 +1232,6 @@ func patchResourceClientSide(original runtime.Object, target *resource.Info, thr
 // that upgrade CSA managed fields to SSA apply
 // see: https://github.com/kubernetes/kubernetes/pull/112905
 func upgradeClientSideFieldManager(info *resource.Info, dryRun bool, fieldValidationDirective FieldValidationDirective, fieldManagerName string) (bool, error) {
-
 	patched := false
 	err := retry.RetryOnConflict(
 		retry.DefaultRetry,
