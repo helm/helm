@@ -427,7 +427,10 @@ func (u *Upgrade) performUpgrade(ctx context.Context, cfg *Configuration, origin
 	if err := cfg.Releases.Create(upgradedRelease); err != nil {
 		return nil, err
 	}
-	rChan := make(chan resultMessage)
+	// The upgrade can finish after handleContext has returned a cancellation
+	// result. Buffer one worker result so releasingUpgrade can finish reporting
+	// without blocking on a receiver that no longer exists.
+	rChan := make(chan resultMessage, 1)
 	ctxChan := make(chan resultMessage)
 	doneChan := make(chan any)
 	defer close(doneChan)
