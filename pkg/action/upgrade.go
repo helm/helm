@@ -168,7 +168,25 @@ func (u *Upgrade) Run(name string, chart chart.Charter, vals map[string]any) (ri
 
 // RunWithContext executes the upgrade on the given release with context.
 func (u *Upgrade) RunWithContext(ctx context.Context, name string, ch chart.Charter, vals map[string]any) (ri.Releaser, error) {
-	if err := u.cfg.KubeClient.IsReachable(); err != nil {
+	return u.runWithConfiguration(ctx, u.cfg, name, ch, vals)
+}
+
+// RunWithKubeClient executes the upgrade using client as the Kubernetes
+// client, instead of the one held by the configuration this action was created
+// with.
+//
+// The upgrade runs against a copy of that configuration, which every step of
+// the run keeps using, including the work that goes on in the background after
+// the context is cancelled. Neither the configuration nor its Kubernetes
+// client is modified, so that other actions sharing them can run with a client
+// of their own.
+func (u *Upgrade) RunWithKubeClient(ctx context.Context, client kube.Interface, name string, ch chart.Charter, vals map[string]any) (ri.Releaser, error) {
+	return u.runWithConfiguration(ctx, u.cfg.withKubeClient(client), name, ch, vals)
+}
+
+// runWithConfiguration executes the upgrade against cfg.
+func (u *Upgrade) runWithConfiguration(ctx context.Context, cfg *Configuration, name string, ch chart.Charter, vals map[string]any) (ri.Releaser, error) {
+	if err := cfg.KubeClient.IsReachable(); err != nil {
 		return nil, err
 	}
 
@@ -192,24 +210,24 @@ func (u *Upgrade) RunWithContext(ctx context.Context, name string, ch chart.Char
 		return nil, fmt.Errorf("release name is invalid: %s", name)
 	}
 
-	u.cfg.Logger().Debug("preparing upgrade", "name", name)
-	currentRelease, upgradedRelease, serverSideApply, err := u.prepareUpgrade(ctx, name, chrt, vals)
+	cfg.Logger().Debug("preparing upgrade", "name", name)
+	currentRelease, upgradedRelease, serverSideApply, err := u.prepareUpgrade(ctx, cfg, name, chrt, vals)
 	if err != nil {
 		return nil, err
 	}
 
-	u.cfg.Releases.MaxHistory = u.MaxHistory
+	cfg.Releases.MaxHistory = u.MaxHistory
 
-	u.cfg.Logger().Debug("performing update", "name", name)
-	res, err := u.performUpgrade(ctx, currentRelease, upgradedRelease, serverSideApply)
+	cfg.Logger().Debug("performing update", "name", name)
+	res, err := u.performUpgrade(ctx, cfg, currentRelease, upgradedRelease, serverSideApply)
 	if err != nil {
 		return res, err
 	}
 
 	// Do not update for dry runs
 	if !isDryRun(u.DryRunStrategy) {
-		u.cfg.Logger().Debug("updating status for upgraded release", "name", name)
-		if err := u.cfg.Releases.Update(upgradedRelease); err != nil {
+		cfg.Logger().Debug("updating status for upgraded release", "name", name)
+		if err := cfg.Releases.Update(upgradedRelease); err != nil {
 			return res, err
 		}
 	}
@@ -218,7 +236,7 @@ func (u *Upgrade) RunWithContext(ctx context.Context, name string, ch chart.Char
 }
 
 // prepareUpgrade builds an upgraded release for an upgrade operation.
-func (u *Upgrade) prepareUpgrade(ctx context.Context, name string, chart *chartv2.Chart, vals map[string]any) (*release.Release, *release.Release, bool, error) {
+func (u *Upgrade) prepareUpgrade(ctx context.Context, cfg *Configuration, name string, chart *chartv2.Chart, vals map[string]any) (*release.Release, *release.Release, bool, error) {
 	if chart == nil {
 		return nil, nil, false, errMissingChart
 	}
@@ -229,7 +247,7 @@ func (u *Upgrade) prepareUpgrade(ctx context.Context, name string, chart *chartv
 	}
 
 	// finds the last non-deleted release with the given name
-	lastReleasei, err := u.cfg.Releases.Last(name)
+	lastReleasei, err := cfg.Releases.Last(name)
 	if err != nil {
 		// to keep existing behavior of returning the "%q has no deployed releases" error when an existing release does not exist
 		if errors.Is(err, driver.ErrReleaseNotFound) {
@@ -254,7 +272,7 @@ func (u *Upgrade) prepareUpgrade(ctx context.Context, name string, chart *chartv
 		currentRelease = lastRelease
 	} else {
 		// finds the deployed release with the given name
-		currentReleasei, err := u.cfg.Releases.Deployed(name)
+		currentReleasei, err := cfg.Releases.Deployed(name)
 		var cerr error
 		currentRelease, cerr = releaserToV1Release(currentReleasei)
 		if cerr != nil {
@@ -270,7 +288,7 @@ func (u *Upgrade) prepareUpgrade(ctx context.Context, name string, chart *chartv
 	}
 
 	// determine if values will be reused
-	vals, err = u.reuseValues(chart, currentRelease, vals)
+	vals, err = u.reuseValues(cfg, chart, currentRelease, vals)
 	if err != nil {
 		return nil, nil, false, err
 	}
@@ -290,7 +308,7 @@ func (u *Upgrade) prepareUpgrade(ctx context.Context, name string, chart *chartv
 		IsUpgrade: true,
 	}
 
-	caps, err := u.cfg.getCapabilities()
+	caps, err := cfg.getCapabilities()
 	if err != nil {
 		return nil, nil, false, err
 	}
@@ -299,7 +317,7 @@ func (u *Upgrade) prepareUpgrade(ctx context.Context, name string, chart *chartv
 		return nil, nil, false, err
 	}
 
-	hooks, manifestDoc, notesTxt, err := u.cfg.renderResources(ctx, chart, valuesToRender, "", "", u.SubNotes, false, false, u.PostRenderer, interactWithServer(u.DryRunStrategy), u.EnableDNS, u.HideSecret, u.PostRenderStrategy)
+	hooks, manifestDoc, notesTxt, err := cfg.renderResources(ctx, chart, valuesToRender, "", "", u.SubNotes, false, false, u.PostRenderer, interactWithServer(u.DryRunStrategy), u.EnableDNS, u.HideSecret, u.PostRenderStrategy)
 	if err != nil {
 		return nil, nil, false, err
 	}
@@ -313,7 +331,7 @@ func (u *Upgrade) prepareUpgrade(ctx context.Context, name string, chart *chartv
 		return nil, nil, false, err
 	}
 
-	u.cfg.Logger().Debug("determined release apply method", slog.Bool("server_side_apply", serverSideApply), slog.String("previous_release_apply_method", lastRelease.ApplyMethod))
+	cfg.Logger().Debug("determined release apply method", slog.Bool("server_side_apply", serverSideApply), slog.String("previous_release_apply_method", lastRelease.ApplyMethod))
 
 	// Store an upgraded release.
 	upgradedRelease := &release.Release{
@@ -337,12 +355,12 @@ func (u *Upgrade) prepareUpgrade(ctx context.Context, name string, chart *chartv
 	if notesTxt != "" {
 		upgradedRelease.Info.Notes = notesTxt
 	}
-	err = validateManifest(u.cfg.KubeClient, manifestDoc.Bytes(), !u.DisableOpenAPIValidation)
+	err = validateManifest(cfg.KubeClient, manifestDoc.Bytes(), !u.DisableOpenAPIValidation)
 	return currentRelease, upgradedRelease, serverSideApply, err
 }
 
-func (u *Upgrade) performUpgrade(ctx context.Context, originalRelease, upgradedRelease *release.Release, serverSideApply bool) (*release.Release, error) {
-	current, err := u.cfg.KubeClient.Build(bytes.NewBufferString(originalRelease.Manifest), false)
+func (u *Upgrade) performUpgrade(ctx context.Context, cfg *Configuration, originalRelease, upgradedRelease *release.Release, serverSideApply bool) (*release.Release, error) {
+	current, err := cfg.KubeClient.Build(bytes.NewBufferString(originalRelease.Manifest), false)
 	if err != nil {
 		// Checking for removed Kubernetes API error so can provide a more informative error message to the user
 		// Ref: https://github.com/helm/helm/issues/7219
@@ -353,7 +371,7 @@ func (u *Upgrade) performUpgrade(ctx context.Context, originalRelease, upgradedR
 		}
 		return upgradedRelease, fmt.Errorf("unable to build kubernetes objects from current release manifest: %w", err)
 	}
-	target, err := u.cfg.KubeClient.Build(bytes.NewBufferString(upgradedRelease.Manifest), !u.DisableOpenAPIValidation)
+	target, err := cfg.KubeClient.Build(bytes.NewBufferString(upgradedRelease.Manifest), !u.DisableOpenAPIValidation)
 	if err != nil {
 		return upgradedRelease, fmt.Errorf("unable to build kubernetes objects from new release manifest: %w", err)
 	}
@@ -396,7 +414,7 @@ func (u *Upgrade) performUpgrade(ctx context.Context, originalRelease, upgradedR
 	})
 
 	if isDryRun(u.DryRunStrategy) {
-		u.cfg.Logger().Debug("dry run for release", "name", upgradedRelease.Name)
+		cfg.Logger().Debug("dry run for release", "name", upgradedRelease.Name)
 		if u.Description != "" {
 			upgradedRelease.Info.Description = u.Description
 		} else {
@@ -405,16 +423,16 @@ func (u *Upgrade) performUpgrade(ctx context.Context, originalRelease, upgradedR
 		return upgradedRelease, nil
 	}
 
-	u.cfg.Logger().Debug("creating upgraded release", "name", upgradedRelease.Name)
-	if err := u.cfg.Releases.Create(upgradedRelease); err != nil {
+	cfg.Logger().Debug("creating upgraded release", "name", upgradedRelease.Name)
+	if err := cfg.Releases.Create(upgradedRelease); err != nil {
 		return nil, err
 	}
 	rChan := make(chan resultMessage)
 	ctxChan := make(chan resultMessage)
 	doneChan := make(chan any)
 	defer close(doneChan)
-	go u.releasingUpgrade(rChan, upgradedRelease, current, target, originalRelease, serverSideApply)
-	go u.handleContext(ctx, doneChan, ctxChan, upgradedRelease)
+	go u.releasingUpgrade(cfg, rChan, upgradedRelease, current, target, originalRelease, serverSideApply)
+	go u.handleContext(ctx, cfg, doneChan, ctxChan, upgradedRelease)
 
 	select {
 	case result := <-rChan:
@@ -427,23 +445,23 @@ func (u *Upgrade) performUpgrade(ctx context.Context, originalRelease, upgradedR
 // Function used to lock the Mutex, this is important for the case when RollbackOnFailure is set.
 // In that case the upgrade will finish before the rollback is finished so it is necessary to wait for the rollback to finish.
 // The rollback will be trigger by the function failRelease
-func (u *Upgrade) reportToPerformUpgrade(c chan<- resultMessage, rel *release.Release, created kube.ResourceList, err error) {
+func (u *Upgrade) reportToPerformUpgrade(cfg *Configuration, c chan<- resultMessage, rel *release.Release, created kube.ResourceList, err error) {
 	u.Lock.Lock()
 	if err != nil {
-		rel, err = u.failRelease(rel, created, err)
+		rel, err = u.failRelease(cfg, rel, created, err)
 	}
 	c <- resultMessage{r: rel, e: err}
 	u.Lock.Unlock()
 }
 
 // Setup listener for SIGINT and SIGTERM
-func (u *Upgrade) handleContext(ctx context.Context, done chan any, c chan<- resultMessage, upgradedRelease *release.Release) {
+func (u *Upgrade) handleContext(ctx context.Context, cfg *Configuration, done chan any, c chan<- resultMessage, upgradedRelease *release.Release) {
 	select {
 	case <-ctx.Done():
 		err := ctx.Err()
 
 		// when RollbackOnFailure is set, the ongoing release finish first and doesn't give time for the rollback happens.
-		u.reportToPerformUpgrade(c, upgradedRelease, kube.ResourceList{}, err)
+		u.reportToPerformUpgrade(cfg, c, upgradedRelease, kube.ResourceList{}, err)
 	case <-done:
 		return
 	}
@@ -453,66 +471,66 @@ func isReleaseApplyMethodClientSideApply(applyMethod string) bool {
 	return applyMethod == "" || applyMethod == string(release.ApplyMethodClientSideApply)
 }
 
-func (u *Upgrade) releasingUpgrade(c chan<- resultMessage, upgradedRelease *release.Release, current, target kube.ResourceList, originalRelease *release.Release, serverSideApply bool) {
+func (u *Upgrade) releasingUpgrade(cfg *Configuration, c chan<- resultMessage, upgradedRelease *release.Release, current, target kube.ResourceList, originalRelease *release.Release, serverSideApply bool) {
 	// pre-upgrade hooks
 
 	if !u.DisableHooks {
-		if err := u.cfg.execHook(upgradedRelease, release.HookPreUpgrade, u.WaitStrategy, u.WaitOptions, u.Timeout, serverSideApply); err != nil {
-			u.reportToPerformUpgrade(c, upgradedRelease, kube.ResourceList{}, fmt.Errorf("pre-upgrade hooks failed: %w", err))
+		if err := cfg.execHook(upgradedRelease, release.HookPreUpgrade, u.WaitStrategy, u.WaitOptions, u.Timeout, serverSideApply); err != nil {
+			u.reportToPerformUpgrade(cfg, c, upgradedRelease, kube.ResourceList{}, fmt.Errorf("pre-upgrade hooks failed: %w", err))
 			return
 		}
 	} else {
-		u.cfg.Logger().Debug("upgrade hooks disabled", "name", upgradedRelease.Name)
+		cfg.Logger().Debug("upgrade hooks disabled", "name", upgradedRelease.Name)
 	}
 
 	upgradeClientSideFieldManager := isReleaseApplyMethodClientSideApply(originalRelease.ApplyMethod) && serverSideApply // Update client-side field manager if transitioning from client-side to server-side apply
-	results, err := u.cfg.KubeClient.Update(
+	results, err := cfg.KubeClient.Update(
 		current,
 		target,
 		kube.ClientUpdateOptionForceReplace(u.ForceReplace),
 		kube.ClientUpdateOptionServerSideApply(serverSideApply, u.ForceConflicts),
 		kube.ClientUpdateOptionUpgradeClientSideFieldManager(upgradeClientSideFieldManager))
 	if err != nil {
-		u.cfg.recordRelease(originalRelease)
-		u.reportToPerformUpgrade(c, upgradedRelease, results.Created, err)
+		cfg.recordRelease(originalRelease)
+		u.reportToPerformUpgrade(cfg, c, upgradedRelease, results.Created, err)
 		return
 	}
 
 	var waiter kube.Waiter
-	if c, supportsOptions := u.cfg.KubeClient.(kube.InterfaceWaitOptions); supportsOptions {
+	if c, supportsOptions := cfg.KubeClient.(kube.InterfaceWaitOptions); supportsOptions {
 		waiter, err = c.GetWaiterWithOptions(u.WaitStrategy, u.WaitOptions...)
 	} else {
-		waiter, err = u.cfg.KubeClient.GetWaiter(u.WaitStrategy)
+		waiter, err = cfg.KubeClient.GetWaiter(u.WaitStrategy)
 	}
 	if err != nil {
-		u.cfg.recordRelease(originalRelease)
-		u.reportToPerformUpgrade(c, upgradedRelease, results.Created, err)
+		cfg.recordRelease(originalRelease)
+		u.reportToPerformUpgrade(cfg, c, upgradedRelease, results.Created, err)
 		return
 	}
 	if u.WaitForJobs {
 		if err := waiter.WaitWithJobs(target, u.Timeout); err != nil {
-			u.cfg.recordRelease(originalRelease)
-			u.reportToPerformUpgrade(c, upgradedRelease, results.Created, err)
+			cfg.recordRelease(originalRelease)
+			u.reportToPerformUpgrade(cfg, c, upgradedRelease, results.Created, err)
 			return
 		}
 	} else {
 		if err := waiter.Wait(target, u.Timeout); err != nil {
-			u.cfg.recordRelease(originalRelease)
-			u.reportToPerformUpgrade(c, upgradedRelease, results.Created, err)
+			cfg.recordRelease(originalRelease)
+			u.reportToPerformUpgrade(cfg, c, upgradedRelease, results.Created, err)
 			return
 		}
 	}
 
 	// post-upgrade hooks
 	if !u.DisableHooks {
-		if err := u.cfg.execHook(upgradedRelease, release.HookPostUpgrade, u.WaitStrategy, u.WaitOptions, u.Timeout, serverSideApply); err != nil {
-			u.reportToPerformUpgrade(c, upgradedRelease, results.Created, fmt.Errorf("post-upgrade hooks failed: %w", err))
+		if err := cfg.execHook(upgradedRelease, release.HookPostUpgrade, u.WaitStrategy, u.WaitOptions, u.Timeout, serverSideApply); err != nil {
+			u.reportToPerformUpgrade(cfg, c, upgradedRelease, results.Created, fmt.Errorf("post-upgrade hooks failed: %w", err))
 			return
 		}
 	}
 
 	originalRelease.Info.Status = rcommon.StatusSuperseded
-	u.cfg.recordRelease(originalRelease)
+	cfg.recordRelease(originalRelease)
 
 	upgradedRelease.Info.Status = rcommon.StatusDeployed
 	if u.Description != "" {
@@ -520,12 +538,12 @@ func (u *Upgrade) releasingUpgrade(c chan<- resultMessage, upgradedRelease *rele
 	} else {
 		upgradedRelease.Info.Description = "Upgrade complete"
 	}
-	u.reportToPerformUpgrade(c, upgradedRelease, nil, nil)
+	u.reportToPerformUpgrade(cfg, c, upgradedRelease, nil, nil)
 }
 
-func (u *Upgrade) failRelease(rel *release.Release, created kube.ResourceList, err error) (*release.Release, error) {
+func (u *Upgrade) failRelease(cfg *Configuration, rel *release.Release, created kube.ResourceList, err error) (*release.Release, error) {
 	msg := fmt.Sprintf("Upgrade %q failed: %s", rel.Name, err)
-	u.cfg.Logger().Warn(
+	cfg.Logger().Warn(
 		"upgrade failed",
 		slog.String("name", rel.Name),
 		slog.Any("error", err),
@@ -533,10 +551,10 @@ func (u *Upgrade) failRelease(rel *release.Release, created kube.ResourceList, e
 
 	rel.Info.Status = rcommon.StatusFailed
 	rel.Info.Description = msg
-	u.cfg.recordRelease(rel)
+	cfg.recordRelease(rel)
 	if u.CleanupOnFail && len(created) > 0 {
-		u.cfg.Logger().Debug("cleanup on fail set", "cleaning_resources", len(created))
-		_, errs := u.cfg.KubeClient.Delete(created, metav1.DeletePropagationBackground)
+		cfg.Logger().Debug("cleanup on fail set", "cleaning_resources", len(created))
+		_, errs := cfg.KubeClient.Delete(created, metav1.DeletePropagationBackground)
 		if errs != nil {
 			return rel, fmt.Errorf(
 				"an error occurred while cleaning up resources. original upgrade error: %w: %w",
@@ -547,15 +565,15 @@ func (u *Upgrade) failRelease(rel *release.Release, created kube.ResourceList, e
 				),
 			)
 		}
-		u.cfg.Logger().Debug("resource cleanup complete")
+		cfg.Logger().Debug("resource cleanup complete")
 	}
 
 	if u.RollbackOnFailure {
-		u.cfg.Logger().Debug("Upgrade failed and rollback-on-failure is set, rolling back to previous successful release")
+		cfg.Logger().Debug("Upgrade failed and rollback-on-failure is set, rolling back to previous successful release")
 
 		// As a protection, get the last successful release before rollback.
 		// If there are no successful releases, bail out
-		hist := NewHistory(u.cfg)
+		hist := NewHistory(cfg)
 		fullHistory, herr := hist.Run(rel.Name)
 		if herr != nil {
 			return rel, fmt.Errorf("an error occurred while finding last successful release. original upgrade error: %w: %w", err, herr)
@@ -577,7 +595,7 @@ func (u *Upgrade) failRelease(rel *release.Release, created kube.ResourceList, e
 
 		releaseutil.Reverse(filteredHistory, releaseutil.SortByRevision)
 
-		rollin := NewRollback(u.cfg)
+		rollin := NewRollback(cfg)
 		rollin.Version = filteredHistory[0].Version
 		rollin.WaitStrategy = u.WaitStrategy
 		rollin.WaitOptions = u.WaitOptions
@@ -604,16 +622,16 @@ func (u *Upgrade) failRelease(rel *release.Release, created kube.ResourceList, e
 //
 // This is skipped if the u.ResetValues flag is set, in which case the
 // request values are not altered.
-func (u *Upgrade) reuseValues(chart *chartv2.Chart, current *release.Release, newVals map[string]any) (map[string]any, error) {
+func (u *Upgrade) reuseValues(cfg *Configuration, chart *chartv2.Chart, current *release.Release, newVals map[string]any) (map[string]any, error) {
 	if u.ResetValues {
 		// If ResetValues is set, we completely ignore current.Config.
-		u.cfg.Logger().Debug("resetting values to the chart's original version")
+		cfg.Logger().Debug("resetting values to the chart's original version")
 		return newVals, nil
 	}
 
 	// If the ReuseValues flag is set, we always copy the old values over the new config's values.
 	if u.ReuseValues {
-		u.cfg.Logger().Debug("reusing the old release's values")
+		cfg.Logger().Debug("reusing the old release's values")
 
 		// We have to regenerate the old coalesced values:
 		oldVals, err := util.CoalesceValues(current.Chart, current.Config)
@@ -630,7 +648,7 @@ func (u *Upgrade) reuseValues(chart *chartv2.Chart, current *release.Release, ne
 
 	// If the ResetThenReuseValues flag is set, we use the new chart's values, but we copy the old config's values over the new config's values.
 	if u.ResetThenReuseValues {
-		u.cfg.Logger().Debug("merging values from old release to new values")
+		cfg.Logger().Debug("merging values from old release to new values")
 
 		newVals = util.CoalesceTables(newVals, current.Config)
 
@@ -638,7 +656,7 @@ func (u *Upgrade) reuseValues(chart *chartv2.Chart, current *release.Release, ne
 	}
 
 	if len(newVals) == 0 && len(current.Config) > 0 {
-		u.cfg.Logger().Debug("copying values from old release", "name", current.Name, "version", current.Version)
+		cfg.Logger().Debug("copying values from old release", "name", current.Name, "version", current.Version)
 		newVals = current.Config
 	}
 	return newVals, nil

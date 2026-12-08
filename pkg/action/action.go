@@ -167,6 +167,25 @@ func NewConfiguration(options ...ConfigurationOption) *Configuration {
 	return c
 }
 
+// withKubeClient returns a copy of the configuration that uses client as its
+// Kubernetes client.
+//
+// The receiver is left untouched, so that actions sharing it keep using its
+// own client. The fields are carried over one by one, because the mutex
+// guarding the configuration must not be duplicated.
+func (cfg *Configuration) withKubeClient(client kube.Interface) *Configuration {
+	derived := NewConfiguration(ConfigurationSetLogger(cfg.Logger().Handler()))
+	derived.RESTClientGetter = cfg.RESTClientGetter
+	derived.Releases = cfg.Releases
+	derived.KubeClient = client
+	derived.RegistryClient = cfg.RegistryClient
+	derived.Capabilities = cfg.Capabilities
+	derived.CustomTemplateFuncs = cfg.CustomTemplateFuncs
+	derived.HookOutputFunc = cfg.HookOutputFunc
+
+	return derived
+}
+
 const (
 	// filenameAnnotation is the annotation key used to store the original filename
 	// information in manifest annotations for post-rendering reconstruction.

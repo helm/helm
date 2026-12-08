@@ -1168,7 +1168,7 @@ func (c createPatchTestCase) run(t *testing.T) {
 		},
 	}
 
-	patch, patchType, err := createPatch(c.original, targetInfo, c.threeWayMergeForUnstructured)
+	patch, patchType, err := createPatch(c.original, targetInfo, c.threeWayMergeForUnstructured, getManagedFieldsManager())
 	require.NoError(t, err, "Failed to create patch")
 
 	assert.Equal(t, c.expectedPatch, string(patch), "Unexpected patch.\nTarget:\n%s\nOriginal:\n%s\nActual:\n%s\n\nExpected:\n%s\nGot:\n%s", c.target, c.original, c.actual, c.expectedPatch, string(patch))
@@ -1443,7 +1443,7 @@ func TestReplaceResource(t *testing.T) {
 			require.Len(t, resourceList, 1)
 			info := resourceList[0]
 
-			err = replaceResource(info, FieldValidationDirectiveStrict)
+			err = replaceResource(info, FieldValidationDirectiveStrict, getManagedFieldsManager())
 			if tc.ExpectedErrorContains != "" {
 				require.ErrorContains(t, err, tc.ExpectedErrorContains)
 			} else {
@@ -1595,7 +1595,7 @@ func TestPatchResourceClientSide(t *testing.T) {
 			original := resourceListOriginal[0]
 			target := resourceListTarget[0]
 
-			err = patchResourceClientSide(original.Object, target, tc.ThreeWayMergeForUnstructured)
+			err = patchResourceClientSide(original.Object, target, tc.ThreeWayMergeForUnstructured, getManagedFieldsManager())
 			if tc.ExpectedErrorContains != "" {
 				require.ErrorContains(t, err, tc.ExpectedErrorContains)
 			} else {
@@ -1773,7 +1773,7 @@ func TestPatchResourceServerSide(t *testing.T) {
 			require.Len(t, resourceList, 1)
 			info := resourceList[0]
 
-			err = patchResourceServerSide(info, tc.DryRun, tc.ForceConflicts, tc.FieldValidationDirective)
+			err = patchResourceServerSide(info, tc.DryRun, tc.ForceConflicts, tc.FieldValidationDirective, getManagedFieldsManager())
 			if tc.ExpectedErrorContains != "" {
 				require.ErrorContains(t, err, tc.ExpectedErrorContains)
 			} else {
