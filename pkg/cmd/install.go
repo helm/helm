@@ -144,20 +144,13 @@ func newInstallCmd(cfg *action.Configuration, out io.Writer) *cobra.Command {
 			return compInstall(args, toComplete, client)
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			registryClient, err := newRegistryClient(out, client.CertFile, client.KeyFile, client.CaFile,
-				client.InsecureSkipTLSVerify, client.PlainHTTP, client.Username, client.Password)
-			if err != nil {
-				return fmt.Errorf("missing registry client: %w", err)
-			}
-			client.SetRegistryClient(registryClient)
-
 			dryRunStrategy, err := cmdGetDryRunFlagStrategy(cmd, false)
 			if err != nil {
 				return err
 			}
 			client.DryRunStrategy = dryRunStrategy
 
-			rel, err := runInstall(args, client, valueOpts, out)
+			rel, err := runInstall(args, client, valueOpts, out, out)
 			if err != nil {
 				return fmt.Errorf("INSTALLATION FAILED: %w", err)
 			}
@@ -252,7 +245,7 @@ func addInstallFlags(cmd *cobra.Command, f *pflag.FlagSet, client *action.Instal
 	}
 }
 
-func runInstall(args []string, client *action.Install, valueOpts *values.Options, out io.Writer) (*release.Release, error) {
+func runInstall(args []string, client *action.Install, valueOpts *values.Options, out, registryClientOut io.Writer) (*release.Release, error) {
 	slog.Debug("Original chart version", "version", client.Version)
 	if client.Version == "" && client.Devel {
 		slog.Debug("setting version to >0.0.0-0")
@@ -264,6 +257,17 @@ func runInstall(args []string, client *action.Install, valueOpts *values.Options
 		return nil, err
 	}
 	client.ReleaseName = name
+
+	registryHost, err := registryHostForRef(client.RepoURL, chartRef)
+	if err != nil {
+		return nil, err
+	}
+	registryClient, err := newRegistryClient(registryClientOut, client.CertFile, client.KeyFile, client.CaFile,
+		client.InsecureSkipTLSVerify, client.PlainHTTP, &registryHost, client.PassCredentialsAll, client.Username, client.Password)
+	if err != nil {
+		return nil, fmt.Errorf("missing registry client: %w", err)
+	}
+	client.SetRegistryClient(registryClient)
 
 	cp, err := client.LocateChart(chartRef, settings)
 	if err != nil {

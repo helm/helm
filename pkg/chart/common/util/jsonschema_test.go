@@ -17,6 +17,7 @@ limitations under the License.
 package util
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -210,7 +211,7 @@ func TestHTTPURLLoader_Load(t *testing.T) {
 		}))
 		defer server.Close()
 
-		loader := newHTTPURLLoader()
+		loader := &HTTPURLLoader{}
 		result, err := loader.Load(server.URL)
 		require.NoError(t, err, "Expected no error, got")
 		require.NotNil(t, result, "Expected result to be non-nil")
@@ -222,11 +223,44 @@ func TestHTTPURLLoader_Load(t *testing.T) {
 		}))
 		defer server.Close()
 
-		loader := newHTTPURLLoader()
+		loader := &HTTPURLLoader{}
 		_, err := loader.Load(server.URL)
 		require.Error(t, err, "Expected error for HTTP 404")
 		assert.ErrorContains(t, err, "404", "Expected error message to contain '404'")
 	})
+}
+
+// A remote http/https $ref must not be fetched: it fails closed and the remote
+// server is never contacted (guards against SSRF and remote-fetch DoS).
+func TestValidateAgainstSingleSchema_RemoteRefDenied(t *testing.T) {
+	var hits int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits++
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(`{"type": "object"}`))
+	}))
+	defer server.Close()
+
+	schema := fmt.Appendf(nil,
+		`{"$schema":"https://json-schema.org/draft-07/schema#","$ref":"%s/evil.json"}`,
+		server.URL,
+	)
+
+	err := ValidateAgainstSingleSchema(common.Values{"any": "value"}, schema)
+	require.Error(t, err, "expected remote $ref resolution to be denied")
+	require.ErrorContains(t, err, "external schema $ref resolution is not supported")
+	assert.Equal(t, 0, hits, "remote server must not be contacted")
+}
+
+// A file:// $ref must not be resolved: it fails closed without reading local files
+// (guards against arbitrary local file reads). The target need not exist, proving
+// the denial happens before any read.
+func TestValidateAgainstSingleSchema_FileRefDenied(t *testing.T) {
+	schema := []byte(`{"$schema":"https://json-schema.org/draft-07/schema#","$ref":"file:///etc/hostname"}`)
+
+	err := ValidateAgainstSingleSchema(common.Values{"any": "value"}, schema)
+	require.Error(t, err, "expected file $ref resolution to be denied")
+	require.ErrorContains(t, err, "external schema $ref resolution is not supported")
 }
 
 // Test that an unresolved URN $ref is soft-ignored and validation succeeds.
