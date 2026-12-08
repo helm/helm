@@ -150,7 +150,7 @@ type ChartPathOptions struct {
 	PlainHTTP             bool   // --plain-http
 	Keyring               string // --keyring
 	Password              string // --password
-	PassCredentialsAll    bool   // --pass-credentials
+	PassCredentialsAll    bool   // --pass-credentials-all
 	RepoURL               string // --repo
 	Username              string // --username
 	Verify                bool   // --verify

@@ -49,6 +49,7 @@ type getterOptions struct {
 	timeout               time.Duration
 	transport             *http.Transport
 	artifactType          string
+	maxResponseSize       uint64
 }
 
 // Option allows specifying various settings configurable by the user for overriding the defaults
@@ -152,6 +153,14 @@ func WithArtifactType(artifactType string) Option {
 	}
 }
 
+// WithMaxResponseBodySize caps the number of bytes read from an HTTP response
+// body. A value <= 0 disables the limit.
+func WithMaxResponseBodySize(size uint64) Option {
+	return func(opts *getterOptions) {
+		opts.maxResponseSize = size
+	}
+}
+
 // Getter is an interface to support GET to the specified URL.
 type Getter interface {
 	// Get file content by url string
@@ -198,14 +207,26 @@ const (
 	DefaultHTTPTimeout = 120
 )
 
-var defaultOptions = []Option{WithTimeout(time.Second * DefaultHTTPTimeout)}
+// DefaultMaxHTTPResponseSize is the default maximum size of an HTTP response
+// body that a getter will read into memory. It guards against a malicious or
+// misbehaving server exhausting client memory. It is applied to getters
+// constructed via Getters()/All() and can be overridden per-call with
+// WithMaxResponseBodySize.
+var DefaultMaxHTTPResponseSize uint64 = 1024 * 1024 * 1024 // 1 GiB
+
+func makeDefaultOptions() []Option {
+	return []Option{
+		WithTimeout(time.Second * DefaultHTTPTimeout),
+		WithMaxResponseBodySize(DefaultMaxHTTPResponseSize),
+	}
+}
 
 func Getters(extraOpts ...Option) Providers {
 	return Providers{
 		Provider{
 			Schemes: []string{"http", "https"},
 			New: func(options ...Option) (Getter, error) {
-				options = append(options, defaultOptions...)
+				options = append(options, makeDefaultOptions()...)
 				options = append(options, extraOpts...)
 				return NewHTTPGetter(options...)
 			},
@@ -213,7 +234,7 @@ func Getters(extraOpts ...Option) Providers {
 		Provider{
 			Schemes: []string{registry.OCIScheme},
 			New: func(options ...Option) (Getter, error) {
-				options = append(options, defaultOptions...)
+				options = append(options, makeDefaultOptions()...)
 				options = append(options, extraOpts...)
 				return NewOCIGetter(options...)
 			},
