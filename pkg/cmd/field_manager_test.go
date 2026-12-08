@@ -233,6 +233,8 @@ func TestFieldManagerFlag(t *testing.T) {
 			name: "upgrade",
 			args: []string{"upgrade", "--field-manager", "my-controller", "aeneas", "testdata/testcharts/alpine"},
 			prepare: func(t *testing.T, store *storage.Storage) {
+				t.Helper()
+
 				require.NoError(t, store.Create(release.Mock(&release.MockReleaseOptions{Name: "aeneas"})))
 			},
 		},
