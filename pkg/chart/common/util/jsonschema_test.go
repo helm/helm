@@ -351,3 +351,297 @@ func TestValidateAgainstSchema_InvalidSubchartValuesType_NoPanic(t *testing.T) {
 	// We expect a non-nil error (invalid type), but crucially no panic.
 	require.Error(t, ValidateAgainstSchema(chrt, vals), "expected an error when subchart values have invalid type, got nil")
 }
+
+// A values schema can reference the values schema shipped in a dependency chart.
+// The dependency schema is served from memory: no file is read and no request is
+// issued. See https://github.com/helm/helm/issues/33025
+
+const dependencySchemaRef = `{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "title": "Dependency values",
+  "type": "object",
+  "definitions": {
+    "port": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 65535
+    }
+  },
+  "properties": {
+    "port": { "$ref": "#/definitions/port" }
+  },
+  "required": ["port"]
+}`
+
+func newChartWithSchema(name string, schema []byte) *chart.Chart {
+	return &chart.Chart{
+		Metadata: &chart.Metadata{Name: name, Version: "1.0.0"},
+		Schema:   schema,
+	}
+}
+
+func TestValidateAgainstSchema_DependencySchemaRef(t *testing.T) {
+	tests := []struct {
+		name    string
+		schema  string
+		vals    map[string]any
+		wantErr string
+	}{
+		{
+			name:   "whole dependency schema",
+			schema: `{"$schema":"https://json-schema.org/draft-07/schema#","properties":{"shared":{"$ref":"charts/dep/values.schema.json"}}}`,
+			vals:   map[string]any{"shared": map[string]any{"port": 8080}},
+		},
+		{
+			name:    "whole dependency schema violated",
+			schema:  `{"$schema":"https://json-schema.org/draft-07/schema#","properties":{"shared":{"$ref":"charts/dep/values.schema.json"}}}`,
+			vals:    map[string]any{"shared": map[string]any{"port": 0}},
+			wantErr: "at '/shared/port': minimum: got 0, want 1",
+		},
+		{
+			name:   "definition of dependency schema",
+			schema: `{"$schema":"https://json-schema.org/draft-07/schema#","properties":{"port":{"$ref":"charts/dep/values.schema.json#/definitions/port"}}}`,
+			vals:   map[string]any{"port": 8080},
+		},
+		{
+			name:    "definition of dependency schema violated",
+			schema:  `{"$schema":"https://json-schema.org/draft-07/schema#","properties":{"port":{"$ref":"charts/dep/values.schema.json#/definitions/port"}}}`,
+			vals:    map[string]any{"port": "8080"},
+			wantErr: "at '/port': got string, want integer",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			chrt := newChartWithSchema("chrt", []byte(tt.schema))
+			chrt.AddDependency(newChartWithSchema("dep", []byte(dependencySchemaRef)))
+
+			err := ValidateAgainstSchema(chrt, tt.vals)
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			assert.ErrorContains(t, err, tt.wantErr)
+		})
+	}
+}
+
+func TestValidateAgainstSchema_DependencySchemaRefAliased(t *testing.T) {
+	// Once dependencies are processed, the name of an aliased dependency is replaced
+	// by its alias in memory, while the dependency stays unpacked under its declared
+	// name. helm lint does not process dependencies. Both spellings resolve either
+	// way.
+	tests := []struct {
+		name         string
+		dependencies []*chart.Dependency
+		inMemory     []string
+		refs         []string
+	}{
+		{
+			name:         "dependencies processed",
+			dependencies: []*chart.Dependency{{Name: "mylib", Alias: "database", Version: "1.0.0"}},
+			inMemory:     []string{"database"},
+			refs:         []string{"charts/mylib/values.schema.json", "charts/database/values.schema.json"},
+		},
+		{
+			name:         "dependencies not processed",
+			dependencies: []*chart.Dependency{{Name: "mylib", Alias: "database", Version: "1.0.0"}},
+			inMemory:     []string{"mylib"},
+			refs:         []string{"charts/mylib/values.schema.json", "charts/database/values.schema.json"},
+		},
+		{
+			name: "aliased twice, dependencies processed",
+			dependencies: []*chart.Dependency{
+				{Name: "mylib", Alias: "db1", Version: "1.0.0"},
+				{Name: "mylib", Alias: "db2", Version: "1.0.0"},
+			},
+			inMemory: []string{"db1", "db2"},
+			refs:     []string{"charts/mylib/values.schema.json", "charts/db1/values.schema.json", "charts/db2/values.schema.json"},
+		},
+		{
+			name: "aliased twice, dependencies not processed",
+			dependencies: []*chart.Dependency{
+				{Name: "mylib", Alias: "db1", Version: "1.0.0"},
+				{Name: "mylib", Alias: "db2", Version: "1.0.0"},
+			},
+			inMemory: []string{"mylib"},
+			refs:     []string{"charts/mylib/values.schema.json", "charts/db1/values.schema.json", "charts/db2/values.schema.json"},
+		},
+	}
+
+	for _, tt := range tests {
+		for _, ref := range tt.refs {
+			t.Run(tt.name+"/"+ref, func(t *testing.T) {
+				chrt := newChartWithSchema("chrt", []byte(fmt.Sprintf(
+					`{"$schema":"https://json-schema.org/draft-07/schema#","properties":{"shared":{"$ref":%q}}}`, ref)))
+				chrt.Metadata.Dependencies = tt.dependencies
+				for _, n := range tt.inMemory {
+					chrt.AddDependency(newChartWithSchema(n, []byte(dependencySchemaRef)))
+				}
+
+				require.NoError(t, ValidateAgainstSchema(chrt, map[string]any{"shared": map[string]any{"port": 8080}}))
+
+				err := ValidateAgainstSchema(chrt, map[string]any{"shared": map[string]any{"port": 0}})
+				require.Error(t, err)
+				assert.ErrorContains(t, err, "at '/shared/port': minimum: got 0, want 1")
+			})
+		}
+	}
+}
+
+func TestValidateAgainstSchema_DependencySchemaRefAliasedVersions(t *testing.T) {
+	// A chart can depend on two versions of the same chart under different aliases.
+	// helm lint does not process dependencies, so both charts are named after the
+	// chart they are unpacked from: the alias picks the version.
+	chrt := newChartWithSchema("chrt", nil)
+	chrt.Metadata.Dependencies = []*chart.Dependency{
+		{Name: "mylib", Alias: "db1", Version: "1.0.0"},
+		{Name: "mylib", Alias: "db2", Version: "2.0.0"},
+	}
+	dep1 := newChartWithSchema("mylib", []byte(`{"$schema":"https://json-schema.org/draft-07/schema#","properties":{"port":{"type":"integer","minimum":1}}}`))
+	dep2 := newChartWithSchema("mylib", []byte(`{"$schema":"https://json-schema.org/draft-07/schema#","properties":{"port":{"type":"integer","minimum":100}}}`))
+	dep2.Metadata.Version = "2.0.0"
+	chrt.AddDependency(dep1, dep2)
+
+	tests := []struct {
+		ref     string
+		port    int
+		wantErr string
+	}{
+		{ref: "charts/db1/values.schema.json", port: 1},
+		{ref: "charts/db1/values.schema.json", port: 0, wantErr: "at '/shared/port': minimum: got 0, want 1"},
+		{ref: "charts/db2/values.schema.json", port: 100},
+		{ref: "charts/db2/values.schema.json", port: 99, wantErr: "at '/shared/port': minimum: got 99, want 100"},
+	}
+
+	for _, tt := range tests {
+		t.Run(fmt.Sprintf("%s/port=%d", tt.ref, tt.port), func(t *testing.T) {
+			chrt.Schema = []byte(fmt.Sprintf(
+				`{"$schema":"https://json-schema.org/draft-07/schema#","properties":{"shared":{"$ref":%q}}}`, tt.ref))
+
+			err := ValidateAgainstSchema(chrt, map[string]any{"shared": map[string]any{"port": tt.port}})
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			assert.ErrorContains(t, err, tt.wantErr)
+		})
+	}
+}
+
+func TestValidateAgainstSchema_NestedDependencySchemaRef(t *testing.T) {
+	dep := newChartWithSchema("dep", nil)
+	dep.AddDependency(newChartWithSchema("subdep", []byte(dependencySchemaRef)))
+
+	chrt := newChartWithSchema("chrt", []byte(`{"$schema":"https://json-schema.org/draft-07/schema#","properties":{"shared":{"$ref":"charts/dep/charts/subdep/values.schema.json"}}}`))
+	chrt.AddDependency(dep)
+
+	require.NoError(t, ValidateAgainstSchema(chrt, map[string]any{"shared": map[string]any{"port": 8080}}))
+
+	err := ValidateAgainstSchema(chrt, map[string]any{"shared": map[string]any{"port": 0}})
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "at '/shared/port': minimum: got 0, want 1")
+}
+
+func TestValidateAgainstSchema_SubchartDependencySchemaRef(t *testing.T) {
+	dep := newChartWithSchema("dep", []byte(`{"$schema":"https://json-schema.org/draft-07/schema#","properties":{"port":{"$ref":"charts/subdep/values.schema.json#/definitions/port"}}}`))
+	dep.AddDependency(newChartWithSchema("subdep", []byte(dependencySchemaRef)))
+
+	chrt := newChartWithSchema("chrt", nil)
+	chrt.AddDependency(dep)
+
+	require.NoError(t, ValidateAgainstSchema(chrt, map[string]any{"dep": map[string]any{"port": 8080}}))
+
+	err := ValidateAgainstSchema(chrt, map[string]any{"dep": map[string]any{"port": 0}})
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "at '/port': minimum: got 0, want 1")
+}
+
+func TestValidateAgainstSchema_DependencySchemaRefDenied(t *testing.T) {
+	tests := []struct {
+		name    string
+		ref     string
+		wantErr string
+	}{
+		{
+			name:    "chart that is not a dependency",
+			ref:     "charts/missing/values.schema.json",
+			wantErr: `no dependency chart "missing" found in the chart`,
+		},
+		{
+			name:    "dependency without a schema",
+			ref:     "charts/noschema/values.schema.json",
+			wantErr: `dependency chart "noschema" has no values schema`,
+		},
+		{
+			name:    "another file of a dependency",
+			ref:     "charts/dep/other.json",
+			wantErr: "external schema $ref resolution is not supported",
+		},
+		{
+			name:    "path traversal out of the chart",
+			ref:     "charts/../../etc/passwd",
+			wantErr: "external schema $ref resolution is not supported",
+		},
+		{
+			name:    "path traversal through a dependency",
+			ref:     "charts/dep/../../../etc/passwd",
+			wantErr: "external schema $ref resolution is not supported",
+		},
+		{
+			name:    "absolute file path",
+			ref:     "file:///etc/hostname",
+			wantErr: "external schema $ref resolution is not supported",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			chrt := newChartWithSchema("chrt", []byte(fmt.Sprintf(
+				`{"$schema":"https://json-schema.org/draft-07/schema#","$ref":%q}`, tt.ref)))
+			chrt.AddDependency(newChartWithSchema("dep", []byte(dependencySchemaRef)))
+			chrt.AddDependency(newChartWithSchema("noschema", nil))
+
+			err := ValidateAgainstSchema(chrt, map[string]any{"any": "value"})
+			require.Error(t, err)
+			assert.ErrorContains(t, err, tt.wantErr)
+		})
+	}
+}
+
+// A remote $ref is still denied when the chart has dependencies: the server is never
+// contacted.
+func TestValidateAgainstSchema_RemoteRefDeniedWithDependencies(t *testing.T) {
+	var hits int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits++
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(`{"type": "object"}`))
+	}))
+	defer server.Close()
+
+	chrt := newChartWithSchema("chrt", fmt.Appendf(nil,
+		`{"$schema":"https://json-schema.org/draft-07/schema#","$ref":"%s/evil.json"}`, server.URL))
+	chrt.AddDependency(newChartWithSchema("dep", []byte(dependencySchemaRef)))
+
+	err := ValidateAgainstSchema(chrt, map[string]any{"any": "value"})
+	require.Error(t, err)
+	require.ErrorContains(t, err, "external schema $ref resolution is not supported")
+	assert.Equal(t, 0, hits, "remote server must not be contacted")
+}
+
+func TestValidateAgainstSingleSchemaWithDependencies(t *testing.T) {
+	chrt := newChartWithSchema("chrt", nil)
+	chrt.AddDependency(newChartWithSchema("dep", []byte(dependencySchemaRef)))
+
+	schema := []byte(`{"$schema":"https://json-schema.org/draft-07/schema#","properties":{"shared":{"$ref":"charts/dep/values.schema.json"}}}`)
+	vals := common.Values{"shared": map[string]any{"port": 8080}}
+
+	require.NoError(t, ValidateAgainstSingleSchemaWithDependencies(vals, schema, chrt))
+
+	// Without the chart there is nothing to resolve the reference against.
+	require.ErrorContains(t, ValidateAgainstSingleSchema(vals, schema),
+		"external schema $ref resolution is not supported")
+}

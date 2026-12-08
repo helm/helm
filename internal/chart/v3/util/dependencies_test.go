@@ -351,17 +351,15 @@ func TestDependentChartAliases(t *testing.T) {
 	require.Len(t, c.Dependencies(), 3, "expected alias dependencies to be added")
 	require.Len(t, c.Dependencies(), len(c.Metadata.Dependencies), "expected number of chart dependencies %d, but got %d", len(c.Metadata.Dependencies), len(c.Dependencies()))
 
-	aliasChart := getAliasDependency(c.Dependencies(), req[2])
+	// The chart of an aliased dependency is named after its alias, while the
+	// dependency keeps the name it is declared with.
+	aliasChart := c.Dependencies()[2]
 
-	require.NotNil(t, aliasChart, "failed to get dependency chart for alias %s", req[2].Name)
+	require.Equal(t, req[2].Alias, aliasChart.Name(), "dependency chart name should be %s but got %s", req[2].Alias, aliasChart.Name())
 	require.Equal(t, c, aliasChart.Parent(), "dependency chart has wrong parent, expected %s but got %s", c.Name(), aliasChart.Parent().Name())
-	if req[2].Alias != "" {
-		require.Equal(t, req[2].Alias, aliasChart.Name(), "dependency chart name should be %s but got %s", req[2].Alias, aliasChart.Name())
-	} else {
-		require.Equal(t, req[2].Name, aliasChart.Name(), "dependency chart name should be %s but got %s", req[2].Name, aliasChart.Name())
-	}
-	req[2].Name = "dummy-name"
-	require.Nil(t, getAliasDependency(c.Dependencies(), req[2]), "expected no chart")
+	require.Equal(t, "mariner", req[2].Name, "dependency should keep the name it is declared with")
+
+	require.Nil(t, getAliasDependency(c.Dependencies(), req[2]), "expected no chart: the dependency charts are named after their aliases")
 }
 
 func TestDependentChartWithSubChartsAbsentInDependency(t *testing.T) {
