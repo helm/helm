@@ -19,7 +19,6 @@ package util
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -29,7 +28,6 @@ import (
 	"os"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
@@ -40,6 +38,10 @@ import (
 )
 
 // HTTPURLLoader implements a loader for HTTP/HTTPS URLs
+//
+// Deprecated: Unused and will be removed in a future version. In particular:
+// - The client doesn't use Helm's standardized getter
+// - the loader does not restrict download sizes.
 type HTTPURLLoader http.Client
 
 func (l *HTTPURLLoader) Load(urlStr string) (any, error) {
@@ -64,16 +66,14 @@ func (l *HTTPURLLoader) Load(urlStr string) (any, error) {
 	return jsonschema.UnmarshalJSON(resp.Body)
 }
 
-// newHTTPURLLoader creates a HTTP URL loader with proxy support.
-func newHTTPURLLoader() *HTTPURLLoader {
-	httpLoader := HTTPURLLoader(http.Client{
-		Timeout: 15 * time.Second,
-		Transport: &http.Transport{
-			Proxy:           http.ProxyFromEnvironment,
-			TLSClientConfig: &tls.Config{},
-		},
-	})
-	return &httpLoader
+// deniedURLLoader rejects external schema $ref resolution. Resolving http/https
+// $ref targets from untrusted charts enabled server-side request forgery (SSRF) and
+// memory-exhaustion denial of service, and file $ref targets enabled arbitrary local
+// file reads. External resolution is therefore not supported.
+type deniedURLLoader struct{}
+
+func (deniedURLLoader) Load(urlStr string) (any, error) {
+	return nil, fmt.Errorf("external schema $ref resolution is not supported: %s", urlStr)
 }
 
 // ValidateAgainstSchema checks that values does not violate the structure laid out in schema
@@ -151,11 +151,16 @@ func ValidateAgainstSingleSchemaWithFiles(values common.Values, schemaJSON []byt
 	}
 	slog.Debug("unmarshalled JSON schema", "schema", schemaJSON)
 
-	// Configure compiler with loaders for different URL schemes
+	// Configure compiler with loaders for different URL schemes. External $ref
+	// resolution (file/http/https) is intentionally denied: resolving schema documents
+	// referenced by untrusted charts enabled SSRF, memory-exhaustion, and arbitrary
+	// local file reads. The chart's own schema is supplied in-memory via AddResource
+	// below, so denying these schemes does not affect same-document ($ref "#/...")
+	// resolution.
 	loader := jsonschema.SchemeURLLoader{
 		"file":  chartFileLoader{files: files},
-		"http":  newHTTPURLLoader(),
-		"https": newHTTPURLLoader(),
+		"http":  deniedURLLoader{},
+		"https": deniedURLLoader{},
 		"urn":   urnLoader{},
 	}
 
@@ -179,9 +184,10 @@ func ValidateAgainstSingleSchemaWithFiles(values common.Values, schemaJSON []byt
 	return nil
 }
 
-// chartFileLoader loads file: references from the chart's files and falls back to the file system.
-// The schema is added as file:///values.schema.json, so a reference such as schema/library.json
-// arrives here as file:///schema/library.json, which is the path inside the chart.
+// chartFileLoader loads file: references from the chart's own files only. It never reads the
+// local file system, so a reference to a file the chart doesn't have is denied like any other
+// external reference. The schema is added as file:///values.schema.json, so a reference such as
+// schema/library.json arrives here as file:///schema/library.json, the path inside the chart.
 type chartFileLoader struct {
 	files SchemaFileReader
 }
@@ -198,7 +204,7 @@ func (l chartFileLoader) Load(urlStr string) (any, error) {
 			}
 		}
 	}
-	return jsonschema.FileLoader{}.Load(urlStr)
+	return deniedURLLoader{}.Load(urlStr)
 }
 
 // chartSchemaFiles reads from the files loaded with a chart, so it also works for packaged charts.
@@ -213,11 +219,15 @@ func chartSchemaFiles(files []*common.File) SchemaFileReader {
 	}
 }
 
-// DirSchemaFiles reads from a chart directory on disk. Names cannot leave the directory.
+// DirSchemaFiles reads from a chart directory on disk. Names and symlinks cannot leave the directory.
 func DirSchemaFiles(dir string) SchemaFileReader {
-	root := os.DirFS(dir)
 	return func(name string) ([]byte, error) {
-		return fs.ReadFile(root, name)
+		root, err := os.OpenRoot(dir)
+		if err != nil {
+			return nil, err
+		}
+		defer root.Close()
+		return root.ReadFile(name)
 	}
 }
 

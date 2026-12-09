@@ -84,7 +84,7 @@ func newShowCmd(cfg *action.Configuration, out io.Writer) *cobra.Command {
 		ValidArgsFunction: validArgsFunc,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			client.OutputFormat = action.ShowAll
-			err := addRegistryClient(cmd.ErrOrStderr(), client)
+			err := addRegistryClient(cmd.ErrOrStderr(), client, args[0])
 			if err != nil {
 				return err
 			}
@@ -105,7 +105,7 @@ func newShowCmd(cfg *action.Configuration, out io.Writer) *cobra.Command {
 		ValidArgsFunction: validArgsFunc,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			client.OutputFormat = action.ShowValues
-			err := addRegistryClient(cmd.ErrOrStderr(), client)
+			err := addRegistryClient(cmd.ErrOrStderr(), client, args[0])
 			if err != nil {
 				return err
 			}
@@ -126,7 +126,7 @@ func newShowCmd(cfg *action.Configuration, out io.Writer) *cobra.Command {
 		ValidArgsFunction: validArgsFunc,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			client.OutputFormat = action.ShowChart
-			err := addRegistryClient(cmd.ErrOrStderr(), client)
+			err := addRegistryClient(cmd.ErrOrStderr(), client, args[0])
 			if err != nil {
 				return err
 			}
@@ -147,7 +147,7 @@ func newShowCmd(cfg *action.Configuration, out io.Writer) *cobra.Command {
 		ValidArgsFunction: validArgsFunc,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			client.OutputFormat = action.ShowReadme
-			err := addRegistryClient(cmd.ErrOrStderr(), client)
+			err := addRegistryClient(cmd.ErrOrStderr(), client, args[0])
 			if err != nil {
 				return err
 			}
@@ -168,7 +168,7 @@ func newShowCmd(cfg *action.Configuration, out io.Writer) *cobra.Command {
 		ValidArgsFunction: validArgsFunc,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			client.OutputFormat = action.ShowCRDs
-			err := addRegistryClient(cmd.ErrOrStderr(), client)
+			err := addRegistryClient(cmd.ErrOrStderr(), client, args[0])
 			if err != nil {
 				return err
 			}
@@ -224,9 +224,13 @@ func runShow(args []string, client *action.Show) (string, error) {
 	return client.Run(cp)
 }
 
-func addRegistryClient(registryOut io.Writer, client *action.Show) error {
+func addRegistryClient(registryOut io.Writer, client *action.Show, ref string) error {
+	registryHost, err := registryHostForRef(client.RepoURL, ref)
+	if err != nil {
+		return err
+	}
 	registryClient, err := newRegistryClient(registryOut, client.CertFile, client.KeyFile, client.CaFile,
-		client.InsecureSkipTLSVerify, client.PlainHTTP, client.Username, client.Password)
+		client.InsecureSkipTLSVerify, client.PlainHTTP, &registryHost, client.PassCredentialsAll, client.Username, client.Password)
 	if err != nil {
 		return fmt.Errorf("missing registry client: %w", err)
 	}

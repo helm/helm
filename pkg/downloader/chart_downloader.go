@@ -267,10 +267,21 @@ func (c *ChartDownloader) DownloadToCache(ref, version string) (string, *provena
 			return "", nil, gerr
 		}
 
-		// Generate the digest
-		if len(digest) == 0 {
-			digest32 = sha256.Sum256(data.Bytes())
+		// Recalculate the downloaded content hash
+		// Do not trust the repositories hash: trusting the repositories hash would allow the repository to pollute the shared content cache
+		actualDigest32 := sha256.Sum256(data.Bytes())
+
+		// If the repository provided a digest, it should match the actual content digest.
+		if len(digest) != 0 && !bytes.Equal(actualDigest32[:], digest32[:]) {
+			return "", nil, fmt.Errorf(
+				"chart %q downloaded content digest mismatched: expected sha256:%x, got sha256:%x",
+				ref,
+				digest32[:],
+				actualDigest32[:])
 		}
+
+		// Key the chart and its provenance by the content digest, which may not have been advertised by the repository
+		digest32 = actualDigest32
 
 		pth, err = c.Cache.Put(digest32, data, CacheChart)
 		if err != nil {
