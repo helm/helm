@@ -35,6 +35,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"helm.sh/helm/v4/internal/plugin"
 	"helm.sh/helm/v4/internal/test/ensure"
 	"helm.sh/helm/v4/pkg/getter"
 	"helm.sh/helm/v4/pkg/helmpath"
@@ -104,6 +105,39 @@ func TestHTTPInstaller(t *testing.T) {
 
 	// Install again to test plugin exists error
 	require.EqualErrorf(t, Install(i), "plugin already exists", "expected error for plugin exists")
+}
+
+func TestHTTPInstallerWithoutArchiveSuffix(t *testing.T) {
+	ensure.HelmHome(t)
+
+	mockTgz, err := base64.StdEncoding.DecodeString(fakePluginB64)
+	require.NoError(t, err, "Could not decode fake tgz plugin")
+
+	metadata, err := plugin.ExtractTgzPluginMetadata(bytes.NewReader(mockTgz))
+	require.NoError(t, err, "Could not read the metadata of the fake tgz plugin")
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, ".prov") {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = w.Write(mockTgz)
+	}))
+	defer srv.Close()
+
+	source := srv.URL + "/packages/generic/helm-bump/0.0.1/bump"
+	require.NoErrorf(t, os.MkdirAll(helmpath.DataPath("plugins"), 0o755), "Could not create %s", helmpath.DataPath("plugins"))
+
+	i, err := NewForSource(source, "")
+	require.NoError(t, err)
+
+	httpInstaller, ok := i.(*HTTPInstaller)
+	require.True(t, ok, "expected a HTTPInstaller")
+	require.Equal(t, metadata.Name, httpInstaller.PluginName, "the plugin name should come from plugin.yaml")
+
+	require.NoError(t, Install(i))
+	require.Equal(t, helmpath.DataPath("plugins", metadata.Name), i.Path(), "expected the plugin to be installed under its own name")
 }
 
 func TestHTTPInstallerNonExistentVersion(t *testing.T) {
