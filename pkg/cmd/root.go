@@ -23,6 +23,7 @@ import (
 	"log"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 
@@ -256,7 +257,7 @@ func newRootCmdWithConfig(actionConfig *action.Configuration, out io.Writer, arg
 		log.Fatal(err)
 	}
 
-	registryClient, err := newDefaultRegistryClient(out, false, "", "")
+	registryClient, err := newDefaultRegistryClient(out, false, nil, false, "", "")
 	if err != nil {
 		return nil, err
 	}
@@ -399,31 +400,50 @@ func checkForExpiredRepos(repofile string) {
 	}
 }
 
+// basicAuthRegistryClientOpts selects the registry client offers user command line supplied username/password to registries
+// - If the user deliberately provides the --pass-credentials-all flag, the credentials will be offered to all hosts.
+// - If the command supplies a specific registry on the command line (ie. `helm pull <chart>`), the username/password are scoped to the command line supplied registry host
+func basicAuthRegistryClientOpts(registryHost *string, passCredentialsAll bool, username, password string) []registry.ClientOption {
+	if username == "" && password == "" {
+		return nil
+	}
+	if passCredentialsAll {
+		return []registry.ClientOption{registry.ClientOptBasicAuthAllHosts(username, password)}
+	}
+
+	if registryHost != nil {
+		return []registry.ClientOption{registry.ClientOptBasicAuthForHost(*registryHost, username, password)}
+	}
+
+	return nil
+}
+
 func newRegistryClient(
-	out io.Writer, certFile, keyFile, caFile string, insecureSkipTLSVerify, plainHTTP bool, username, password string,
+	out io.Writer, certFile, keyFile, caFile string, insecureSkipTLSVerify, plainHTTP bool,
+	registryHost *string, passCredentialsAll bool, username, password string,
 ) (*registry.Client, error) {
 	if certFile != "" && keyFile != "" || caFile != "" || insecureSkipTLSVerify {
-		registryClient, err := newRegistryClientWithTLS(out, certFile, keyFile, caFile, insecureSkipTLSVerify, username, password)
+		registryClient, err := newRegistryClientWithTLS(out, certFile, keyFile, caFile, insecureSkipTLSVerify, registryHost, passCredentialsAll, username, password)
 		if err != nil {
 			return nil, err
 		}
 		return registryClient, nil
 	}
-	registryClient, err := newDefaultRegistryClient(out, plainHTTP, username, password)
+	registryClient, err := newDefaultRegistryClient(out, plainHTTP, registryHost, passCredentialsAll, username, password)
 	if err != nil {
 		return nil, err
 	}
 	return registryClient, nil
 }
 
-func newDefaultRegistryClient(out io.Writer, plainHTTP bool, username, password string) (*registry.Client, error) {
+func newDefaultRegistryClient(out io.Writer, plainHTTP bool, registryHost *string, passCredentialsAll bool, username, password string) (*registry.Client, error) {
 	opts := []registry.ClientOption{
 		registry.ClientOptDebug(settings.Debug),
 		registry.ClientOptEnableCache(true),
 		registry.ClientOptWriter(out),
 		registry.ClientOptCredentialsFile(settings.RegistryConfig),
-		registry.ClientOptBasicAuth(username, password),
 	}
+	opts = append(opts, basicAuthRegistryClientOpts(registryHost, passCredentialsAll, username, password)...)
 	if plainHTTP {
 		opts = append(opts, registry.ClientOptPlainHTTP())
 	}
@@ -437,7 +457,8 @@ func newDefaultRegistryClient(out io.Writer, plainHTTP bool, username, password 
 }
 
 func newRegistryClientWithTLS(
-	out io.Writer, certFile, keyFile, caFile string, insecureSkipTLSVerify bool, username, password string,
+	out io.Writer, certFile, keyFile, caFile string, insecureSkipTLSVerify bool,
+	registryHost *string, passCredentialsAll bool, username, password string,
 ) (*registry.Client, error) {
 	tlsConf, err := tlsutil.NewTLSConfig(
 		tlsutil.WithInsecureSkipVerify(insecureSkipTLSVerify),
@@ -449,7 +470,7 @@ func newRegistryClientWithTLS(
 	}
 
 	// Create a new registry client
-	registryClient, err := registry.NewClient(
+	opts := []registry.ClientOption{
 		registry.ClientOptDebug(settings.Debug),
 		registry.ClientOptEnableCache(true),
 		registry.ClientOptWriter(out),
@@ -460,12 +481,34 @@ func newRegistryClientWithTLS(
 				Proxy:           http.ProxyFromEnvironment,
 			},
 		}),
-		registry.ClientOptBasicAuth(username, password),
-	)
+	}
+	opts = append(opts, basicAuthRegistryClientOpts(registryHost, passCredentialsAll, username, password)...)
+	registryClient, err := registry.NewClient(opts...)
 	if err != nil {
 		return nil, err
 	}
 	return registryClient, nil
+}
+
+// registryHostForRef derives the command line registry/repository reference
+// , so ad-hoc --username/--password credentials can be scoped to
+// it. repoURL (--repo) takes precedence when set; otherwise the host is
+// derived from ref itself when ref names an OCI registry. Returns "" when
+// neither names a registry -- the registry client then authenticates to
+// nothing, which is correct, since these commands only reach a registry
+// through one of these two paths.
+func registryHostForRef(repoURL, ref string) (string, error) {
+	if repoURL != "" {
+		u, err := url.Parse(repoURL)
+		if err != nil {
+			return "", fmt.Errorf("parsing --repo: %w", err)
+		}
+		return u.Host, nil
+	}
+	if !registry.IsOCI(ref) {
+		return "", nil
+	}
+	return registry.GetRegistryHost(ref)
 }
 
 type CommandError struct {

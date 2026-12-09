@@ -16,6 +16,7 @@ limitations under the License.
 package getter
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"net/http"
@@ -414,6 +415,52 @@ func TestHTTPGetterTarDownload(t *testing.T) {
 
 	expectedMimeType := "application/x-gzip"
 	require.Equal(t, expectedMimeType, mimeType, "Expected response with MIME type %s, but got %s", expectedMimeType, mimeType)
+}
+
+func TestHTTPGetterMaxResponseBodySize(t *testing.T) {
+	body := bytes.Repeat([]byte("A"), 1024)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Write(body)
+	}))
+	defer srv.Close()
+
+	t.Run("body over limit is rejected", func(t *testing.T) {
+		g, err := NewHTTPGetter(WithURL(srv.URL), WithMaxResponseBodySize(512))
+		require.NoError(t, err)
+
+		_, err = g.Get(srv.URL)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "exceeds maximum allowed size")
+	})
+
+	t.Run("body at limit succeeds with contents intact", func(t *testing.T) {
+		g, err := NewHTTPGetter(WithURL(srv.URL), WithMaxResponseBodySize(uint64(len(body))))
+		require.NoError(t, err)
+
+		data, err := g.Get(srv.URL)
+		require.NoError(t, err)
+		assert.Equal(t, body, data.Bytes())
+	})
+
+	t.Run("zero limit disables the cap", func(t *testing.T) {
+		g, err := NewHTTPGetter(WithURL(srv.URL), WithMaxResponseBodySize(0))
+		require.NoError(t, err)
+
+		data, err := g.Get(srv.URL)
+		require.NoError(t, err)
+		assert.Equal(t, body, data.Bytes())
+	})
+
+	t.Run("default limit is applied via Getters/All", func(t *testing.T) {
+		g, err := All(cli.New()).ByScheme("http")
+		require.NoError(t, err)
+
+		// Override the inherited default with a small per-call limit to avoid
+		// allocating gigabytes; the override must win over the default.
+		_, err = g.Get(srv.URL, WithURL(srv.URL), WithMaxResponseBodySize(512))
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "exceeds maximum allowed size")
+	})
 }
 
 func TestHttpClientInsecureSkipVerify(t *testing.T) {
