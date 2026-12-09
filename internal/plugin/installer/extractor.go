@@ -71,6 +71,25 @@ func NewExtractor(source string) (Extractor, error) {
 	return nil, fmt.Errorf("no extractor implemented yet for %s", source)
 }
 
+// gzipMagic is the two byte signature at the start of a gzip stream (RFC 1952).
+var gzipMagic = []byte{0x1f, 0x8b}
+
+// isGzip reports whether data starts with the gzip signature.
+func isGzip(data []byte) bool {
+	return bytes.HasPrefix(data, gzipMagic)
+}
+
+// extractorForData creates a new extractor matching the archive format of data.
+//
+// It is used for sources that do not end with a known archive suffix, where the
+// format can only be recognized from the content.
+func extractorForData(data []byte) (Extractor, error) {
+	if isGzip(data) {
+		return &TarGzExtractor{}, nil
+	}
+	return nil, errors.New("no extractor implemented yet for the archive format")
+}
+
 // cleanJoin resolves dest as a subpath of root.
 //
 // This function runs several security checks on the path, generating an error if
