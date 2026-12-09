@@ -1267,13 +1267,26 @@ func patchResourceServerSide(target *resource.Info, dryRun, forceConflicts bool,
 		}
 
 		if apierrors.IsConflict(err) {
-			return fmt.Errorf("conflict occurred while applying object %s/%s %s: %w", target.Namespace, target.Name, target.Mapping.GroupVersionKind.String(), err)
+			// Name the flags that resolve the conflict; anything matching on the prefix
+			// above still matches because the hint is appended on its own line.
+			return fmt.Errorf("conflict occurred while applying object %s/%s %s: %w\n%s", target.Namespace, target.Name, target.Mapping.GroupVersionKind.String(), err, conflictRemedies(forceConflicts))
 		}
 
 		return fmt.Errorf("server-side apply failed for object %s/%s %s: %w", target.Namespace, target.Name, target.Mapping.GroupVersionKind.String(), err)
 	}
 
 	return target.Refresh(obj, true)
+}
+
+// conflictRemedies describes how to resolve a server-side apply conflict. Both flags
+// are named because a caller may only be able to reach one of them.
+func conflictRemedies(forceConflicts bool) string {
+	hint := "another field manager owns this field; re-run with --force-conflicts to let the chart take ownership, or with --server-side=false to use client-side apply"
+	if forceConflicts {
+		// --force-conflicts was already set, so the conflict did not come from field ownership.
+		hint = "server-side apply reported a conflict even though --force-conflicts was set; re-run with --server-side=false to use client-side apply"
+	}
+	return "hint: " + hint
 }
 
 // GetPodList uses the kubernetes interface to get the list of pods filtered by listOptions

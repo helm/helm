@@ -1732,7 +1732,22 @@ func TestPatchResourceServerSide(t *testing.T) {
 					Request:    req,
 				}, nil
 			},
-			ExpectedErrorContains: "the server reported a conflict",
+			ExpectedErrorContains: "hint: another field manager owns this field; re-run with --force-conflicts to let the chart take ownership, or with --server-side=false to use client-side apply",
+		},
+		"conflict with force conflicts": {
+			Pods:                     newPodList("whale"),
+			DryRun:                   false,
+			ForceConflicts:           true,
+			FieldValidationDirective: FieldValidationDirectiveStrict,
+			Callback: func(t *testing.T, _ testCase, _ []RequestResponseAction, req *http.Request) (*http.Response, error) {
+				t.Helper()
+
+				return &http.Response{
+					StatusCode: http.StatusConflict,
+					Request:    req,
+				}, nil
+			},
+			ExpectedErrorContains: "hint: server-side apply reported a conflict even though --force-conflicts was set; re-run with --server-side=false to use client-side apply",
 		},
 		"generic server-side apply error": {
 			Pods:                     newPodList("whale"),
