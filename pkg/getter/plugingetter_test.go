@@ -160,3 +160,40 @@ func TestCollectGetterPluginsPassesEnv(t *testing.T) {
 	assert.Contains(t, envMap, "HELM_PLUGINS", "expected HELM_PLUGINS in env")
 	assert.Equal(t, pluginDir, envMap["HELM_PLUGINS"], "expected HELM_PLUGINS to match pluginsDirectory")
 }
+
+// ctxPlugin records the context its Invoke was called with.
+type ctxPlugin struct {
+	testPlugin
+	ctx context.Context
+}
+
+func (p *ctxPlugin) Invoke(ctx context.Context, input *plugin.Input) (*plugin.Output, error) {
+	p.ctx = ctx
+	return p.testPlugin.Invoke(ctx, input)
+}
+
+func TestGetterPluginContext(t *testing.T) {
+	t.Run("context from WithContext is passed to the plugin", func(t *testing.T) {
+		plg := &ctxPlugin{t: t, dir: "fake/dir"}
+		gp := getterPlugin{plg: plg}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		_, err := gp.Get("test://example.com", WithContext(ctx))
+		require.NoError(t, err)
+
+		require.NotNil(t, plg.ctx)
+		cancel()
+		assert.ErrorIs(t, plg.ctx.Err(), context.Canceled)
+	})
+
+	t.Run("without WithContext the plugin gets a background context", func(t *testing.T) {
+		plg := &ctxPlugin{t: t, dir: "fake/dir"}
+		gp := getterPlugin{plg: plg}
+
+		_, err := gp.Get("test://example.com")
+		require.NoError(t, err)
+
+		require.NotNil(t, plg.ctx)
+		assert.Nil(t, plg.ctx.Done())
+	})
+}

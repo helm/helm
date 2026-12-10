@@ -17,7 +17,6 @@ package getter
 
 import (
 	"bytes"
-	"context"
 	"fmt"
 	"net/url"
 
@@ -59,7 +58,8 @@ func collectGetterPlugins(settings *cli.EnvSettings) (Providers, error) {
 	return results, nil
 }
 
-func convertOptions(globalOptions, options []Option) schema.GetterOptionsV1 {
+// mergeOptions applies the getter's options and then the per-call options.
+func mergeOptions(globalOptions, options []Option) getterOptions {
 	opts := getterOptions{}
 	for _, opt := range globalOptions {
 		opt(&opts)
@@ -67,6 +67,11 @@ func convertOptions(globalOptions, options []Option) schema.GetterOptionsV1 {
 	for _, opt := range options {
 		opt(&opts)
 	}
+	return opts
+}
+
+func convertOptions(globalOptions, options []Option) schema.GetterOptionsV1 {
+	opts := mergeOptions(globalOptions, options)
 
 	result := schema.GetterOptionsV1{
 		URL:                   opts.url,
@@ -96,6 +101,8 @@ type getterPlugin struct {
 
 func (g *getterPlugin) Get(href string, options ...Option) (*bytes.Buffer, error) {
 	opts := convertOptions(g.options, options)
+	merged := mergeOptions(g.options, options)
+	ctx := merged.requestContext()
 
 	// TODO optimization: pass this along to Get() instead of re-parsing here
 	u, err := url.Parse(href)
@@ -113,7 +120,7 @@ func (g *getterPlugin) Get(href string, options ...Option) (*bytes.Buffer, error
 		// TODO should we pass Stdin, Stdout, and Stderr through Input here to getter plugins?
 		// Stdout: os.Stdout,
 	}
-	output, err := g.plg.Invoke(context.Background(), input)
+	output, err := g.plg.Invoke(ctx, input)
 	if err != nil {
 		return nil, fmt.Errorf("plugin %q failed to invoke: %w", g.plg, err)
 	}
