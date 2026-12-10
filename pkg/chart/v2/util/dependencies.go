@@ -141,15 +141,6 @@ func copyMetadata(metadata *chart.Metadata) *chart.Metadata {
 	return &md
 }
 
-// dependencyKey returns the key a dependency is known by in the values and in the
-// chart tree: its alias when it declares one, its name otherwise.
-func dependencyKey(dep *chart.Dependency) string {
-	if dep.Alias != "" {
-		return dep.Alias
-	}
-	return dep.Name
-}
-
 // processDependencyEnabled removes disabled charts from dependencies
 func processDependencyEnabled(c *chart.Chart, v map[string]any, path string) error {
 	if c.Metadata.Dependencies == nil {
@@ -179,6 +170,9 @@ Loop:
 		if chartDependency := getAliasDependency(c.Dependencies(), req); chartDependency != nil {
 			chartDependencies = append(chartDependencies, chartDependency)
 		}
+		if req.Alias != "" {
+			req.Name = req.Alias
+		}
 	}
 	c.SetDependencies(chartDependencies...)
 
@@ -198,7 +192,7 @@ Loop:
 	for _, r := range c.Metadata.Dependencies {
 		if !r.Enabled {
 			// remove disabled chart
-			rm[dependencyKey(r)] = struct{}{}
+			rm[r.Name] = struct{}{}
 		}
 	}
 	// don't keep disabled charts in new slice
@@ -213,7 +207,7 @@ Loop:
 	cdMetadata := []*chart.Dependency{}
 	copy(cdMetadata, c.Metadata.Dependencies[:0])
 	for _, n := range c.Metadata.Dependencies {
-		if _, ok := rm[dependencyKey(n)]; !ok {
+		if _, ok := rm[n.Name]; !ok {
 			cdMetadata = append(cdMetadata, n)
 		}
 	}
@@ -286,11 +280,11 @@ func processImportValues(c *chart.Chart, merge bool) error {
 				})
 
 				// get child table
-				vv, err := cvals.Table(dependencyKey(r) + "." + child)
+				vv, err := cvals.Table(r.Name + "." + child)
 				if err != nil {
 					slog.Warn(
 						"ImportValues missing table from chart",
-						slog.String("chart", dependencyKey(r)),
+						slog.String("chart", r.Name),
 						slog.Any("error", err),
 					)
 					continue
@@ -307,7 +301,7 @@ func processImportValues(c *chart.Chart, merge bool) error {
 					"child":  child,
 					"parent": ".",
 				})
-				vm, err := cvals.Table(dependencyKey(r) + "." + child)
+				vm, err := cvals.Table(r.Name + "." + child)
 				if err != nil {
 					slog.Warn("ImportValues missing table", slog.Any("error", err))
 					continue

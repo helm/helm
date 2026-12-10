@@ -152,12 +152,9 @@ type dependencyRequirement struct {
 
 // findDependency returns the dependency of parent a $ref path segment refers to.
 //
-// A dependency is referenced by the name it is unpacked under inside the chart
-// ("charts/<name>/values.schema.json"), which is the name declared in Chart.yaml,
-// and, when it is aliased, by its alias as well. The chart of an aliased dependency
-// is named after its alias once dependencies are processed, while helm lint does
-// not process dependencies, so both spellings are matched through the requirements
-// declared in the chart metadata.
+// Use the dependency name in a reference such as "charts/<name>/values.schema.json".
+// For aliased dependencies, the alias works both before dependency processing
+// (using Chart.yaml) and afterward (when it is the name in the chart tree).
 func findDependency(parent chart.Accessor, name string) chart.Accessor {
 	deps := parent.Dependencies()
 	if len(deps) == 0 {
