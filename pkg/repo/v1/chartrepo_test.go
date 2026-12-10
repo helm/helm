@@ -124,6 +124,29 @@ func TestConcurrencyDownloadIndex(t *testing.T) {
 	wg.Wait()
 }
 
+func TestDownloadIndexFileMaxIndexSize(t *testing.T) {
+	// Lower the cap for the test and restore it afterwards.
+	orig := MaxIndexGetSize
+	MaxIndexGetSize = 1024
+	t.Cleanup(func() { MaxIndexGetSize = orig })
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Write(bytes.Repeat([]byte("A"), int(MaxIndexGetSize)+1))
+	}))
+	defer srv.Close()
+
+	repo, err := NewChartRepository(&Entry{
+		Name: "big",
+		URL:  srv.URL,
+	}, getter.All(&cli.EnvSettings{}))
+	require.NoError(t, err)
+	repo.CachePath = t.TempDir()
+
+	_, err = repo.DownloadIndexFile()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "exceeds maximum allowed size")
+}
+
 // startLocalServerForTests Start the local helm server
 func startLocalServerForTests(handler http.Handler) (*httptest.Server, error) {
 	if handler == nil {
@@ -237,4 +260,33 @@ func TestResolveReferenceURL(t *testing.T) {
 		require.NoErrorf(t, err, "unexpected error in ResolveReferenceURL(%q, %q)", tt.baseURL, tt.refURL)
 		assert.Equalf(t, chartURL, tt.chartURL, "expected ResolveReferenceURL(%q, %q) to equal %q, got %q", tt.baseURL, tt.refURL, tt.chartURL, chartURL)
 	}
+}
+
+func TestDownloadIndexFileMaxIndexEntries(t *testing.T) {
+	orig := MaxIndexEntries
+	MaxIndexEntries = 2
+	t.Cleanup(func() { MaxIndexEntries = orig })
+
+	index := buildIndexYAML(3, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Write(index)
+	}))
+	defer srv.Close()
+
+	repo, err := NewChartRepository(&Entry{
+		Name: "dense",
+		URL:  srv.URL,
+	}, getter.All(&cli.EnvSettings{}))
+	require.NoError(t, err)
+	repo.CachePath = t.TempDir()
+
+	_, err = repo.DownloadIndexFile()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "exceeding the maximum of 2")
+
+	// A bounded parse that still caches the rejected index has moved the
+	// problem rather than fixed it: every later command would re-parse it.
+	entries, err := os.ReadDir(repo.CachePath)
+	require.NoError(t, err)
+	assert.Empty(t, entries, "an over-limit index must not be written to the cache")
 }

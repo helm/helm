@@ -77,6 +77,21 @@ func (r *reference) String() string {
 	return r.orasReference.String()
 }
 
+// GetRegistryHost parses ref the same way newReference does (accepting an
+// optional oci:// prefix) and returns just the registry component -- the
+// host, with a port only where the reference carries one. This is exactly
+// what remote.NewRepository derives from a reference and what
+// auth.StaticCredential compares against, so callers that need to scope
+// ad-hoc credentials to the registry named in a reference should derive the
+// host this way rather than slicing the raw string themselves.
+func GetRegistryHost(ref string) (string, error) {
+	parsed, err := newReference(ref)
+	if err != nil {
+		return "", err
+	}
+	return parsed.Registry, nil
+}
+
 // IsOCI determines whether a URL is to be treated as an OCI URL
 func IsOCI(url string) bool {
 	return strings.HasPrefix(url, OCIScheme+"://")
