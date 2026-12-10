@@ -1467,3 +1467,36 @@ func TestRenderWithContextCancellation(t *testing.T) {
 		})
 	}
 }
+
+func TestRenderWithContextCancelledBetweenFiles(t *testing.T) {
+	modTime := time.Now()
+	c := &chart.Chart{
+		Metadata: &chart.Metadata{Name: "ctx"},
+		Templates: []*common.File{
+			{Name: "templates/a", ModTime: modTime, Data: []byte(`{{ cancel }}a`)},
+			{Name: "templates/b", ModTime: modTime, Data: []byte(`{{ cancel }}b`)},
+		},
+	}
+	v := common.Values{"Values": common.Values{}, "Chart": c.Metadata}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	// The first file to render cancels the context and then completes,
+	// because it calls neither include nor tpl. Only the check between
+	// files can stop the second one.
+	calls := 0
+	e := new(Engine)
+	e.CustomTemplateFuncs = template.FuncMap{
+		"cancel": func() string {
+			calls++
+			cancel()
+			return ""
+		},
+	}
+
+	out, err := e.RenderWithContext(ctx, c, v)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Empty(t, out, "files rendered before cancellation must be discarded")
+	assert.Equal(t, 1, calls, "rendering must stop before the second file")
+}
