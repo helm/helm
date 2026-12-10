@@ -1283,8 +1283,9 @@ func patchResourceServerSide(target *resource.Info, dryRun, forceConflicts bool,
 func conflictRemedies(forceConflicts bool) string {
 	hint := "another field manager owns this field; re-run with --force-conflicts to let the chart take ownership, or with --server-side=false to use client-side apply"
 	if forceConflicts {
-		// --force-conflicts was already set, so the conflict did not come from field ownership.
-		hint = "server-side apply reported a conflict even though --force-conflicts was set; re-run with --server-side=false to use client-side apply"
+		// --force-conflicts was already set, so field ownership is unlikely to be the cause;
+		// the object may have changed underneath the apply, which a retry can clear.
+		hint = "server-side apply reported a conflict even though --force-conflicts was set; the object may have been changed concurrently, so retrying may clear it, or re-run with --server-side=false to use client-side apply"
 	}
 	return "hint: " + hint
 }

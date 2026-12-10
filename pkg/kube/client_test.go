@@ -1732,7 +1732,8 @@ func TestPatchResourceServerSide(t *testing.T) {
 					Request:    req,
 				}, nil
 			},
-			ExpectedErrorContains: "hint: another field manager owns this field; re-run with --force-conflicts to let the chart take ownership, or with --server-side=false to use client-side apply",
+			ExpectedErrorContains: "conflict occurred while applying object default/whale /v1, Kind=Pod: the server reported a conflict (patch pods whale)\n" +
+				"hint: another field manager owns this field; re-run with --force-conflicts to let the chart take ownership, or with --server-side=false to use client-side apply",
 		},
 		"conflict with force conflicts": {
 			Pods:                     newPodList("whale"),
@@ -1747,7 +1748,8 @@ func TestPatchResourceServerSide(t *testing.T) {
 					Request:    req,
 				}, nil
 			},
-			ExpectedErrorContains: "hint: server-side apply reported a conflict even though --force-conflicts was set; re-run with --server-side=false to use client-side apply",
+			ExpectedErrorContains: "conflict occurred while applying object default/whale /v1, Kind=Pod: the server reported a conflict (patch pods whale)\n" +
+				"hint: server-side apply reported a conflict even though --force-conflicts was set; the object may have been changed concurrently, so retrying may clear it, or re-run with --server-side=false to use client-side apply",
 		},
 		"generic server-side apply error": {
 			Pods:                     newPodList("whale"),
