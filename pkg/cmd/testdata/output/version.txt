@@ -1,0 +1,1 @@
+version.BuildInfo{Version:"v4.3", GitCommit:"", GitTreeState:"", GoVersion:"go1.27.0", KubeClientVersion:"v1.20"}
