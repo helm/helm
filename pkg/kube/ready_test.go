@@ -1560,33 +1560,64 @@ func intToInt32(i int) *int32 {
 }
 
 func Test_ReadyChecker_IsReady_CRD(t *testing.T) {
+	// ready.go converts CRDs to the typed object in two places, one per API
+	// version, so each version gets its own cases.
 	tests := []struct {
-		name   string
-		status apiextv1.CustomResourceDefinitionStatus
-		want   bool
+		name string
+		crd  runtime.Object
+		want bool
 	}{
 		{
-			name: "established",
-			status: apiextv1.CustomResourceDefinitionStatus{
-				Conditions: []apiextv1.CustomResourceDefinitionCondition{
-					{Type: apiextv1.Established, Status: apiextv1.ConditionTrue},
+			name: "v1 established",
+			crd: &apiextv1.CustomResourceDefinition{
+				APIVersion: apiextv1.SchemeGroupVersion.String(),
+				Kind:       "CustomResourceDefinition",
+				Name:       "widgets.example.com",
+				Status: apiextv1.CustomResourceDefinitionStatus{
+					Conditions: []apiextv1.CustomResourceDefinitionCondition{
+						{Type: apiextv1.Established, Status: apiextv1.ConditionTrue},
+					},
 				},
 			},
 			want: true,
 		},
 		{
-			name:   "not established",
-			status: apiextv1.CustomResourceDefinitionStatus{},
-			want:   false,
+			name: "v1 not established",
+			crd: &apiextv1.CustomResourceDefinition{
+				APIVersion: apiextv1.SchemeGroupVersion.String(),
+				Kind:       "CustomResourceDefinition",
+				Name:       "widgets.example.com",
+			},
+			want: false,
+		},
+		{
+			name: "v1beta1 established",
+			crd: &apiextv1beta1.CustomResourceDefinition{
+				APIVersion: apiextv1beta1.SchemeGroupVersion.String(),
+				Kind:       "CustomResourceDefinition",
+				Name:       "widgets.example.com",
+				Status: apiextv1beta1.CustomResourceDefinitionStatus{
+					Conditions: []apiextv1beta1.CustomResourceDefinitionCondition{
+						{Type: apiextv1beta1.Established, Status: apiextv1beta1.ConditionTrue},
+					},
+				},
+			},
+			want: true,
+		},
+		{
+			name: "v1beta1 not established",
+			crd: &apiextv1beta1.CustomResourceDefinition{
+				APIVersion: apiextv1beta1.SchemeGroupVersion.String(),
+				Kind:       "CustomResourceDefinition",
+				Name:       "widgets.example.com",
+			},
+			want: false,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			crd := newcrdReady("widgets.example.com", tt.status)
-			crd.TypeMeta = metav1.TypeMeta{APIVersion: apiextv1.SchemeGroupVersion.String(), Kind: "CustomResourceDefinition"}
-			crd.Namespace = ""
-			body, err := json.Marshal(crd)
+			body, err := json.Marshal(tt.crd)
 			require.NoError(t, err)
 
 			obj := &unstructured.Unstructured{}
@@ -1596,12 +1627,13 @@ func Test_ReadyChecker_IsReady_CRD(t *testing.T) {
 
 			// The object comes back from the API server as unstructured and is
 			// converted to the typed CRD with Helm's own scheme.
+			gvk := obj.GroupVersionKind()
 			info := &resource.Info{
-				Name:   crd.Name,
+				Name:   obj.GetName(),
 				Object: obj,
 				Mapping: &meta.RESTMapping{
-					Resource:         apiextv1.SchemeGroupVersion.WithResource("customresourcedefinitions"),
-					GroupVersionKind: apiextv1.SchemeGroupVersion.WithKind("CustomResourceDefinition"),
+					Resource:         gvk.GroupVersion().WithResource("customresourcedefinitions"),
+					GroupVersionKind: gvk,
 					Scope:            meta.RESTScopeRoot,
 				},
 				Client: &restfake.RESTClient{NegotiatedSerializer: unstructuredSerializer, Resp: resp},
@@ -1618,5 +1650,12 @@ func Test_ReadyChecker_IsReady_CRD(t *testing.T) {
 func TestPackageDoesNotRegisterTypesInGlobalScheme(t *testing.T) {
 	// Programs that embed Helm use client-go's shared scheme.Scheme to decide
 	// how to handle objects, so importing this package must not change it.
+	//
+	// The check covers the whole test binary on purpose: an init() in this
+	// package or in anything it imports that registers the API extension types
+	// in scheme.Scheme makes this test fail, and that is the regression it is
+	// meant to catch. It is not a flake. A test that needs these types must
+	// use its own scheme, such as kubernetesNativeScheme(), rather than
+	// register them in scheme.Scheme, or this test would depend on test order.
 	assert.False(t, scheme.Scheme.IsGroupRegistered(apiextv1.GroupName))
 }
