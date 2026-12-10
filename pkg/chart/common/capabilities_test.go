@@ -21,7 +21,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	k8sversion "k8s.io/apimachinery/pkg/util/version"
+	"k8s.io/client-go/kubernetes/scheme"
 	k8sbaseversion "k8s.io/component-base/version"
 )
 
@@ -133,4 +135,13 @@ func TestParseKubeVersionWithVendorSuffixes(t *testing.T) {
 			assert.Equalf(t, tt.wantMinor, kv.Minor, "Minor = %q, want %q", kv.Minor, tt.wantMinor)
 		})
 	}
+}
+
+func TestDefaultVersionSetDoesNotTouchGlobalScheme(t *testing.T) {
+	assert.True(t, DefaultVersionSet.Has("apiextensions.k8s.io/v1"))
+	assert.True(t, DefaultVersionSet.Has("apiextensions.k8s.io/v1beta1"))
+	// Programs that embed Helm use client-go's shared scheme.Scheme to decide
+	// how to handle objects, so building the default version set must not
+	// register types there.
+	assert.False(t, scheme.Scheme.IsGroupRegistered(apiextensionsv1.GroupName))
 }

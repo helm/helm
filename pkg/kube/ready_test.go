@@ -17,6 +17,8 @@ package kube
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -26,12 +28,16 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apiextv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apiextv1beta1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1beta1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/cli-runtime/pkg/resource"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/kubernetes/scheme"
+	restfake "k8s.io/client-go/rest/fake"
 )
 
 const defaultNamespace = metav1.NamespaceDefault
@@ -1551,4 +1557,66 @@ func newcrdReady(name string, crdBetaStatus apiextv1.CustomResourceDefinitionSta
 func intToInt32(i int) *int32 {
 	i32 := int32(i)
 	return &i32
+}
+
+func Test_ReadyChecker_IsReady_CRD(t *testing.T) {
+	tests := []struct {
+		name   string
+		status apiextv1.CustomResourceDefinitionStatus
+		want   bool
+	}{
+		{
+			name: "established",
+			status: apiextv1.CustomResourceDefinitionStatus{
+				Conditions: []apiextv1.CustomResourceDefinitionCondition{
+					{Type: apiextv1.Established, Status: apiextv1.ConditionTrue},
+				},
+			},
+			want: true,
+		},
+		{
+			name:   "not established",
+			status: apiextv1.CustomResourceDefinitionStatus{},
+			want:   false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			crd := newcrdReady("widgets.example.com", tt.status)
+			crd.TypeMeta = metav1.TypeMeta{APIVersion: apiextv1.SchemeGroupVersion.String(), Kind: "CustomResourceDefinition"}
+			crd.Namespace = ""
+			body, err := json.Marshal(crd)
+			require.NoError(t, err)
+
+			obj := &unstructured.Unstructured{}
+			require.NoError(t, obj.UnmarshalJSON(body))
+			resp, err := newResponseJSON(http.StatusOK, body)
+			require.NoError(t, err)
+
+			// The object comes back from the API server as unstructured and is
+			// converted to the typed CRD with Helm's own scheme.
+			info := &resource.Info{
+				Name:   crd.Name,
+				Object: obj,
+				Mapping: &meta.RESTMapping{
+					Resource:         apiextv1.SchemeGroupVersion.WithResource("customresourcedefinitions"),
+					GroupVersionKind: apiextv1.SchemeGroupVersion.WithKind("CustomResourceDefinition"),
+					Scope:            meta.RESTScopeRoot,
+				},
+				Client: &restfake.RESTClient{NegotiatedSerializer: unstructuredSerializer, Resp: resp},
+			}
+
+			c := NewReadyChecker(fake.NewClientset())
+			got, err := c.IsReady(t.Context(), info)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestPackageDoesNotRegisterTypesInGlobalScheme(t *testing.T) {
+	// Programs that embed Helm use client-go's shared scheme.Scheme to decide
+	// how to handle objects, so importing this package must not change it.
+	assert.False(t, scheme.Scheme.IsGroupRegistered(apiextv1.GroupName))
 }
