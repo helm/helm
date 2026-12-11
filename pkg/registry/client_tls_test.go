@@ -83,6 +83,14 @@ func (suite *TLSRegistryClientTestSuite) Test_3_Tags() {
 	testTags(&suite.TestRegistry)
 }
 
+func (suite *TLSRegistryClientTestSuite) Test_6_PushRepositoryIndex() {
+	testPushRepositoryIndex(&suite.TestRegistry)
+}
+
+func (suite *TLSRegistryClientTestSuite) Test_7_PullRepositoryIndex() {
+	testPullRepositoryIndex(&suite.TestRegistry)
+}
+
 func (suite *TLSRegistryClientTestSuite) Test_4_Logout() {
 	err := suite.RegistryClient.Logout("this-host-aint-real:5000")
 	if err != nil {

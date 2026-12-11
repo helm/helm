@@ -40,5 +40,16 @@ are kept for backwards compatibility; do not add to this list:
   - [NewTransport] returns an oras-go retry.Transport.
   - [GenericPullResult].MemoryStore is an oras-go memory.Store.
   - [GenericClient.GetDescriptorData] takes an oras-go memory.Store.
+
+# Repository index artifacts
+
+A repository index artifact carries a chart repository's index.yaml in an OCI
+registry (HIP-9999). [Client.PushRepositoryIndex] pushes one, and
+[Client.PullRepositoryIndex] pulls one and returns its decompressed
+index.yaml. The artifact type is [RepositoryIndexArtifactType]; its single
+layer is gzip-compressed ([RepositoryIndexGzipLayerMediaType], which Helm
+pushes) or uncompressed ([RepositoryIndexLayerMediaType], which Helm also
+accepts). References to the artifact, such as oci://registry.example.com/team/index,
+are normalized by [NormalizeRepositoryIndexReference].
 */
 package registry

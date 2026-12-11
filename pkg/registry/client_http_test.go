@@ -60,6 +60,14 @@ func (suite *HTTPRegistryClientTestSuite) Test_3_Tags() {
 	testTags(&suite.TestRegistry)
 }
 
+func (suite *HTTPRegistryClientTestSuite) Test_6_PushRepositoryIndex() {
+	testPushRepositoryIndex(&suite.TestRegistry)
+}
+
+func (suite *HTTPRegistryClientTestSuite) Test_7_PullRepositoryIndex() {
+	testPullRepositoryIndex(&suite.TestRegistry)
+}
+
 func (suite *HTTPRegistryClientTestSuite) Test_4_ManInTheMiddle() {
 	ref := suite.CompromisedRegistryHost + "/testrepo/supposedlysafechart:9.9.9"
 

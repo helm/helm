@@ -138,6 +138,72 @@ func (suite *RegistryScopeTestSuite) Test_2_Check_Pull_Request_Scope() {
 	}
 }
 
+// captureAuthRequest serves the token realm of the suite for the rest of the
+// test and returns the URL of the first authentication request it receives.
+func (suite *RegistryScopeTestSuite) captureAuthRequest() <-chan string {
+	suite.T().Helper()
+
+	requestURL := make(chan string, 1)
+	ts := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Capture only the first auth request; never block the handler if the
+		// client happens to retry, so the auth server always responds and the
+		// push/pull flow can't deadlock waiting on us.
+		select {
+		case requestURL <- r.URL.String():
+		default:
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	lnCfg := net.ListenConfig{}
+	listener, err := lnCfg.Listen(suite.T().Context(), "tcp", suite.AuthServerHost)
+	suite.Require().NoError(err, "no error creating server listener")
+	ts.Listener = listener
+	ts.Start()
+	suite.T().Cleanup(ts.Close)
+
+	return requestURL
+}
+
+// requireScope returns the scope of the first authentication request, or
+// fails the test when none arrives.
+func (suite *RegistryScopeTestSuite) requireScope(requestURL <-chan string) string {
+	suite.T().Helper()
+
+	select {
+	case urlStr := <-requestURL:
+		u, err := url.Parse(urlStr)
+		suite.Require().NoError(err, "no error parsing requested URL")
+
+		suite.Equal("/auth", u.Path)
+		suite.Equal("testservice", u.Query().Get("service"))
+		return u.Query().Get("scope")
+	case <-time.After(5 * time.Second):
+		suite.T().Fatal("timeout waiting for auth request")
+		return ""
+	}
+}
+
+func (suite *RegistryScopeTestSuite) Test_3_Check_Push_Index_Request_Scope() {
+	requestURL := suite.captureAuthRequest()
+
+	indexData, err := os.ReadFile("testdata/repository-index.yaml")
+	suite.Require().NoError(err, "no error loading the test index")
+	ref := suite.DockerRegistryHost + "/testrepo/index:latest"
+	_, err = suite.RegistryClient.PushRepositoryIndex(indexData, ref)
+	suite.Require().Error(err, "error pushing the repository index because auth server doesn't give proper token")
+
+	suite.Contains(suite.requireScope(requestURL), "repository:testrepo/index:pull,push")
+}
+
+func (suite *RegistryScopeTestSuite) Test_4_Check_Pull_Index_Request_Scope() {
+	requestURL := suite.captureAuthRequest()
+
+	_, err := suite.RegistryClient.PullRepositoryIndex(suite.DockerRegistryHost + "/testrepo/index:latest")
+	suite.Require().Error(err, "error pulling the repository index because auth server doesn't give proper token")
+
+	suite.Contains(suite.requireScope(requestURL), "repository:testrepo/index:pull")
+}
+
 func TestRegistryScopeTestSuite(t *testing.T) {
 	suite.Run(t, new(RegistryScopeTestSuite))
 }

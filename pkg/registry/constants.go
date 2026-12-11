@@ -34,4 +34,17 @@ const (
 
 	// LegacyChartLayerMediaType is the legacy reserved media type for Helm chart package content.
 	LegacyChartLayerMediaType = "application/tar+gzip"
+
+	// RepositoryIndexArtifactType is the artifact type of a Helm repository index
+	// artifact, which carries a chart repository's index.yaml (HIP-9999).
+	RepositoryIndexArtifactType = "application/vnd.cncf.helm.repository.index.v1+yaml"
+
+	// RepositoryIndexLayerMediaType is the media type of an uncompressed index.yaml
+	// layer of a repository index artifact. It is accepted when pulling.
+	RepositoryIndexLayerMediaType = "application/vnd.cncf.helm.repository.index.v1+yaml"
+
+	// RepositoryIndexGzipLayerMediaType is the media type of a gzip-compressed
+	// index.yaml layer of a repository index artifact. Helm pushes this form and
+	// accepts it when pulling.
+	RepositoryIndexGzipLayerMediaType = "application/vnd.cncf.helm.repository.index.v1.yaml+gzip"
 )
