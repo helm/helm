@@ -1,5 +1,7 @@
 # Phase 1: `pkg/registry`, the artifact format, references, push and pull
 
+Status: **Done** (2026-12-11). Results and deviations are under "Results" at the end of this file.
+
 Goal: Helm can push and pull the HIP §1 artifact to and from any OCI registry, with the HIP's security bounds. Nothing user-visible changes in this phase.
 
 ## Files
@@ -27,11 +29,10 @@ const (
 func NormalizeRepositoryIndexReference(ref string) (string, error)
 
 type RepositoryIndexPullOption func(*repositoryIndexPullOperation)
-func PullRepositoryIndexOptMaxSize(max uint64) RepositoryIndexPullOption // 0 = unlimited
+func PullRepositoryIndexOptMaxSize(maxSize uint64) RepositoryIndexPullOption // 0 = unlimited
 type RepositoryIndexPullResult struct {
     Ref            string // normalised reference that was pulled
     ManifestDigest string
-    LayerMediaType string
     Data           []byte // decompressed index.yaml bytes
 }
 func (c *Client) PullRepositoryIndex(ref string, opts ...RepositoryIndexPullOption) (*RepositoryIndexPullResult, error)
@@ -41,8 +42,6 @@ func PushRepositoryIndexOptCreationTime(rfc3339 string) RepositoryIndexPushOptio
 type RepositoryIndexPushResult struct {
     Ref            string
     ManifestDigest string
-    LayerDigest    string
-    LayerSize      int64
 }
 func (c *Client) PushRepositoryIndex(indexData []byte, ref string, opts ...RepositoryIndexPushOption) (*RepositoryIndexPushResult, error)
 ```
@@ -192,8 +191,53 @@ The manifest is classified **before** any layer is fetched, and nothing is copie
 
 ## Done when
 
-- [ ] Every test above is green on the HTTP, TLS and auth suites.
-- [ ] `make test` is green, and phase-0 flaky tests are judged as `PLAN.md` says.
-- [ ] One commit, `feat(registry): push and pull Helm repository index artifacts (HIP-9999)`, signed off.
-- [ ] `TestExportedAPIDoesNotExposeOrasTypes` is green with `legacyOrasAPI` unchanged.
-- [ ] `make test-style` is green. `dupl`, with a threshold of 400, may flag repeated suite bodies; share helpers if it does.
+- [x] Every test above is green on the HTTP, TLS and auth suites.
+- [x] `make test` is green, and phase-0 flaky tests are judged as `PLAN.md` says.
+- [x] One commit, `feat(registry): push and pull Helm repository index artifacts (HIP-9999)`, signed off.
+- [x] `TestExportedAPIDoesNotExposeOrasTypes` is green with `legacyOrasAPI` unchanged.
+- [x] `make test-style` is green. `dupl`, with a threshold of 400, may flag repeated suite bodies; share helpers if it does.
+
+## Results (2026-12-11)
+
+### Outcome
+
+- Code commit `b894dce02`, `feat(registry): push and pull Helm repository index artifacts (HIP-9999)`, signed off. It changes 9 files, all under `pkg/registry/`.
+- The `crit` review of the uncommitted changes asked 7 questions, in 2 rounds. All were answered in Crit and the review was approved before the commit.
+- No command uses the new functions yet, so nothing user-visible changed.
+
+### What was implemented
+
+- `repository_index.go` (new): `NormalizeRepositoryIndexReference`, `Client.PushRepositoryIndex`, `Client.PullRepositoryIndex`, and their option and result types, as the "New exported API" section lists.
+- `constants.go`: the three media type constants. `doc.go`: a paragraph on the artifact.
+- `repository_index_test.go` (new): the reference table, and a fake registry (`httptest`) that serves hand-written manifests and counts blob downloads.
+- `registry_test.go`, `client_http_test.go`, `client_tls_test.go`: `testPushRepositoryIndex` and `testPullRepositoryIndex`, run by the HTTP and TLS suites (`Test_6_...`, `Test_7_...`).
+- `client_scope_test.go`: push and pull scope assertions for `repository:testrepo/index`.
+- `testdata/repository-index.yaml` (new): a small valid index.
+- The result types have only the fields with a consumer: `Ref` and `ManifestDigest` for a push, and also `Data` for a pull. `LayerDigest`, `LayerSize` and `LayerMediaType`, which the "New exported API" section listed at first, are left out because no later phase uses them. Fields can be added later without breaking callers; they cannot be removed.
+
+### Gates, on the final code
+
+- `make format`: green, no change.
+- `make test-style`: 0 issues.
+- `make test`: fully green once. Repeated after a change to comments only, it failed on `TestUpgradeRelease_Success` alone, with the symptom recorded for it in `plan/baseline.md`, so it counts as green under the rule of `PLAN.md`, phase 0, step 3.
+- `make tidy`: no change to `go.mod` or `go.sum`. `TestExportedAPIDoesNotExposeOrasTypes` passes with `legacyOrasAPI` unchanged.
+- Deliberately breaking the pre-download size check, the artifact-type check, the `latest` default or the scheme check turns tests red. Breaking the bounded decompression read does not: the size check after reading gives the same error, and only peak memory differs.
+
+### Differences from the steps above, and findings
+
+- The file says oras limits a fetched manifest to 4 MiB. It does not on `FetchReference`, so `PullRepositoryIndex` enforces `repositoryIndexMaxManifestSize` (4 MiB) itself. A test covers it.
+- The option's parameter is `maxSize`, not `max`, which the linter rejects as a builtin name.
+- In the suites, the image-index case pulls from the fake registry through a separate plain-HTTP client, because that registry does not use TLS.
+- A reference with a URL scheme and one slash, such as `https:/h.io/x` or `file:/team/index`, is rejected, where step 1.1 only rejects schemes followed by two slashes. oras accepted those with `https:` as the registry. The check uses `net.SplitHostPort`: a registry with a colon and no port is never valid.
+- An index pushed without a creation time gets the current time, set by Helm as the chart push does, and not by oras.
+
+### Review
+
+The 7 questions of the review, and what each led to:
+
+- why `pkg/repo/v1` cannot be imported: it would be an import cycle, since `pkg/repo/v1` imports `pkg/registry` through `pkg/getter`. The comment now says so;
+- why `newReference` is not reused: it drops a digest when a tag is present, converts `+` to `_` in tags, and does not default the tag to `latest`. Nothing changed;
+- why no URL parser: `url.Parse` reads the valid reference `localhost:5000/index` as scheme `localhost`. The question led to the scheme check above;
+- why an operation struct and variadic options: they follow `Push` and `Pull` in this package, and allow new settings without a change of signature. Nothing changed;
+- which fields the results need, and whether `PushResult` could be reused: only the fields with a consumer are kept, and `PushResult` is shaped for charts;
+- what happens without a creation time: the manifest gets the current time, as for a chart.

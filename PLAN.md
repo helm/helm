@@ -28,7 +28,7 @@ Helm's contributor rules (`CONTRIBUTING.md`, `AGENTS.md`, the PR template, CI co
 - `pkg/registry` must not expose oras-go types. `TestExportedAPIDoesNotExposeOrasTypes` and `pkg/registry/doc.go` enforce this.
 - **Test environment (this machine):** run every test command through `plan/testenv.sh`, for example `plan/testenv.sh make test` or `plan/testenv.sh go test ./pkg/repo/v1/ -run TestName`. The sandbox denies the macOS keychain and `~/.kube`, and the suite otherwise reads both. The script changes only `PATH` and `KUBECONFIG`: with no `docker-credential-*` helper on `PATH`, the registry client keeps test credentials in the temporary `config.json` files, as on Linux CI; `KUBECONFIG` points at a minimal temporary kubeconfig. Reasons and evidence are in `plan/baseline.md`, under "Test environment for this sandbox". Three rules go with it:
   - do not grant keychain access, and do not set `HELM_DATA_HOME` for the suite (the `pkg/helmpath` tests need it unset);
-  - `TestLocalInstallerNotAFolder` needs `~/Library/helm`: start the session with `--allow ~/Library/helm`;
+  - `TestLocalInstallerNotAFolder` needs `~/Library/helm`, and `make format` runs `~/go/bin/goimports`: start the session with the `pi-helm` profile (`nono run --profile pi-helm -- pi`), which grants both and the Go module cache `~/go/pkg`;
   - the script is for the unit suite only. Do not use it for commands that need the real environment, such as a manual `helm registry login`. `make test-e2e` with `HELM_E2E_KUBERNETES` set expects the real kubecontext, which the temporary `KUBECONFIG` hides and the sandbox denies at `~/.kube`; decide that when phase 8 starts.
 - **Tests:**
   - red then green, done strictly: first a failing test, then the smallest code that makes it pass, then a cleanup only if lint asks for one;
@@ -40,7 +40,7 @@ Helm's contributor rules (`CONTRIBUTING.md`, `AGENTS.md`, the PR template, CI co
 - **Style:**
   - `make format` (gofumpt and goimports with the `helm.sh/helm/v4` local prefix);
   - `make test-style`, which runs golangci-lint and `scripts/validate-license.sh`. Every new `.go` or `.sh` file needs the Apache licence header used across the repo; `scripts/validate-license.sh` checks every `.go` and `.sh` file in the tree, whatever its location, `plan/testenv.sh` included. The local golangci-lint is v2.15.0 and CI pins v2.14.0: `make test-style` only warns about it; note it if a finding differs.
-- **Commits:** two per phase, on the same branch, made only when the phase is **fully green**: `make test` (style plus unit with `-race`) passes, and for phase 8 `make test-e2e` passes too;
+- **Commits:** two per phase, on the same branch, made only when the phase is **fully green**: `make test` (style plus unit with `-race`) passes, with flaky tests judged as phase 0, step 3 says, and for phase 8 `make test-e2e` passes too;
   - the first holds the phase's code and tests only. Its subject follows the Conventional-Commit style used in `git log`, for example `feat(registry): push and pull repository index artifacts (HIP-9999)`, and its body states user-facing changes, tests added, and how backwards compatibility was checked (the three PR-template checkboxes);
   - the second is the memory bank: the plan files the phase changed (`PLAN.md`, `RESEARCH.md` and files under `plan/`), and nothing else. Its subject starts with `docs(plan):`, for example `docs(plan): record phase 1 results (HIP-9999)`. Keeping the two kinds apart lets either be rebased away without the other;
   - both carry the DCO sign-off (`git commit -s`);
@@ -86,7 +86,14 @@ Status: **Done** (2026-12-11). Results are in `plan/baseline.md`.
    for i in $(seq 1 10); do make test-unit TESTFLAGS='-count=1' > /tmp/helm-baseline-$i.log 2>&1; echo "run $i: $?"; done
    ```
 
-   A test that fails in some runs but not all is flaky. A test that fails in every run is broken on `main`. Record both lists in `plan/baseline.md`. From then on, a failure of a listed test counts as green only if it's the same pre-existing failure. Anything else is a regression. On this machine, the runs were made as `plan/testenv.sh make test-unit TESTFLAGS='-shuffle=on -count=1 -race'`, with the flags of the `make test` gate and not only `-count=1`.
+   A test that fails in some runs but not all is flaky. A test that fails in every run is broken on `main`. Record both lists in `plan/baseline.md`. On this machine, the runs were made as `plan/testenv.sh make test-unit TESTFLAGS='-shuffle=on -count=1 -race'`, with the flags of the `make test` gate and not only `-count=1`.
+
+   From then on, judge every failure in a gate run as follows:
+
+   - a failure of a test on the flaky list counts as green only if it's the same pre-existing failure;
+   - any other failure is not a regression yet. Run the test alone, in its package and with the flags of the `make test` gate, 3 times. If it passes every time, the failure is environmental: add the test and its symptom to the flaky list in `plan/baseline.md`, so that every known flake is tracked there, and the gate counts as green. If it fails every time, the phase is not green until the cause is found and fixed;
+
+   This rule is temporary. It was added during phase 1, when full runs kept failing on tests that the 10 baseline runs had never failed.
 4. Check that the toolchain can reach the Go module cache. This was verified during planning: `go test ./pkg/repo/v1/ -run TestResolveReferenceURL` passes.
 5. Commit the plan files as the memory bank. It is the only commit of phase 0, which changes no code.
 
