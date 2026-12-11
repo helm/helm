@@ -18,14 +18,13 @@ package util
 
 import (
 	"bytes"
-	"crypto/tls"
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
@@ -36,12 +35,16 @@ import (
 )
 
 // HTTPURLLoader implements a loader for HTTP/HTTPS URLs
+//
+// Deprecated: Unused and will be removed in a future version. In particular:
+// - The client doesn't use Helm's standardized getter
+// - the loader does not restrict download sizes.
 type HTTPURLLoader http.Client
 
 func (l *HTTPURLLoader) Load(urlStr string) (any, error) {
 	client := (*http.Client)(l)
 
-	req, err := http.NewRequest(http.MethodGet, urlStr, nil)
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, urlStr, http.NoBody)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create HTTP request for %s: %w", urlStr, err)
 	}
@@ -60,16 +63,14 @@ func (l *HTTPURLLoader) Load(urlStr string) (any, error) {
 	return jsonschema.UnmarshalJSON(resp.Body)
 }
 
-// newHTTPURLLoader creates a HTTP URL loader with proxy support.
-func newHTTPURLLoader() *HTTPURLLoader {
-	httpLoader := HTTPURLLoader(http.Client{
-		Timeout: 15 * time.Second,
-		Transport: &http.Transport{
-			Proxy:           http.ProxyFromEnvironment,
-			TLSClientConfig: &tls.Config{},
-		},
-	})
-	return &httpLoader
+// deniedURLLoader rejects external schema $ref resolution. Resolving http/https
+// $ref targets from untrusted charts enabled server-side request forgery (SSRF) and
+// memory-exhaustion denial of service, and file $ref targets enabled arbitrary local
+// file reads. External resolution is therefore not supported.
+type deniedURLLoader struct{}
+
+func (deniedURLLoader) Load(urlStr string) (any, error) {
+	return nil, fmt.Errorf("external schema $ref resolution is not supported: %s", urlStr)
 }
 
 // ValidateAgainstSchema checks that values does not violate the structure laid out in schema
@@ -136,11 +137,16 @@ func ValidateAgainstSingleSchema(values common.Values, schemaJSON []byte) (reter
 	}
 	slog.Debug("unmarshalled JSON schema", "schema", schemaJSON)
 
-	// Configure compiler with loaders for different URL schemes
+	// Configure compiler with loaders for different URL schemes. External $ref
+	// resolution (file/http/https) is intentionally denied: resolving schema documents
+	// referenced by untrusted charts enabled SSRF, memory-exhaustion, and arbitrary
+	// local file reads. The chart's own schema is supplied in-memory via AddResource
+	// below, so denying these schemes does not affect same-document ($ref "#/...")
+	// resolution.
 	loader := jsonschema.SchemeURLLoader{
-		"file":  jsonschema.FileLoader{},
-		"http":  newHTTPURLLoader(),
-		"https": newHTTPURLLoader(),
+		"file":  deniedURLLoader{},
+		"http":  deniedURLLoader{},
+		"https": deniedURLLoader{},
 		"urn":   urnLoader{},
 	}
 

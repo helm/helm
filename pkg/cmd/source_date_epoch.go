@@ -14,31 +14,29 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package version
+package cmd
 
 import (
 	"errors"
-	"runtime/debug"
-	"slices"
-
-	_ "k8s.io/client-go/kubernetes" // Force k8s.io/client-go to be included in the build
+	"fmt"
+	"os"
+	"strconv"
+	"time"
 )
 
-func K8sIOClientGoModVersion() (string, error) {
-	info, ok := debug.ReadBuildInfo()
-	if !ok {
-		return "", errors.New("failed to read build info")
+// sourceDateEpochFromEnv returns SOURCE_DATE_EPOCH when set, or nil when unset.
+func sourceDateEpochFromEnv() (*time.Time, error) {
+	epochStr, ok := os.LookupEnv("SOURCE_DATE_EPOCH")
+	if !ok || epochStr == "" {
+		return nil, nil
 	}
-
-	idx := slices.IndexFunc(info.Deps, func(m *debug.Module) bool {
-		return m.Path == "k8s.io/client-go"
-	})
-
-	if idx == -1 {
-		return "", errors.New("k8s.io/client-go not found in build info")
+	epoch, err := strconv.ParseInt(epochStr, 10, 64)
+	if err != nil {
+		return nil, fmt.Errorf("invalid SOURCE_DATE_EPOCH: %w", err)
 	}
-
-	m := info.Deps[idx]
-
-	return m.Version, nil
+	if epoch < 0 {
+		return nil, errors.New("invalid SOURCE_DATE_EPOCH: must not be negative")
+	}
+	t := time.Unix(epoch, 0).UTC()
+	return &t, nil
 }

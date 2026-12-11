@@ -25,6 +25,7 @@ import (
 	"helm.sh/helm/v4/pkg/action"
 	"helm.sh/helm/v4/pkg/cmd/require"
 	"helm.sh/helm/v4/pkg/pusher"
+	"helm.sh/helm/v4/pkg/registry"
 )
 
 const pushDesc = `
@@ -70,16 +71,20 @@ func newPushCmd(cfg *action.Configuration, out io.Writer) *cobra.Command {
 			return noMoreArgsComp()
 		},
 		RunE: func(_ *cobra.Command, args []string) error {
-			registryClient, err := newRegistryClient(
-				o.certFile, o.keyFile, o.caFile, o.insecureSkipTLSVerify, o.plainHTTP, o.username, o.password,
-			)
+			chartRef := args[0]
+			remote := args[1]
 
+			registryHost, err := registry.GetRegistryHost(remote)
+			if err != nil {
+				return fmt.Errorf("parsing remote: %w", err)
+			}
+			registryClient, err := newRegistryClient(
+				out, o.certFile, o.keyFile, o.caFile, o.insecureSkipTLSVerify, o.plainHTTP, &registryHost, false, o.username, o.password,
+			)
 			if err != nil {
 				return fmt.Errorf("missing registry client: %w", err)
 			}
 			cfg.RegistryClient = registryClient
-			chartRef := args[0]
-			remote := args[1]
 			client := action.NewPushWithOpts(action.WithPushConfig(cfg),
 				action.WithTLSClientConfig(o.certFile, o.keyFile, o.caFile),
 				action.WithInsecureSkipTLSVerify(o.insecureSkipTLSVerify),

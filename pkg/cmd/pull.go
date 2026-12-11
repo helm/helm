@@ -65,8 +65,12 @@ func newPullCmd(cfg *action.Configuration, out io.Writer) *cobra.Command {
 				client.Version = ">0.0.0-0"
 			}
 
-			registryClient, err := newRegistryClient(client.CertFile, client.KeyFile, client.CaFile,
-				client.InsecureSkipTLSVerify, client.PlainHTTP, client.Username, client.Password)
+			registryHost, err := registryHostForRef(client.RepoURL, args[0])
+			if err != nil {
+				return err
+			}
+			registryClient, err := newRegistryClient(out, client.CertFile, client.KeyFile, client.CaFile,
+				client.InsecureSkipTLSVerify, client.PlainHTTP, &registryHost, client.PassCredentialsAll, client.Username, client.Password)
 			if err != nil {
 				return fmt.Errorf("missing registry client: %w", err)
 			}
@@ -97,7 +101,6 @@ func newPullCmd(cfg *action.Configuration, out io.Writer) *cobra.Command {
 		}
 		return compVersionFlag(args[0], toComplete)
 	})
-
 	if err != nil {
 		log.Fatal(err)
 	}

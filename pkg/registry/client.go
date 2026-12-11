@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package registry // import "helm.sh/helm/v4/pkg/registry"
+package registry
 
 import (
 	"context"
@@ -32,7 +32,6 @@ import (
 	"strings"
 
 	"github.com/Masterminds/semver/v3"
-	"github.com/opencontainers/image-spec/specs-go"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"oras.land/oras-go/v2"
 	"oras.land/oras-go/v2/content/memory"
@@ -67,15 +66,18 @@ type (
 		debug       bool
 		enableCache bool
 		// path to repository config file e.g. ~/.docker/config.json
-		credentialsFile    string
-		username           string
-		password           string
-		out                io.Writer
-		authorizer         *auth.Client
-		registryAuthorizer RemoteClient
-		credentialsStore   credentials.Store
-		httpClient         *http.Client
-		plainHTTP          bool
+		credentialsFile string
+		username        string
+		password        string
+		// adHocCredentialRegistryScope is either the registry host that username/password are used for
+		// nil (unset) means the ad-hoc credential is not scoped to any specific registry host.
+		adHocCredentialRegistryScope *string
+		out                          io.Writer
+		authorizer                   *auth.Client
+		registryAuthorizer           RemoteClient
+		credentialsStore             credentials.Store
+		httpClient                   *http.Client
+		plainHTTP                    bool
 	}
 
 	// ClientOption allows specifying various settings configurable by the user for overriding the defaults
@@ -119,17 +121,45 @@ func NewClient(options ...ClientOption) (*Client, error) {
 	}
 
 	if client.authorizer == nil {
+		fromStore := credentials.Credential(client.credentialsStore)
+
 		authorizer := auth.Client{
 			Client: client.httpClient,
 		}
 		authorizer.SetUserAgent(version.GetUserAgent())
 
-		if client.username != "" && client.password != "" {
-			authorizer.Credential = func(_ context.Context, _ string) (auth.Credential, error) {
-				return auth.Credential{Username: client.username, Password: client.password}, nil
+		switch {
+		case client.username != "" && client.password != "":
+			if client.adHocCredentialRegistryScope != nil {
+				// Scope the ad-hoc credential to the registry the operator
+				// named. auth.StaticCredential returns EmptyCredential for any
+				// other host, so it fails closed rather than leaking the
+				// credential to a registry the operator did not name -- an
+				// empty credentialScope matches nothing, deliberately. Fall
+				// back to the credentials store for hosts the static credential
+				// does not answer for, so `helm registry login`-ed hosts keep
+				// working alongside an ad-hoc credential for a different host.
+				adHoc := auth.StaticCredential(*client.adHocCredentialRegistryScope, auth.Credential{Username: client.username, Password: client.password})
+				authorizer.Credential = func(ctx context.Context, hostport string) (auth.Credential, error) {
+					if cred, err := adHoc(ctx, hostport); err != nil || cred != auth.EmptyCredential {
+						return cred, err
+					}
+					return fromStore(ctx, hostport)
+				}
+			} else {
+				// The operator asked for these credentials to be offered to
+				// every registry the client contacts (ClientOptBasicAuthAllHosts,
+				// including the deprecated ClientOptBasicAuth). The credentials
+				// store is deliberately not consulted here: it exists to answer
+				// per-host, and "all hosts" already covers whatever it would
+				// have returned.
+				cred := auth.Credential{Username: client.username, Password: client.password}
+				authorizer.Credential = func(_ context.Context, _ string) (auth.Credential, error) {
+					return cred, nil
+				}
 			}
-		} else {
-			authorizer.Credential = credentials.Credential(client.credentialsStore)
+		default:
+			authorizer.Credential = fromStore
 		}
 
 		if client.enableCache {
@@ -160,11 +190,41 @@ func ClientOptEnableCache(enableCache bool) ClientOption {
 	}
 }
 
-// ClientOptBasicAuth returns a function that sets the username and password setting on client options set
+// ClientOptBasicAuth returns a function that sets the username and password
+// setting on client options set. The credentials are offered to every registry
+// the client contacts.
+//
+// Deprecated: Use ClientOptBasicAuthAllHosts, or ClientOptBasicAuthForHost to
+// scope the credentials to a single registry.
+//
+//go:fix inline
 func ClientOptBasicAuth(username, password string) ClientOption {
+	return ClientOptBasicAuthAllHosts(username, password)
+}
+
+// ClientOptBasicAuthForHost sets the registry client's username and password scoped to the given host
+// (matched the way `auth.StaticCredential` matches, including e.g. the docker.io -> registry-1.docker.io normalisation).
+//
+// For any other host the client falls back to the credentials store.
+func ClientOptBasicAuthForHost(host, username, password string) ClientOption {
 	return func(client *Client) {
 		client.username = username
 		client.password = password
+		client.adHocCredentialRegistryScope = &host
+	}
+}
+
+// ClientOptBasicAuthAllHosts sets the registry client's username and password *unscoped*:
+// The credentials will be passed to every registry.
+// Furthermore the normal registry credential store is bypassed entirely.
+//
+// This implementation is the grandfathered behaviour the adhoc credential implementation
+// see: ghsa-qjw6-785x-f32h
+func ClientOptBasicAuthAllHosts(username, password string) ClientOption {
+	return func(client *Client) {
+		client.username = username
+		client.password = password
+		client.adHocCredentialRegistryScope = nil
 	}
 }
 
@@ -231,7 +291,7 @@ type (
 // Returns true if the host contains a path component (i.e., contains a '/').
 func warnIfHostHasPath(host string) bool {
 	if strings.Contains(host, "/") {
-		registryHost := strings.Split(host, "/")[0]
+		registryHost, _, _ := strings.Cut(host, "/")
 		slog.Warn("registry login currently only supports registry hostname, not a repository path", "host", host, "suggested", registryHost)
 		return true
 	}
@@ -252,6 +312,9 @@ func (c *Client) Login(host string, options ...LoginOption) error {
 	}
 	reg.PlainHTTP = c.plainHTTP
 	cred := auth.Credential{Username: c.username, Password: c.password}
+	if cred == auth.EmptyCredential {
+		return fmt.Errorf("authenticating to %q: no username/password credential set", host)
+	}
 	c.authorizer.ForceAttemptOAuth2 = true
 	reg.Client = c.authorizer
 
@@ -266,7 +329,6 @@ func (c *Client) Login(host string, options ...LoginOption) error {
 	c.authorizer.ForceAttemptOAuth2 = false
 
 	key := credentials.ServerAddressFromRegistry(host)
-	key = credentials.ServerAddressFromHostname(key)
 	if err := c.credentialsStore.Put(ctx, key, cred); err != nil {
 		return err
 	}
@@ -276,7 +338,7 @@ func (c *Client) Login(host string, options ...LoginOption) error {
 }
 
 // LoginOptBasicAuth returns a function that sets the username/password settings on login
-func LoginOptBasicAuth(username string, password string) LoginOption {
+func LoginOptBasicAuth(username, password string) LoginOption {
 	return func(o *loginOperation) {
 		o.client.username = username
 		o.client.password = password
@@ -303,8 +365,7 @@ func ensureTLSConfig(client *auth.Client, setConfig *tls.Config) (*tls.Config, e
 		case *http.Transport:
 			transport = t
 		case *LoggingTransport:
-			switch t := t.RoundTripper.(type) {
-			case *http.Transport:
+			if t, ok := t.RoundTripper.(*http.Transport); ok {
 				transport = t
 			}
 		}
@@ -323,6 +384,11 @@ func ensureTLSConfig(client *auth.Client, setConfig *tls.Config) (*tls.Config, e
 		transport.TLSClientConfig = &tls.Config{}
 	}
 
+	// Idle connections were established under the previous TLS configuration.
+	// Drop them so the settings being applied here take effect on the next
+	// request instead of being bypassed by a pooled connection.
+	transport.CloseIdleConnections()
+
 	return transport.TLSClientConfig, nil
 }
 
@@ -330,7 +396,6 @@ func ensureTLSConfig(client *auth.Client, setConfig *tls.Config) (*tls.Config, e
 func LoginOptInsecure(insecure bool) LoginOption {
 	return func(o *loginOperation) {
 		tlsConfig, err := ensureTLSConfig(o.client.authorizer, nil)
-
 		if err != nil {
 			panic(err)
 		}
@@ -485,12 +550,11 @@ func (c *Client) processChartPull(genericResult *GenericPullResult, operation *p
 
 	var provMissing bool
 	if operation.withProv && provDescriptor == nil {
-		if operation.ignoreMissingProv {
-			provMissing = true
-		} else {
+		if !operation.ignoreMissingProv {
 			return nil, fmt.Errorf("manifest does not contain a layer with mediatype %s",
 				ProvLayerMediaType)
 		}
+		provMissing = true
 	}
 
 	// Build chart-specific result
@@ -717,6 +781,8 @@ func (c *Client) Push(data []byte, ref string, options ...PushOption) (*PushResu
 	repository.PlainHTTP = c.plainHTTP
 	repository.Client = c.authorizer
 
+	ctx = withScopeHint(ctx, repository, auth.ActionPull, auth.ActionPush)
+
 	manifestDescriptor, err = oras.ExtendedCopy(ctx, memoryStore, parsedRef.String(), repository, parsedRef.String(), oras.DefaultExtendedCopyOptions)
 	if err != nil {
 		return nil, err
@@ -852,10 +918,8 @@ func (c *Client) ValidateReference(ref, version string, u *url.URL) (string, *ur
 	if version == "" {
 		// Use OCI URI tag as default
 		version = registryReference.Tag
-	} else {
-		if registryReference.Tag != "" && registryReference.Tag != version {
-			return "", nil, fmt.Errorf("chart reference and version mismatch: %s is not %s", version, registryReference.Tag)
-		}
+	} else if registryReference.Tag != "" && registryReference.Tag != version {
+		return "", nil, fmt.Errorf("chart reference and version mismatch: %s is not %s", version, registryReference.Tag)
 	}
 
 	if registryReference.Digest != "" {
@@ -911,12 +975,13 @@ func (c *Client) ValidateReference(ref, version string, u *url.URL) (string, *ur
 // tagManifest prepares and tags a manifest in memory storage
 func (c *Client) tagManifest(ctx context.Context, memoryStore *memory.Store,
 	configDescriptor ocispec.Descriptor, layers []ocispec.Descriptor,
-	ociAnnotations map[string]string, parsedRef reference) (ocispec.Descriptor, error) {
+	ociAnnotations map[string]string, parsedRef reference,
+) (ocispec.Descriptor, error) {
 	manifest := ocispec.Manifest{
-		Versioned:   specs.Versioned{SchemaVersion: 2},
-		Config:      configDescriptor,
-		Layers:      layers,
-		Annotations: ociAnnotations,
+		SchemaVersion: 2,
+		Config:        configDescriptor,
+		Layers:        layers,
+		Annotations:   ociAnnotations,
 	}
 
 	manifestData, err := json.Marshal(manifest)
@@ -926,4 +991,15 @@ func (c *Client) tagManifest(ctx context.Context, memoryStore *memory.Store,
 
 	return oras.TagBytes(ctx, memoryStore, ocispec.MediaTypeImageManifest,
 		manifestData, parsedRef.String())
+}
+
+// add actions when request a registry authentication token(jwt)
+// example1. when we want to pull 'testrepo/local-subchart' we can send below url, and 'pull' is the action
+// auth?scope=repository%3Atestrepo%2Flocal-subchart%3Apull&service=testservice
+// example2. when we want to push 'testrepo/local-subchart' we can send below url, and 'pull%2Cpush' are the actions
+// auth?scope=repository%3Atestrepo%2Flocal-subchart%3Apull%2Cpush&service=testservice
+// we can set the actions like below
+// example) ctx = withScopeHint(ctx, repository, auth.ActionPush, auth.ActionPull)
+func withScopeHint(ctx context.Context, repo *remote.Repository, actions ...string) context.Context {
+	return auth.AppendRepositoryScope(ctx, repo.Reference, actions...)
 }

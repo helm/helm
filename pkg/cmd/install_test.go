@@ -23,6 +23,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"helm.sh/helm/v4/pkg/repo/v1/repotest"
 )
 
@@ -39,9 +41,7 @@ func TestInstall(t *testing.T) {
 	}))
 	defer srv2.Close()
 
-	if err := srv.LinkIndices(); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, srv.LinkIndices())
 
 	repoFile := filepath.Join(srv.Root(), "repositories.yaml")
 
@@ -250,7 +250,7 @@ func TestInstall(t *testing.T) {
 		},
 		{
 			name:   "basic install with credentials",
-			cmd:    "install aeneas reqtest --namespace default --repo " + srv2.URL + " --username username --password password --pass-credentials",
+			cmd:    "install aeneas reqtest --namespace default --repo " + srv2.URL + " --username username --password password --pass-credentials-all",
 			golden: "output/install.txt",
 		},
 		{

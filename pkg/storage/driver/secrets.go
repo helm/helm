@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package driver // import "helm.sh/helm/v4/pkg/storage/driver"
+package driver
 
 import (
 	"context"
@@ -189,8 +189,8 @@ func (secrets *Secrets) Create(key string, rel release.Releaser) error {
 	return nil
 }
 
-// Update updates the Secret holding the release. If not found
-// the Secret is created to hold the release.
+// Update updates the Secret holding the release. If not found,
+// ErrReleaseNotFound is returned.
 func (secrets *Secrets) Update(key string, rel release.Releaser) error {
 	// set labels for secrets object meta data
 	var lbs labels
@@ -212,6 +212,10 @@ func (secrets *Secrets) Update(key string, rel release.Releaser) error {
 	// push the secret object out into the kubiverse
 	_, err = secrets.impl.Update(context.Background(), obj, metav1.UpdateOptions{})
 	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return ErrReleaseNotFound
+		}
+
 		return fmt.Errorf("update: failed to update: %w", err)
 	}
 	return nil
@@ -277,11 +281,9 @@ func newSecretsObject(key string, rls *rspb.Release, lbs labels) (*v1.Secret, er
 	// This would potentially be a breaking change
 	// and should only happen between major versions.
 	return &v1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:   key,
-			Labels: lbs.toMap(),
-		},
-		Type: "helm.sh/release.v1",
-		Data: map[string][]byte{"release": []byte(s)},
+		Name:   key,
+		Labels: lbs.toMap(),
+		Type:   "helm.sh/release.v1",
+		Data:   map[string][]byte{"release": []byte(s)},
 	}, nil
 }

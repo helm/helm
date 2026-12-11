@@ -70,6 +70,29 @@ func Load(name string) (*chart.Chart, error) {
 
 // LoadFiles loads from in-memory files.
 func LoadFiles(files []*archive.BufferedFile) (*chart.Chart, error) {
+	return loadFiles(files, 0, archive.NewBudgetedReader(archive.MaxDecompressedChartSize, archive.MaxChartTarEntryCount))
+}
+
+// LoadFilesWithBudget behaves like LoadFiles but charges the bytes decompressed
+// from nested subchart archives against the supplied budget. Callers that have
+// already extracted the top-level archive with
+// archive.LoadArchiveFilesWithBudget should pass the same budget here, so that
+// MaxDecompressedChartSize applies across the whole chart tree rather than
+// being reset between the outer archive and its subcharts.
+func LoadFilesWithBudget(files []*archive.BufferedFile, budget *archive.BudgetedReader) (*chart.Chart, error) {
+	return loadFiles(files, 0, budget)
+}
+
+// loadFiles loads from in-memory files, tracking the subchart recursion depth
+// and a shared decompression budget. depth is the nesting level of the chart
+// being loaded (0 for the top-level chart); budget is decremented as nested
+// subchart archives are decompressed so the total is bounded across the whole
+// chart tree.
+func loadFiles(files []*archive.BufferedFile, depth int, budget *archive.BudgetedReader) (*chart.Chart, error) {
+	if depth > archive.MaxChartDependencyDepth {
+		return nil, fmt.Errorf("chart dependency depth exceeds the maximum of %d", archive.MaxChartDependencyDepth)
+	}
+
 	c := new(chart.Chart)
 	subcharts := make(map[string][]*archive.BufferedFile)
 
@@ -113,8 +136,8 @@ func LoadFiles(files []*archive.BufferedFile) (*chart.Chart, error) {
 			c.Schema = f.Data
 			c.SchemaModTime = f.ModTime
 
-		// Deprecated: requirements.yaml is deprecated use Chart.yaml.
-		// We will handle it for you because we are nice people
+		// requirements.yaml is deprecated; dependencies are declared in Chart.yaml since
+		// apiVersion v2. Handled here for backwards compatibility.
 		case f.Name == "requirements.yaml":
 			if c.Metadata == nil {
 				c.Metadata = new(chart.Metadata)
@@ -128,7 +151,8 @@ func LoadFiles(files []*archive.BufferedFile) (*chart.Chart, error) {
 			if c.Metadata.APIVersion == chart.APIVersionV1 {
 				c.Files = append(c.Files, &common.File{Name: f.Name, ModTime: f.ModTime, Data: f.Data})
 			}
-		// Deprecated: requirements.lock is deprecated use Chart.lock.
+		// requirements.lock is deprecated; use Chart.lock. Handled here for backwards
+		// compatibility.
 		case f.Name == "requirements.lock":
 			c.Lock = new(chart.Lock)
 			if err := yaml.Unmarshal(f.Data, &c.Lock); err != nil {
@@ -153,7 +177,7 @@ func LoadFiles(files []*archive.BufferedFile) (*chart.Chart, error) {
 			}
 
 			fname := strings.TrimPrefix(f.Name, "charts/")
-			cname := strings.SplitN(fname, "/", 2)[0]
+			cname, _, _ := strings.Cut(fname, "/")
 			subcharts[cname] = append(subcharts[cname], &archive.BufferedFile{Name: fname, ModTime: f.ModTime, Data: f.Data})
 		default:
 			c.Files = append(c.Files, &common.File{Name: f.Name, ModTime: f.ModTime, Data: f.Data})
@@ -180,7 +204,7 @@ func LoadFiles(files []*archive.BufferedFile) (*chart.Chart, error) {
 				return c, fmt.Errorf("error unpacking subchart tar in %s: expected %s, got %s", c.Name(), n, file.Name)
 			}
 			// Untar the chart and add to c.Dependencies
-			sc, err = LoadArchive(bytes.NewBuffer(file.Data))
+			sc, err = loadArchive(bytes.NewBuffer(file.Data), depth+1, budget)
 		default:
 			// We have to trim the prefix off of every file, and ignore any file
 			// that is in charts/, but isn't actually a chart.
@@ -193,7 +217,7 @@ func LoadFiles(files []*archive.BufferedFile) (*chart.Chart, error) {
 				f.Name = parts[1]
 				buff = append(buff, f)
 			}
-			sc, err = LoadFiles(buff)
+			sc, err = loadFiles(buff, depth+1, budget)
 		}
 
 		if err != nil {
@@ -210,8 +234,20 @@ func LoadFiles(files []*archive.BufferedFile) (*chart.Chart, error) {
 // The reader is expected to contain one or more YAML documents, the values of which are merged.
 // And the values can be either a chart's default values or user-supplied values.
 func LoadValues(data io.Reader) (map[string]any, error) {
+	// Read fully first. YAMLReader/LineReader can drop a final unterminated
+	// line when its length is an exact multiple of bufio.Reader's default
+	// buffer (4096). Appending a trailing newline avoids that case.
+	// See https://github.com/helm/helm/issues/32506
+	b, err := io.ReadAll(data)
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > 0 && b[len(b)-1] != '\n' {
+		b = append(b, '\n')
+	}
+
 	values := map[string]any{}
-	reader := utilyaml.NewYAMLReader(bufio.NewReader(data))
+	reader := utilyaml.NewYAMLReader(bufio.NewReader(bytes.NewReader(b)))
 	for {
 		currentMap := map[string]any{}
 		raw, err := reader.Read()

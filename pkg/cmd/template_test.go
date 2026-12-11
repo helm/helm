@@ -20,6 +20,8 @@ import (
 	"fmt"
 	"path/filepath"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 var chartPath = "testdata/testcharts/subchart"
@@ -34,13 +36,18 @@ func TestTemplateCmd(t *testing.T) {
 			golden: "output/template.txt",
 		},
 		{
+			name:   "accept --create-namespace without changing the rendered output",
+			cmd:    fmt.Sprintf("template '%s' --create-namespace", chartPath),
+			golden: "output/template.txt",
+		},
+		{
 			name:   "check set name",
 			cmd:    fmt.Sprintf("template '%s' --set service.name=apache", chartPath),
 			golden: "output/template-set.txt",
 		},
 		{
 			name:   "check values files",
-			cmd:    fmt.Sprintf("template '%s' --values '%s'", chartPath, filepath.Join(chartPath, "/charts/subchartA/values.yaml")),
+			cmd:    fmt.Sprintf("template '%s' --values '%s'", chartPath, filepath.Join(chartPath, "charts", "subchartA", "values.yaml")),
 			golden: "output/template-values-files.txt",
 		},
 		{
@@ -134,6 +141,12 @@ func TestTemplateCmd(t *testing.T) {
 			golden:    "output/template-with-invalid-yaml-debug.txt",
 		},
 		{
+			name:      "chart with template with invalid template expression (--debug, --show-only)",
+			cmd:       fmt.Sprintf("template '%s' --debug --show-only %s", "testdata/testcharts/chart-with-template-with-invalid-template-expr", "templates/alpine-pod.yaml"),
+			wantError: true,
+			golden:    "output/template-with-invalid-template-expr-debug-show-only.txt",
+		},
+		{
 			name:   "template skip-tests",
 			cmd:    fmt.Sprintf(`template '%s' --skip-tests`, chartPath),
 			golden: "output/template-skip-tests.txt",
@@ -168,6 +181,12 @@ func TestTemplateCmd(t *testing.T) {
 		},
 	}
 	runTestCmd(t, tests)
+}
+
+func TestTemplateCreateNamespaceHelp(t *testing.T) {
+	_, out, err := executeActionCommand("template --help")
+	require.NoError(t, err)
+	require.Contains(t, out, "ignored by template (accepted for compatibility)")
 }
 
 func TestTemplateVersionCompletion(t *testing.T) {

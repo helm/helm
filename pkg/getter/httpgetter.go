@@ -17,7 +17,9 @@ package getter
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -49,7 +51,7 @@ func (g *HTTPGetter) Get(href string, options ...Option) (*bytes.Buffer, error) 
 func (g *HTTPGetter) get(href string, opts getterOptions) (*bytes.Buffer, error) {
 	// Set a helm specific user agent so that a repo server and metrics can
 	// separate helm calls from other tools interacting with repos.
-	req, err := http.NewRequest(http.MethodGet, href, nil)
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, href, http.NoBody)
 	if err != nil {
 		return nil, err
 	}
@@ -100,8 +102,17 @@ func (g *HTTPGetter) get(href string, opts getterOptions) (*bytes.Buffer, error)
 	}
 
 	buf := bytes.NewBuffer(nil)
-	_, err = io.Copy(buf, resp.Body)
-	return buf, err
+	body := resp.Body
+	if opts.maxResponseSize > 0 {
+		body = newMaxResponseBytesReader(resp.Body, opts.maxResponseSize)
+	}
+	if _, err = io.Copy(buf, body); err != nil {
+		if _, ok := errors.AsType[*maxResponseBytesError](err); ok {
+			return nil, fmt.Errorf("response body from %s exceeds maximum allowed size of %d bytes", href, opts.maxResponseSize)
+		}
+		return nil, err
+	}
+	return buf, nil
 }
 
 // NewHTTPGetter constructs a valid http/https client as a Getter
