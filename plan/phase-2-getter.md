@@ -1,5 +1,7 @@
 # Phase 2: `pkg/getter`, OCIGetter index support, credentials, registry config and SNI
 
+Status: **Done** (2026-12-11). Results and deviations are under "Results" at the end of this file.
+
 Goal: `getter.Getter.Get(url, WithArtifactType("repository-index"), …)` returns decompressed `index.yaml` bytes. When the repository is `oci://`, its credentials are used and scoped as the HIP's security section requires.
 
 ## Files
@@ -104,13 +106,47 @@ Replace `urlutil.ExtractHostname(g.opts.url)` with the hostname of `href` (`url.
 
 ## Done when
 
-- [ ] Every new test is green and the existing `ocigetter_test.go` and `plugingetter_test.go` stay green.
-- [ ] `internal/plugin/installer` tests stay green. Plugin installs pass no `WithURL`, so D6 leaves them unaffected.
-- [ ] `make test` is green.
-- [ ] One commit, `feat(getter): fetch repository index artifacts with scoped credentials (HIP-9999)`, signed off. The body also lists the fixes: `--registry-config` is now honoured by getter-built clients, and the TLS server name comes from the target host.
+- [x] Every new test is green and the existing `ocigetter_test.go` and `plugingetter_test.go` stay green.
+- [x] `internal/plugin/installer` tests stay green. Plugin installs pass no `WithURL`, so D6 leaves them unaffected.
+- [x] `make test` is green.
+- [x] One commit, `feat(getter): fetch repository index artifacts with scoped credentials (HIP-9999)`, signed off. The body also lists the fixes: `--registry-config` is now honoured by getter-built clients, and the TLS server name comes from the target host.
 
 ## Deliberately not done here
 
 - `OCIGetter.Get` mutating `g.opts` (options "stick" between calls). No HIP flow reuses a getter across artifact types.
 - Credentials, the credentials file and `plainHTTP` on the `WithTransport` branch.
 - `DefaultMaxHTTPResponseSize` for OCI **chart** pulls. The HIP's bounds cover the index only.
+
+## Results (2026-12-11)
+
+### Outcome
+
+- Code commit `954d6cbac`, `feat(getter): fetch repository index artifacts with scoped credentials (HIP-9999)`, signed off. It changes 4 files, all under `pkg/getter/`.
+- The `crit` review of the uncommitted changes approved it without comments.
+- No command fetches a repository index yet. Two fixes apply to users now, for the registry clients the getter builds itself: `--registry-config` is honored, and the TLS server name is the host of the artifact.
+
+### What was implemented
+
+- `getter.go`: the option `withRegistryConfig`, not exported, and its wiring in `All`. The doc comments of `WithArtifactType` and `WithMaxResponseBodySize` cover the index.
+- `ocigetter.go`: the `"repository-index"` branch of `get`, which calls `PullRepositoryIndex` with `WithMaxResponseBodySize`; scoped ad-hoc credentials, the credentials file and the server name in `newRegistryClient`, which now takes the reference being pulled.
+- `ocigetter_registry_test.go` (new, package `getter_test`): `TestOCIGetter_RepositoryIndex` against the test registry of `repotest`, and a small fake registry with Basic authentication for `TestOCIGetter_AdHocCredentials`, `TestOCIGetter_UsesRegistryConfig` and `TestOCIGetter_TLSServerNameFromHref`.
+- `ocigetter_test.go`: the two calls of `newRegistryClient` pass a reference.
+
+### Gates, on the final code
+
+- `make format`: green, no change.
+- `make test-style`: 0 issues, after `maps.Copy` and `strconv.Itoa` replaced two constructs the linters flagged in the test.
+- `make test`: green twice. The first run failed on a data race in the new fake registry, which recorded request headers from its handler goroutines without a lock. A mutex fixed it. The test then passed 5 times in a row and 3 shuffled runs with the race detector.
+- Each of the 4 changes is needed for its own test: reverting the server name to the repository URL, dropping the credentials, offering them to all hosts, or dropping the credentials file turns exactly one test red.
+
+### Differences from the steps above
+
+- The tests are in a new file, `ocigetter_registry_test.go`, in package `getter_test`. The plan put them in `ocigetter_test.go`, which is in package `getter` and cannot import `repotest` without an import cycle.
+- The table of credential tests is one test, `TestOCIGetter_AdHocCredentials`, with the 5 rows of the plan as subtests. The plan listed them as 4 tests.
+- The fake registry of the credential tests answers a request without credentials with a 401, as a registry does, so a pull that must not receive credentials fails and the test checks the header the registry was offered.
+- Before the change, pulling an index reference as a chart failed with `invalid reference`, not with `could not load config with mediatype` as step 2.1 says, because the chart path requires a tag or digest. The reference was red either way.
+
+### Findings for later phases
+
+- `registry.Client.Pull` requires a tag or digest in the reference. An index reference gets `latest` from `NormalizeRepositoryIndexReference`, and the index branch of the getter keeps the `oci://` prefix for it.
+- The TLS server name stays fixed for the whole transport. A blob download that a registry redirects to another host is checked against the artifact's host, not the redirect target. This is not new in this phase and is not on the path of the index: `PullRepositoryIndex` reads the layer from the registry. Left as it is.
