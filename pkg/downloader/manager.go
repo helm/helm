@@ -432,8 +432,7 @@ func (m *Manager) safeMoveDeps(deps []*chart.Dependency, source, dest string) er
 		}
 		// NOTE: no need to delete the dest; os.Rename replaces it.
 		if err := fs.RenameWithFallback(sourcefile, destfile); err != nil {
-			fmt.Fprintf(m.Out, "Unable to move %s to charts dir %s (Skipping)", sourcefile, err)
-			continue
+			return fmt.Errorf("unable to move %s to charts dir: %w", sourcefile, err)
 		}
 	}
 
