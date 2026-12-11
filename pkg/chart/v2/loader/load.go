@@ -70,7 +70,7 @@ func Load(name string) (*chart.Chart, error) {
 
 // LoadFiles loads from in-memory files.
 func LoadFiles(files []*archive.BufferedFile) (*chart.Chart, error) {
-	return loadFiles(files, 0, archive.NewBudgetedReader(archive.MaxDecompressedChartSize))
+	return loadFiles(files, 0, archive.NewBudgetedReader(archive.MaxDecompressedChartSize, archive.MaxChartTarEntryCount))
 }
 
 // LoadFilesWithBudget behaves like LoadFiles but charges the bytes decompressed

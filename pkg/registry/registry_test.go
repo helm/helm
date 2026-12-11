@@ -87,7 +87,11 @@ func setup(suite *TestRegistry, tlsEnabled, insecure bool, auth string) {
 		ClientOptEnableCache(true),
 		ClientOptWriter(suite.Out),
 		ClientOptCredentialsFile(credentialsFile),
-		ClientOptBasicAuth(testUsername, testPassword),
+		// The test registry's host is not known until the listener below
+		// binds a port, so the all-hosts option is used here rather than
+		// ClientOptBasicAuthForHost; this suite is testing registry
+		// operations, not credential scoping.
+		ClientOptBasicAuthAllHosts(testUsername, testPassword),
 	}
 
 	var err error
