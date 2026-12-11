@@ -187,7 +187,9 @@ func (p *ExtismV1PluginRuntime) Invoke(ctx context.Context, input *Input) (*Outp
 		entryFuncName = "helm_plugin_main"
 	}
 
-	exitCode, outputData, err := pe.Call(entryFuncName, inputData)
+	// Call would run with context.Background(); pass ctx so that the
+	// runtime, built WithCloseOnContextDone, stops the plugin when ctx ends.
+	exitCode, outputData, err := pe.CallWithContext(ctx, entryFuncName, inputData)
 	if err != nil {
 		return nil, fmt.Errorf("plugin error: %w", err)
 	}

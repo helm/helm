@@ -17,6 +17,7 @@ package getter
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"net/url"
 
@@ -121,6 +122,11 @@ func (g *getterPlugin) Get(href string, options ...Option) (*bytes.Buffer, error
 	}
 	output, err := g.plg.Invoke(ctx, input)
 	if err != nil {
+		// A plugin stopped because ctx ended reports its own error, such as
+		// "signal: killed". Keep ctx.Err() in the chain for errors.Is.
+		if ctxErr := ctx.Err(); ctxErr != nil && !errors.Is(err, ctxErr) {
+			err = fmt.Errorf("%w: %w", ctxErr, err)
+		}
 		return nil, fmt.Errorf("plugin %q failed to invoke: %w", g.plg, err)
 	}
 
