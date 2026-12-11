@@ -70,9 +70,8 @@ func mergeOptions(globalOptions, options []Option) getterOptions {
 	return opts
 }
 
-func convertOptions(globalOptions, options []Option) schema.GetterOptionsV1 {
-	opts := mergeOptions(globalOptions, options)
-
+// convertOptions converts merged options to the form passed to a plugin.
+func convertOptions(opts getterOptions) schema.GetterOptionsV1 {
 	result := schema.GetterOptionsV1{
 		URL:                   opts.url,
 		CertFile:              opts.certFile,
@@ -100,8 +99,8 @@ type getterPlugin struct {
 }
 
 func (g *getterPlugin) Get(href string, options ...Option) (*bytes.Buffer, error) {
-	opts := convertOptions(g.options, options)
 	merged := mergeOptions(g.options, options)
+	opts := convertOptions(merged)
 	ctx := merged.requestContext()
 
 	// TODO optimization: pass this along to Get() instead of re-parsing here

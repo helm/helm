@@ -49,7 +49,7 @@ func TestCollectPlugins(t *testing.T) {
 }
 
 func TestConvertOptions(t *testing.T) {
-	opts := convertOptions(
+	opts := convertOptions(mergeOptions(
 		[]Option{
 			WithURL("example://foo"),
 			WithAcceptHeader("Accept-Header"),
@@ -66,7 +66,7 @@ func TestConvertOptions(t *testing.T) {
 		[]Option{
 			WithTimeout(20),
 		},
-	)
+	))
 
 	expected := schema.GetterOptionsV1{
 		URL:                   "example://foo",
@@ -196,4 +196,16 @@ func TestGetterPluginContext(t *testing.T) {
 		require.NotNil(t, plg.ctx)
 		assert.Nil(t, plg.ctx.Done())
 	})
+}
+
+func TestGetterPluginAppliesOptionsOnce(t *testing.T) {
+	var calls int
+	count := func(*getterOptions) { calls++ }
+
+	gp := getterPlugin{plg: &testPlugin{t: t, dir: "fake/dir"}, options: []Option{count}}
+	_, err := gp.Get("test://example.com", count)
+	require.NoError(t, err)
+
+	// One getter option and one per-call option, each applied once.
+	assert.Equal(t, 2, calls)
 }
