@@ -1797,7 +1797,7 @@ func TestPatchResourceServerSide(t *testing.T) {
 			if isConflictErr {
 				assert.Equal(t, tc.ForceConflicts, conflictErr.ForceConflicts)
 				assert.True(t, apierrors.IsConflict(err), "the API conflict should still be reachable through the wrapper")
-				assert.EqualError(t, err, tc.ExpectedErrorContains)
+				require.EqualError(t, err, tc.ExpectedErrorContains)
 			}
 			if tc.ExpectedErrorContains != "" {
 				require.ErrorContains(t, err, tc.ExpectedErrorContains)

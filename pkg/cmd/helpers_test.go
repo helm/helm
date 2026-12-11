@@ -347,9 +347,9 @@ func TestWithApplyConflictHint(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			got := withApplyConflictHint(tt.err)
 			require.EqualError(t, got, tt.expected)
-			assert.ErrorIs(t, got, tt.err)
+			require.ErrorIs(t, got, tt.err)
 		})
 	}
 
-	assert.NoError(t, withApplyConflictHint(nil))
+	require.NoError(t, withApplyConflictHint(nil))
 }
