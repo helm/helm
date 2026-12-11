@@ -303,30 +303,40 @@ func (c *hookCreationRecorder) Create(resources kube.ResourceList, opts ...kube.
 }
 
 func TestExecHookOrder(t *testing.T) {
-	client := &hookCreationRecorder{}
-	client.Out = io.Discard
-	cfg := &Configuration{Releases: storage.Init(driver.NewMemory()), KubeClient: client}
-	rel := &release.Release{
-		Name:    "example",
-		Version: 1,
-		Info:    &release.Info{Status: rcommon.StatusPendingInstall},
-		Hooks: []*release.Hook{
-			{Name: "z-account", Kind: "ServiceAccount"},
-			{Name: "z-job", Kind: "Job"},
-			{Name: "early-job", Kind: "Job", Weight: -1},
-			{Name: "a-job", Kind: "Job"},
-			{Name: "a-custom", Kind: "ThirdParty"},
-			{Name: "z-custom", Kind: "Example"},
-		},
-	}
-	for _, h := range rel.Hooks {
-		h.Events = []release.HookEvent{release.HookPreInstall}
-		h.Manifest = fmt.Sprintf("kind: %s\nmetadata:\n  name: %s\n", h.Kind, h.Name)
-	}
+	for _, tc := range []struct {
+		event release.HookEvent
+		want  []string
+	}{
+		{release.HookPreInstall, []string{"early-job", "z-account", "a-job", "z-job", "z-custom", "a-custom"}},
+		{release.HookPreDelete, []string{"early-job", "a-job", "z-job", "z-account", "z-custom", "a-custom"}},
+	} {
+		t.Run(string(tc.event), func(t *testing.T) {
+			client := &hookCreationRecorder{}
+			client.Out = io.Discard
+			cfg := &Configuration{Releases: storage.Init(driver.NewMemory()), KubeClient: client}
+			rel := &release.Release{
+				Name:    "example",
+				Version: 1,
+				Info:    &release.Info{Status: rcommon.StatusPendingInstall},
+				Hooks: []*release.Hook{
+					{Name: "z-account", Kind: "ServiceAccount"},
+					{Name: "z-job", Kind: "Job"},
+					{Name: "early-job", Kind: "Job", Weight: -1},
+					{Name: "a-job", Kind: "Job"},
+					{Name: "a-custom", Kind: "ThirdParty"},
+					{Name: "z-custom", Kind: "Example"},
+				},
+			}
+			for _, h := range rel.Hooks {
+				h.Events = []release.HookEvent{tc.event}
+				h.Manifest = fmt.Sprintf("kind: %s\nmetadata:\n  name: %s\n", h.Kind, h.Name)
+			}
 
-	require.NoError(t, cfg.Releases.Create(rel))
-	require.NoError(t, cfg.execHook(rel, release.HookPreInstall, kube.StatusWatcherStrategy, nil, time.Minute, false))
-	assert.Equal(t, []string{"early-job", "z-account", "a-job", "z-job", "z-custom", "a-custom"}, client.created)
+			require.NoError(t, cfg.Releases.Create(rel))
+			require.NoError(t, cfg.execHook(rel, tc.event, kube.StatusWatcherStrategy, nil, time.Minute, false))
+			assert.Equal(t, tc.want, client.created)
+		})
+	}
 }
 
 func TestHooksCleanUp(t *testing.T) {

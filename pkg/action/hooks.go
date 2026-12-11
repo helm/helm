@@ -71,7 +71,11 @@ func (cfg *Configuration) execHookWithDelayedShutdown(rl *release.Release, hook 
 		}
 	}
 
-	sort.Stable(hookByWeight(executingHooks))
+	kindOrder := releaseutil.InstallOrder
+	if hook == release.HookPreDelete || hook == release.HookPostDelete {
+		kindOrder = releaseutil.UninstallOrder
+	}
+	sort.Stable(hookByWeight{hooks: executingHooks, kindOrder: kindOrder})
 
 	for i, h := range executingHooks {
 		// Set default delete policy to before-hook-creation
@@ -165,19 +169,22 @@ func (cfg *Configuration) execHookWithDelayedShutdown(rl *release.Release, hook 
 }
 
 // hookByWeight orders hooks by weight, resource kind and name.
-type hookByWeight []*release.Hook
+type hookByWeight struct {
+	hooks     []*release.Hook
+	kindOrder releaseutil.KindSortOrder
+}
 
-func (x hookByWeight) Len() int      { return len(x) }
-func (x hookByWeight) Swap(i, j int) { x[i], x[j] = x[j], x[i] }
+func (x hookByWeight) Len() int      { return len(x.hooks) }
+func (x hookByWeight) Swap(i, j int) { x.hooks[i], x.hooks[j] = x.hooks[j], x.hooks[i] }
 func (x hookByWeight) Less(i, j int) bool {
-	a, b := x[i], x[j]
+	a, b := x.hooks[i], x.hooks[j]
 	if a.Weight != b.Weight {
 		return a.Weight < b.Weight
 	}
 	if a.Kind == b.Kind {
 		return a.Name < b.Name
 	}
-	for _, kind := range releaseutil.InstallOrder {
+	for _, kind := range x.kindOrder {
 		switch kind {
 		case a.Kind:
 			return true
