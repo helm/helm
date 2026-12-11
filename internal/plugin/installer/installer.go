@@ -25,6 +25,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"helm.sh/helm/v4/internal/plugin"
 	"helm.sh/helm/v4/pkg/registry"
@@ -242,7 +243,9 @@ func isGenericMediaType(contentType string) bool {
 // looksLikeArchive fetches the beginning of a remote resource and reports
 // whether it is an archive Helm can extract.
 func looksLikeArchive(source string) bool {
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, source, http.NoBody)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, source, http.NoBody)
 	if err != nil {
 		return false
 	}

@@ -29,6 +29,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 
@@ -116,11 +117,21 @@ func TestHTTPInstallerWithoutArchiveSuffix(t *testing.T) {
 	metadata, err := plugin.ExtractTgzPluginMetadata(bytes.NewReader(mockTgz))
 	require.NoError(t, err, "Could not read the metadata of the fake tgz plugin")
 
+	var probes, downloads atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, ".prov") {
 			http.NotFound(w, r)
 			return
 		}
+		if r.Method == http.MethodGet {
+			switch r.Header.Get("Range") {
+			case "bytes=0-511":
+				probes.Add(1)
+			case "":
+				downloads.Add(1)
+			}
+		}
+		// Return the whole archive with 200 even when the probe asks for a range.
 		w.Header().Set("Content-Type", "application/octet-stream")
 		_, _ = w.Write(mockTgz)
 	}))
@@ -138,6 +149,20 @@ func TestHTTPInstallerWithoutArchiveSuffix(t *testing.T) {
 
 	require.NoError(t, Install(i))
 	require.Equal(t, helmpath.DataPath("plugins", metadata.Name), i.Path(), "expected the plugin to be installed under its own name")
+	require.Equal(t, int32(1), probes.Load())
+	require.Equal(t, int32(1), downloads.Load())
+}
+
+func TestHTTPInstallerRejectsInvalidGzipWithoutArchiveSuffix(t *testing.T) {
+	ensure.HelmHome(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = w.Write([]byte{0x1f, 0x8b, 0x08})
+	}))
+	defer srv.Close()
+
+	_, err := NewForSource(srv.URL+"/archive", "")
+	require.ErrorContains(t, err, "failed to extract plugin metadata from tarball")
 }
 
 func TestHTTPInstallerNonExistentVersion(t *testing.T) {
