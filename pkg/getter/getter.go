@@ -124,9 +124,12 @@ func WithTimeout(timeout time.Duration) Option {
 }
 
 // WithContext sets the context for the request. When ctx is cancelled or its
-// deadline passes, the HTTP getter aborts the request and returns an error that
-// wraps ctx.Err(), and a getter plugin is stopped. The OCI getter does not use
-// it yet.
+// deadline passes, the HTTP getter aborts the request and a getter plugin is
+// stopped; the returned error wraps ctx.Err().
+//
+// The OCI getter ignores ctx for now: cancelling it does not stop a pull from
+// a registry. Such a pull is bounded only by the HTTP client timeout, set with
+// WithTimeout or on the client given to WithRegistryClient.
 func WithContext(ctx context.Context) Option {
 	return func(opts *getterOptions) {
 		opts.ctx = ctx
