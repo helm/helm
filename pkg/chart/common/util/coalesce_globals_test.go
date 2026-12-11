@@ -127,3 +127,19 @@ func TestCoalesceValuesGlobalsDoNotLeakBetweenSiblings(t *testing.T) {
 		})
 	}
 }
+
+func TestCoalesceGlobalsCopiesTablesInsideLists(t *testing.T) {
+	parentItem := map[string]any{"config": map[string]any{"name": "parent"}}
+	parent := map[string]any{"global": map[string]any{"items": []any{parentItem}}}
+	child := map[string]any{}
+	coalesceGlobals(t.Logf, child, parent, "parent.child", false)
+
+	items, ok := tableAt(t, child, "global")["items"].([]any)
+	require.True(t, ok)
+	require.Len(t, items, 1)
+	childItem, ok := items[0].(map[string]any)
+	require.True(t, ok)
+	tableAt(t, childItem, "config")["name"] = "child"
+
+	assert.Equal(t, "parent", tableAt(t, parentItem, "config")["name"])
+}
