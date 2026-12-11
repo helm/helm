@@ -329,6 +329,8 @@ func TestUpdateFailsWhenChartsDirIsReadOnly(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(chartsDir, 0o755) })
 
 	require.ErrorContains(t, m.Update(), "unable to move")
+	assert.FileExists(t, filepath.Join(chartsDir, "dep-chart-0.1.0.tgz"))
+	assert.NoFileExists(t, filepath.Join(chartsDir, "dep-chart-0.2.0.tgz"))
 	got, err := os.ReadFile(lockFile)
 	require.NoError(t, err)
 	assert.Equal(t, string(lock), string(got))
