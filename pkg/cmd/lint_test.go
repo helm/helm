@@ -134,6 +134,11 @@ func TestLintCmdOutputFlag(t *testing.T) {
 		cmd:       "lint --quiet -o json " + cleanChart + " " + badChart,
 		golden:    "output/lint-output-json-quiet-errors.txt",
 		wantError: true,
+	}, {
+		name:      "strict json output fails on warnings",
+		cmd:       "lint --kube-version 1.22.0 --strict -o json testdata/testcharts/chart-with-deprecated-api",
+		golden:    "output/lint-output-json-strict.txt",
+		wantError: true,
 	}}
 	runTestCmd(t, tests)
 }
