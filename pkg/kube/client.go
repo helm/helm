@@ -1267,9 +1267,10 @@ func patchResourceServerSide(target *resource.Info, dryRun, forceConflicts bool,
 		}
 
 		if apierrors.IsConflict(err) {
-			// Name the flags that resolve the conflict; anything matching on the prefix
-			// above still matches because the hint is appended on its own line.
-			return fmt.Errorf("conflict occurred while applying object %s/%s %s: %w\n%s", target.Namespace, target.Name, target.Mapping.GroupVersionKind.String(), err, conflictRemedies(forceConflicts))
+			return &ServerSideApplyConflictError{
+				ForceConflicts: forceConflicts,
+				Err:            fmt.Errorf("conflict occurred while applying object %s/%s %s: %w", target.Namespace, target.Name, target.Mapping.GroupVersionKind.String(), err),
+			}
 		}
 
 		return fmt.Errorf("server-side apply failed for object %s/%s %s: %w", target.Namespace, target.Name, target.Mapping.GroupVersionKind.String(), err)
@@ -1278,17 +1279,21 @@ func patchResourceServerSide(target *resource.Info, dryRun, forceConflicts bool,
 	return target.Refresh(obj, true)
 }
 
-// conflictRemedies describes how to resolve a server-side apply conflict. Both flags
-// are named because a caller may only be able to reach one of them.
-func conflictRemedies(forceConflicts bool) string {
-	hint := "another field manager owns this field; re-run with --force-conflicts to let the chart take ownership, or with --server-side=false to use client-side apply"
-	if forceConflicts {
-		// --force-conflicts was already set, so field ownership is unlikely to be the cause;
-		// the object may have changed underneath the apply, which a retry can clear.
-		hint = "server-side apply reported a conflict even though --force-conflicts was set; the object may have been changed concurrently, so retrying may clear it, or re-run with --server-side=false to use client-side apply"
-	}
-	return "hint: " + hint
+// ServerSideApplyConflictError is returned when the API server rejects a
+// server-side apply with a conflict, typically because another field manager
+// owns a field being applied. Callers can detect it with errors.As to suggest a
+// remedy that fits how they expose the apply options. Its message is unchanged
+// from the plain wrapped error.
+type ServerSideApplyConflictError struct {
+	// ForceConflicts reports whether the rejected apply already forced conflicts.
+	ForceConflicts bool
+	// Err is the wrapped API server error, prefixed with the object it was applying.
+	Err error
 }
+
+func (e *ServerSideApplyConflictError) Error() string { return e.Err.Error() }
+
+func (e *ServerSideApplyConflictError) Unwrap() error { return e.Err }
 
 // GetPodList uses the kubernetes interface to get the list of pods filtered by listOptions
 func (c *Client) GetPodList(namespace string, listOptions metav1.ListOptions) (*v1.PodList, error) {

@@ -169,7 +169,7 @@ func newUpgradeCmd(cfg *action.Configuration, out io.Writer) *cobra.Command {
 
 					rel, err := runInstall(args, instClient, valueOpts, out, out)
 					if err != nil {
-						return err
+						return withApplyConflictHint(err)
 					}
 					return outfmt.Write(out, &statusPrinter{
 						release:      rel,
@@ -263,7 +263,7 @@ func newUpgradeCmd(cfg *action.Configuration, out io.Writer) *cobra.Command {
 
 			rel, err := client.RunWithContext(ctx, args[0], ch, vals)
 			if err != nil {
-				return fmt.Errorf("UPGRADE FAILED: %w", err)
+				return withApplyConflictHint(fmt.Errorf("UPGRADE FAILED: %w", err))
 			}
 
 			if outfmt == output.Table {

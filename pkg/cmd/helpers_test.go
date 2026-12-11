@@ -19,6 +19,8 @@ package cmd
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -36,6 +38,7 @@ import (
 	"helm.sh/helm/v4/pkg/action"
 	"helm.sh/helm/v4/pkg/chart/common"
 	"helm.sh/helm/v4/pkg/cli"
+	"helm.sh/helm/v4/pkg/kube"
 	kubefake "helm.sh/helm/v4/pkg/kube/fake"
 	release "helm.sh/helm/v4/pkg/release/v1"
 	"helm.sh/helm/v4/pkg/storage"
@@ -310,4 +313,43 @@ func TestCmdGetDryRunFlagStrategy(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestWithApplyConflictHint(t *testing.T) {
+	conflict := func(force bool) error {
+		return &kube.ServerSideApplyConflictError{
+			ForceConflicts: force,
+			Err:            errors.New("conflict occurred while applying object default/whale /v1, Kind=Pod: the server reported a conflict"),
+		}
+	}
+
+	tests := map[string]struct {
+		err      error
+		expected string
+	}{
+		"other error is unchanged": {
+			err:      errors.New("boom"),
+			expected: "boom",
+		},
+		"conflict": {
+			err: fmt.Errorf("UPGRADE FAILED: %w", conflict(false)),
+			expected: "UPGRADE FAILED: conflict occurred while applying object default/whale /v1, Kind=Pod: the server reported a conflict\n" +
+				"hint: another field manager owns this field; re-run with --force-conflicts to let the chart take ownership, or with --server-side=false to use client-side apply",
+		},
+		"conflict with force conflicts": {
+			err: fmt.Errorf("INSTALLATION FAILED: %w", conflict(true)),
+			expected: "INSTALLATION FAILED: conflict occurred while applying object default/whale /v1, Kind=Pod: the server reported a conflict\n" +
+				"hint: server-side apply reported a conflict even though --force-conflicts was set; the object may have been changed concurrently, so retrying may clear it, or re-run with --server-side=false to use client-side apply",
+		},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			got := withApplyConflictHint(tt.err)
+			require.EqualError(t, got, tt.expected)
+			assert.ErrorIs(t, got, tt.err)
+		})
+	}
+
+	assert.NoError(t, withApplyConflictHint(nil))
 }
