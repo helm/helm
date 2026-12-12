@@ -138,7 +138,11 @@ func (o *pluginPackageOptions) run(out io.Writer) error {
 		os.Remove(tarballPath)
 		return fmt.Errorf("failed to create plugin tarball: %w", err)
 	}
-	tarFile.Close() // Ensure file is closed before signing
+	// Close before signing, and report a failed flush to disk.
+	if err := tarFile.Close(); err != nil {
+		os.Remove(tarballPath)
+		return fmt.Errorf("failed to create plugin tarball: %w", err)
+	}
 
 	// If signing was requested, sign the tarball
 	if o.sign {
