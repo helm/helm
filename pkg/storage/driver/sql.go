@@ -575,21 +575,7 @@ func (s *SQL) Create(key string, rel release.Releaser) error {
 	return nil
 }
 
-// Update updates a release.
-//
-// Custom labels on an existing revision are meant to be preserved. A release's
-// labels are set by Create, and a revision keeps the labels it was created with
-// once it is superseded, rather than picking up the labels of the upgrade that
-// superseded it. TestUpgradeRelease_Labels in pkg/action is what asserts this.
-//
-// The drivers arrive at that from opposite directions. Here labels live in a
-// separate table written only by Create, so an update leaves them untouched. The
-// configmaps, memory and secrets drivers instead store labels on the record
-// itself and replace the record wholesale on update, so they have to re-apply
-// the labels every time or the update would discard all of them. A side effect
-// is that those drivers persist a label change where this driver silently would
-// not. No caller changes labels between Create and Update, so the two agree in
-// practice.
+// Update updates a release and replaces its custom labels.
 func (s *SQL) Update(key string, rel release.Releaser) error {
 	rls, err := releaserToV1Release(rel)
 	if err != nil {
@@ -607,6 +593,12 @@ func (s *SQL) Update(key string, rel release.Releaser) error {
 		return err
 	}
 
+	transaction, err := s.db.Beginx()
+	if err != nil {
+		s.Logger().Debug("failed to start SQL transaction", slog.Any("error", err))
+		return fmt.Errorf("error beginning transaction: %w", err)
+	}
+
 	query, args, err := s.statementBuilder.
 		Update(sqlReleaseTableName).
 		Set(sqlReleaseTableBodyColumn, body).
@@ -619,22 +611,83 @@ func (s *SQL) Update(key string, rel release.Releaser) error {
 		Where(sq.Eq{sqlReleaseTableNamespaceColumn: namespace}).
 		ToSql()
 	if err != nil {
+		transaction.Rollback()
 		s.Logger().Debug("failed to build update query", slog.Any("error", err))
 		return err
 	}
 
-	result, err := s.db.Exec(query, args...)
+	result, err := transaction.Exec(query, args...)
 	if err != nil {
+		transaction.Rollback()
 		s.Logger().Debug("failed to update release in SQL database", slog.String("key", key), slog.Any("error", err))
 		return err
 	}
 
 	rows, err := result.RowsAffected()
 	if err != nil {
+		transaction.Rollback()
 		return err
 	}
 	if rows == 0 {
+		transaction.Rollback()
 		return ErrReleaseNotFound
+	}
+
+	deleteQuery, args, err := s.statementBuilder.
+		Delete(sqlCustomLabelsTableName).
+		Where(sq.Eq{sqlCustomLabelsTableReleaseKeyColumn: key}).
+		Where(sq.Eq{sqlCustomLabelsTableReleaseNamespaceColumn: namespace}).
+		ToSql()
+	if err != nil {
+		transaction.Rollback()
+		s.Logger().Debug("failed to build delete Labels query", slog.Any("error", err))
+		return err
+	}
+
+	if _, err := transaction.Exec(deleteQuery, args...); err != nil {
+		transaction.Rollback()
+		s.Logger().Debug("failed to delete Labels", slog.Any("error", err))
+		return err
+	}
+
+	labels := filterSystemLabels(rls.Labels)
+	labelKeys := make([]string, 0, len(labels))
+	for k := range labels {
+		labelKeys = append(labelKeys, k)
+	}
+	sort.Strings(labelKeys)
+	for _, k := range labelKeys {
+		insertLabelsQuery, args, err := s.statementBuilder.
+			Insert(sqlCustomLabelsTableName).
+			Columns(
+				sqlCustomLabelsTableReleaseKeyColumn,
+				sqlCustomLabelsTableReleaseNamespaceColumn,
+				sqlCustomLabelsTableKeyColumn,
+				sqlCustomLabelsTableValueColumn,
+			).
+			Values(
+				key,
+				namespace,
+				k,
+				labels[k],
+			).ToSql()
+		if err != nil {
+			transaction.Rollback()
+			s.Logger().Debug("failed to build insert query", slog.Any("error", err))
+			return err
+		}
+
+		if _, err := transaction.Exec(insertLabelsQuery, args...); err != nil {
+			transaction.Rollback()
+			s.Logger().Debug("failed to write Labels", slog.Any("error", err))
+			return err
+		}
+	}
+
+	if err := transaction.Commit(); err != nil {
+		transaction.Rollback()
+		s.Logger().Debug("failed to commit transaction", slog.Any("error", err))
+		return err
 	}
 
 	return nil
