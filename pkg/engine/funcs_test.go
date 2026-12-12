@@ -64,6 +64,15 @@ func TestFuncs(t *testing.T) {
 			"number":  "123",
 		},
 	}, {
+		// Quoting preserves the final newline when the output is trimmed.
+		tpl:    `{{ toYamlPretty . }}`,
+		expect: `"a \nb\n"`,
+		vars:   "a \nb\n",
+	}, {
+		tpl:    `{{ (fromYaml (toYamlPretty .)).message }}`,
+		expect: "a \nb\n",
+		vars:   map[string]any{"message": "a \nb\n"},
+	}, {
 		tpl:    `{{ toYamlPretty . }}`,
 		expect: "long: " + strings.TrimSpace(strings.Repeat("word ", 30)),
 		vars:   map[string]any{"long": strings.TrimSpace(strings.Repeat("word ", 30))},
