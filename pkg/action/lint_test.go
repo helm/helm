@@ -135,7 +135,7 @@ func TestLint_EmptyResultErrors(t *testing.T) {
 	assert.Empty(t, result.Errors, "Expected no error, got more")
 }
 
-func TestLint_ChartWithWarnings(t *testing.T) {
+func TestLint_ChartWithNoTemplatesDir(t *testing.T) {
 	t.Run("should pass when not strict", func(t *testing.T) {
 		testCharts := []string{chartWithNoTemplatesDir}
 		testLint := NewLint()
@@ -144,12 +144,14 @@ func TestLint_ChartWithWarnings(t *testing.T) {
 		assert.Empty(t, result.Errors, "Expected no error, got more")
 	})
 
-	t.Run("should fail with one error when strict", func(t *testing.T) {
+	// A missing templates/ directory is valid (e.g. umbrella charts) and must
+	// not fail strict linting. See https://github.com/helm/helm/issues/8033.
+	t.Run("should pass when strict", func(t *testing.T) {
 		testCharts := []string{chartWithNoTemplatesDir}
 		testLint := NewLint()
 		testLint.Strict = true
 		result := testLint.Run(testCharts, values)
-		assert.Len(t, result.Errors, 1, "expected one error")
+		assert.Empty(t, result.Errors, "Expected no error, got more")
 	})
 }
 

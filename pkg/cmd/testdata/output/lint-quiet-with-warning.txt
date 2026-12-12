@@ -1,4 +1,4 @@
-==> Linting testdata/testcharts/chart-with-only-crds
-[WARNING] templates/: directory does not exist
+==> Linting testdata/testcharts/chart-with-deprecated-api
+[WARNING] templates/poddisruptionbudget.yaml: policy/v1beta1 PodDisruptionBudget is deprecated in v1.21+, unavailable in v1.25+; use policy/v1 PodDisruptionBudget
 
 1 chart(s) linted, 0 chart(s) failed
