@@ -21,8 +21,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net/http"
+	"net/url"
+	"os"
 	"strings"
 	"sync"
 
@@ -82,7 +85,7 @@ func ValidateAgainstSchema(ch chart.Charter, values map[string]any) error {
 	var sb strings.Builder
 	if chrt.Schema() != nil {
 		slog.Debug("chart name", "chart-name", chrt.Name())
-		err := ValidateAgainstSingleSchema(values, chrt.Schema())
+		err := ValidateAgainstSingleSchemaWithFiles(values, chrt.Schema(), chartSchemaFiles(chrt.Files()))
 		if err != nil {
 			fmt.Fprintf(&sb, "%s:\n", chrt.Name())
 			sb.WriteString(err.Error())
@@ -121,8 +124,19 @@ func ValidateAgainstSchema(ch chart.Charter, values map[string]any) error {
 	return nil
 }
 
+// SchemaFileReader returns the content of a file in a chart, named relative to the chart root.
+// It returns an error wrapping fs.ErrNotExist when the chart has no such file.
+type SchemaFileReader func(name string) ([]byte, error)
+
 // ValidateAgainstSingleSchema checks that values does not violate the structure laid out in this schema
-func ValidateAgainstSingleSchema(values common.Values, schemaJSON []byte) (reterr error) {
+func ValidateAgainstSingleSchema(values common.Values, schemaJSON []byte) error {
+	return ValidateAgainstSingleSchemaWithFiles(values, schemaJSON, nil)
+}
+
+// ValidateAgainstSingleSchemaWithFiles is like ValidateAgainstSingleSchema, and also resolves
+// relative $ref targets in the schema from the chart's own files. A target the chart does not
+// have is loaded as it is by ValidateAgainstSingleSchema. files may be nil.
+func ValidateAgainstSingleSchemaWithFiles(values common.Values, schemaJSON []byte, files SchemaFileReader) (reterr error) {
 	defer func() {
 		if r := recover(); r != nil {
 			reterr = fmt.Errorf("unable to validate schema: %s", r)
@@ -144,7 +158,7 @@ func ValidateAgainstSingleSchema(values common.Values, schemaJSON []byte) (reter
 	// below, so denying these schemes does not affect same-document ($ref "#/...")
 	// resolution.
 	loader := jsonschema.SchemeURLLoader{
-		"file":  deniedURLLoader{},
+		"file":  chartFileLoader{files: files},
 		"http":  deniedURLLoader{},
 		"https": deniedURLLoader{},
 		"urn":   urnLoader{},
@@ -168,6 +182,53 @@ func ValidateAgainstSingleSchema(values common.Values, schemaJSON []byte) (reter
 	}
 
 	return nil
+}
+
+// chartFileLoader loads file: references from the chart's own files only. It never reads the
+// local file system, so a reference to a file the chart doesn't have is denied like any other
+// external reference. The schema is added as file:///values.schema.json, so a reference such as
+// schema/library.json arrives here as file:///schema/library.json, the path inside the chart.
+type chartFileLoader struct {
+	files SchemaFileReader
+}
+
+func (l chartFileLoader) Load(urlStr string) (any, error) {
+	if l.files != nil {
+		if u, err := url.Parse(urlStr); err == nil {
+			data, err := l.files(strings.TrimPrefix(u.Path, "/"))
+			if err == nil {
+				return jsonschema.UnmarshalJSON(bytes.NewReader(data))
+			}
+			if !errors.Is(err, fs.ErrNotExist) {
+				return nil, err
+			}
+		}
+	}
+	return deniedURLLoader{}.Load(urlStr)
+}
+
+// chartSchemaFiles reads from the files loaded with a chart, so it also works for packaged charts.
+func chartSchemaFiles(files []*common.File) SchemaFileReader {
+	return func(name string) ([]byte, error) {
+		for _, f := range files {
+			if f.Name == name {
+				return f.Data, nil
+			}
+		}
+		return nil, fs.ErrNotExist
+	}
+}
+
+// DirSchemaFiles reads from a chart directory on disk. Names and symlinks cannot leave the directory.
+func DirSchemaFiles(dir string) SchemaFileReader {
+	return func(name string) ([]byte, error) {
+		root, err := os.OpenRoot(dir)
+		if err != nil {
+			return nil, err
+		}
+		defer root.Close()
+		return root.ReadFile(name)
+	}
 }
 
 // URNResolverFunc allows SDK to plug a URN resolver. It must return a
