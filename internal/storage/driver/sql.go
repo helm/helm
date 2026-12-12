@@ -59,8 +59,9 @@ const (
 )
 
 // sqlCustomLabelsBatchSize is the maximum number of release keys bound to a
-// single custom labels query. SQLite limits a statement to 999 variables, so
-// this stays well below that limit.
+// single custom labels query. The SQL driver speaks Postgres, which allows
+// 65535 parameters per statement; a smaller batch keeps individual statements
+// and their argument slices predictable for large release histories.
 const sqlCustomLabelsBatchSize = 500
 
 const (
@@ -380,22 +381,30 @@ func (s *SQL) List(filter func(release.Releaser) bool) ([]release.Releaser, erro
 		return nil, err
 	}
 
-	customLabels, err := s.getReleaseCustomLabelsBatch(records)
-	if err != nil {
-		s.Logger().Debug("failed to get release custom labels", slog.Any("error", err))
-		return nil, err
-	}
-
-	var releases []release.Releaser
+	// Decode first, so that records that cannot be decoded are still skipped
+	// without a labels lookup.
+	decoded := make([]*rspb.Release, 0, len(records))
+	decodedRecords := make([]SQLReleaseWrapper, 0, len(records))
 	for _, record := range records {
 		release, err := decodeRelease(record.Body)
 		if err != nil {
 			s.Logger().Debug("failed to decode release", slog.Any("record", record), slog.Any("error", err))
 			continue
 		}
+		decoded = append(decoded, release)
+		decodedRecords = append(decodedRecords, record)
+	}
 
-		labels := make(map[string]string, len(customLabels[record.Key]))
-		maps.Copy(labels, customLabels[record.Key])
+	customLabels, err := s.getReleaseCustomLabelsBatch(decodedRecords)
+	if err != nil {
+		s.Logger().Debug("failed to get release custom labels", slog.Any("error", err))
+		return nil, err
+	}
+
+	var releases []release.Releaser
+	for i, release := range decoded {
+		labels := make(map[string]string, len(customLabels[decodedRecords[i].Key]))
+		maps.Copy(labels, customLabels[decodedRecords[i].Key])
 		maps.Copy(labels, getReleaseSystemLabels(release))
 		release.Labels = labels
 
@@ -449,22 +458,30 @@ func (s *SQL) Query(labels map[string]string) ([]release.Releaser, error) {
 		return nil, ErrReleaseNotFound
 	}
 
-	customLabels, err := s.getReleaseCustomLabelsBatch(records)
-	if err != nil {
-		s.Logger().Debug("failed to get release custom labels", slog.Any("error", err))
-		return nil, err
-	}
-
-	var releases []release.Releaser
+	// Decode first, so that records that cannot be decoded are still skipped
+	// without a labels lookup.
+	decoded := make([]*rspb.Release, 0, len(records))
+	decodedRecords := make([]SQLReleaseWrapper, 0, len(records))
 	for _, record := range records {
 		release, err := decodeRelease(record.Body)
 		if err != nil {
 			s.Logger().Debug("failed to decode release", slog.Any("record", record), slog.Any("error", err))
 			continue
 		}
+		decoded = append(decoded, release)
+		decodedRecords = append(decodedRecords, record)
+	}
 
-		labels := make(map[string]string, len(customLabels[record.Key]))
-		maps.Copy(labels, customLabels[record.Key])
+	customLabels, err := s.getReleaseCustomLabelsBatch(decodedRecords)
+	if err != nil {
+		s.Logger().Debug("failed to get release custom labels", slog.Any("error", err))
+		return nil, err
+	}
+
+	var releases []release.Releaser
+	for i, release := range decoded {
+		labels := make(map[string]string, len(customLabels[decodedRecords[i].Key]))
+		maps.Copy(labels, customLabels[decodedRecords[i].Key])
 		release.Labels = labels
 
 		releases = append(releases, release)
