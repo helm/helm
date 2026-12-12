@@ -58,6 +58,12 @@ const (
 	sqlCustomLabelsTableName = "custom_labels_v1"
 )
 
+// sqlCustomLabelsBatchSize is the maximum number of release keys bound to a
+// single custom labels query. The SQL driver speaks Postgres, which allows
+// 65535 parameters per statement; a smaller batch keeps individual statements
+// and their argument slices predictable for large release histories.
+const sqlCustomLabelsBatchSize = 500
+
 const (
 	sqlReleaseTableKeyColumn        = "key"
 	sqlReleaseTableTypeColumn       = "type"
@@ -280,6 +286,14 @@ type SQLReleaseCustomLabelWrapper struct {
 	Value            string `db:"value"`
 }
 
+// sqlReleaseCustomLabelsRow is a single custom label row, as read by
+// getReleaseCustomLabelsBatch.
+type sqlReleaseCustomLabelsRow struct {
+	ReleaseKey string `db:"releaseKey"`
+	Key        string `db:"key"`
+	Value      string `db:"value"`
+}
+
 // NewSQL initializes a new sql driver.
 func NewSQL(connectionString, namespace string) (*SQL, error) {
 	db, err := sqlx.Connect(postgreSQLDialect, connectionString)
@@ -367,24 +381,32 @@ func (s *SQL) List(filter func(release.Releaser) bool) ([]release.Releaser, erro
 		return nil, err
 	}
 
-	var releases []release.Releaser
+	// Decode first, so that records that cannot be decoded are still skipped
+	// without a labels lookup.
+	decoded := make([]*rspb.Release, 0, len(records))
+	decodedRecords := make([]SQLReleaseWrapper, 0, len(records))
 	for _, record := range records {
 		release, err := decodeRelease(record.Body)
 		if err != nil {
 			s.Logger().Debug("failed to decode release", slog.Any("record", record), slog.Any("error", err))
 			continue
 		}
+		decoded = append(decoded, release)
+		decodedRecords = append(decodedRecords, record)
+	}
 
-		if release.Labels, err = s.getReleaseCustomLabels(record.Key, record.Namespace); err != nil {
-			s.Logger().Debug(
-				"failed to get release custom labels",
-				slog.String("namespace", record.Namespace),
-				slog.String("key", record.Key),
-				slog.Any("error", err),
-			)
-			return nil, err
-		}
-		maps.Copy(release.Labels, getReleaseSystemLabels(release))
+	customLabels, err := s.getReleaseCustomLabelsBatch(decodedRecords)
+	if err != nil {
+		s.Logger().Debug("failed to get release custom labels", slog.Any("error", err))
+		return nil, err
+	}
+
+	var releases []release.Releaser
+	for i, release := range decoded {
+		labels := make(map[string]string, len(customLabels[decodedRecords[i].Key]))
+		maps.Copy(labels, customLabels[decodedRecords[i].Key])
+		maps.Copy(labels, getReleaseSystemLabels(release))
+		release.Labels = labels
 
 		if filter(release) {
 			releases = append(releases, release)
@@ -436,23 +458,31 @@ func (s *SQL) Query(labels map[string]string) ([]release.Releaser, error) {
 		return nil, ErrReleaseNotFound
 	}
 
-	var releases []release.Releaser
+	// Decode first, so that records that cannot be decoded are still skipped
+	// without a labels lookup.
+	decoded := make([]*rspb.Release, 0, len(records))
+	decodedRecords := make([]SQLReleaseWrapper, 0, len(records))
 	for _, record := range records {
 		release, err := decodeRelease(record.Body)
 		if err != nil {
 			s.Logger().Debug("failed to decode release", slog.Any("record", record), slog.Any("error", err))
 			continue
 		}
+		decoded = append(decoded, release)
+		decodedRecords = append(decodedRecords, record)
+	}
 
-		if release.Labels, err = s.getReleaseCustomLabels(record.Key, record.Namespace); err != nil {
-			s.Logger().Debug(
-				"failed to get release custom labels",
-				slog.String("namespace", record.Namespace),
-				slog.String("key", record.Key),
-				slog.Any("error", err),
-			)
-			return nil, err
-		}
+	customLabels, err := s.getReleaseCustomLabelsBatch(decodedRecords)
+	if err != nil {
+		s.Logger().Debug("failed to get release custom labels", slog.Any("error", err))
+		return nil, err
+	}
+
+	var releases []release.Releaser
+	for i, release := range decoded {
+		labels := make(map[string]string, len(customLabels[decodedRecords[i].Key]))
+		maps.Copy(labels, customLabels[decodedRecords[i].Key])
+		release.Labels = labels
 
 		releases = append(releases, release)
 	}
@@ -737,6 +767,72 @@ func (s *SQL) getReleaseCustomLabels(key, _ string) (map[string]string, error) {
 	}
 
 	return filterSystemLabels(labelsMap), nil
+}
+
+// getReleaseCustomLabelsBatch loads the custom labels of the given releases
+// with one query per batch of release keys, instead of one query per release.
+//
+// The labels are keyed by release key. Releases without labels are present in
+// the result with an empty, non-nil map.
+func (s *SQL) getReleaseCustomLabelsBatch(records []SQLReleaseWrapper) (map[string]map[string]string, error) {
+	keys := make([]string, 0, len(records))
+	seen := make(map[string]struct{}, len(records))
+	for _, record := range records {
+		if _, ok := seen[record.Key]; ok {
+			continue
+		}
+		seen[record.Key] = struct{}{}
+		keys = append(keys, record.Key)
+	}
+	// Keep the generated statements stable, which also keeps them easy to
+	// assert on in tests.
+	sort.Strings(keys)
+
+	rawLabels := make(map[string]map[string]string, len(keys))
+	for _, key := range keys {
+		rawLabels[key] = make(map[string]string)
+	}
+
+	for start := 0; start < len(keys); start += sqlCustomLabelsBatchSize {
+		end := min(start+sqlCustomLabelsBatchSize, len(keys))
+
+		query, args, err := s.statementBuilder.
+			Select(
+				sqlCustomLabelsTableReleaseKeyColumn,
+				sqlCustomLabelsTableKeyColumn,
+				sqlCustomLabelsTableValueColumn,
+			).
+			From(sqlCustomLabelsTableName).
+			Where(sq.Eq{
+				sqlCustomLabelsTableReleaseKeyColumn:       keys[start:end],
+				sqlCustomLabelsTableReleaseNamespaceColumn: s.namespace,
+			}).
+			ToSql()
+		if err != nil {
+			return nil, err
+		}
+
+		rows := []sqlReleaseCustomLabelsRow{}
+		if err := s.db.Select(&rows, query, args...); err != nil {
+			return nil, err
+		}
+
+		for _, row := range rows {
+			labels, ok := rawLabels[row.ReleaseKey]
+			if !ok {
+				labels = make(map[string]string)
+				rawLabels[row.ReleaseKey] = labels
+			}
+			labels[row.Key] = row.Value
+		}
+	}
+
+	labelsByKey := make(map[string]map[string]string, len(rawLabels))
+	for key, labels := range rawLabels {
+		labelsByKey[key] = filterSystemLabels(labels)
+	}
+
+	return labelsByKey, nil
 }
 
 // Rebuild system labels from release object
