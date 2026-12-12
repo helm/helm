@@ -244,9 +244,12 @@ func (i IndexFile) Get(name, version string) (*ChartVersion, error) {
 		}
 
 		if constraint.Check(test) {
-			if version != "" && !isVersionRange(version) {
+			switch {
+			case version == "":
+				slog.Debug("selected latest stable chart version", "chart", name, "selected", ver.Version)
+			case !isVersionRange(version):
 				slog.Warn("unable to find exact version requested; falling back to closest available version", "chart", name, "requested", version, "selected", ver.Version)
-			} else if version != "" && isVersionRange(version) {
+			default:
 				slog.Debug("selected version matching constraint", "chart", name, "constraint", version, "selected", ver.Version)
 			}
 			return ver, nil
