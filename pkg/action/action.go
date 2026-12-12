@@ -480,6 +480,9 @@ func (cfg *Configuration) renderResources(ctx context.Context, ch *chart.Chart, 
 
 	// Aggregate all valid manifests into one big doc.
 	fileWritten := make(map[string]bool)
+	if outputDir != "" && useReleaseName {
+		outputDir = filepath.Join(outputDir, releaseName)
+	}
 
 	if includeCrds {
 		for _, crd := range ch.CRDObjects() {
@@ -503,15 +506,11 @@ func (cfg *Configuration) renderResources(ctx context.Context, ch *chart.Chart, 
 				fmt.Fprintf(b, "---\n# Source: %s\n%s\n", m.Name, m.Content)
 			}
 		} else {
-			newDir := outputDir
-			if useReleaseName {
-				newDir = filepath.Join(outputDir, releaseName)
-			}
 			// NOTE: We do not have to worry about the post-renderer because
 			// output dir is only used by `helm template`.
 			// TODO Helm v5: move this logic to template only as it is not
 			// used by install or upgrade
-			err = writeToFile(newDir, m.Name, m.Content, fileWritten[m.Name])
+			err = writeToFile(outputDir, m.Name, m.Content, fileWritten[m.Name])
 			if err != nil {
 				return hs, b, "", err
 			}
