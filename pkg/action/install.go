@@ -181,7 +181,7 @@ func (i *Install) GetRegistryClient() *registry.Client {
 	return i.registryClient
 }
 
-func (i *Install) installCRDs(crds []chart.CRD) error {
+func (i *Install) installCRDs(cfg *Configuration, crds []chart.CRD) error {
 	// We do these one file at a time in the order they were read.
 	totalItems := []*resource.Info{}
 	for _, obj := range crds {
@@ -194,7 +194,7 @@ func (i *Install) installCRDs(crds []chart.CRD) error {
 		}
 
 		// Read in the resources
-		res, err := i.cfg.KubeClient.Build(bytes.NewBuffer(obj.File.Data), false)
+		res, err := cfg.KubeClient.Build(bytes.NewBuffer(obj.File.Data), false)
 		if err != nil {
 			return fmt.Errorf("failed to install CRD %s: %w", obj.Name, err)
 		}
@@ -204,13 +204,13 @@ func (i *Install) installCRDs(crds []chart.CRD) error {
 		}
 
 		// Send them to Kube
-		if _, err := i.cfg.KubeClient.Create(
+		if _, err := cfg.KubeClient.Create(
 			res,
 			kube.ClientCreateOptionServerSideApply(i.ServerSideApply, i.ForceConflicts)); err != nil {
 			// If the error is CRD already exists, continue.
 			if apierrors.IsAlreadyExists(err) {
 				crdName := obj.Name
-				i.cfg.Logger().Debug("CRD is already present. Skipping", "crd", crdName)
+				cfg.Logger().Debug("CRD is already present. Skipping", "crd", crdName)
 				continue
 			}
 			return fmt.Errorf("failed to install CRD %s: %w", obj.Name, err)
@@ -231,10 +231,10 @@ func (i *Install) installCRDs(crds []chart.CRD) error {
 		if crdWaitStrategy == kube.HookOnlyStrategy {
 			crdWaitStrategy = kube.StatusWatcherStrategy
 		}
-		if c, supportsOptions := i.cfg.KubeClient.(kube.InterfaceWaitOptions); supportsOptions {
+		if c, supportsOptions := cfg.KubeClient.(kube.InterfaceWaitOptions); supportsOptions {
 			waiter, err = c.GetWaiterWithOptions(crdWaitStrategy, i.WaitOptions...)
 		} else {
-			waiter, err = i.cfg.KubeClient.GetWaiter(crdWaitStrategy)
+			waiter, err = cfg.KubeClient.GetWaiter(crdWaitStrategy)
 		}
 		if err != nil {
 			return fmt.Errorf("unable to get waiter: %w", err)
@@ -249,15 +249,15 @@ func (i *Install) installCRDs(crds []chart.CRD) error {
 		// the case when an action configuration is reused for multiple actions,
 		// as otherwise it is later loaded by ourselves when getCapabilities
 		// is called later on in the installation process.
-		if i.cfg.RESTClientGetter != nil {
-			if i.cfg.Capabilities != nil {
-				discoveryClient, err := i.cfg.RESTClientGetter.ToDiscoveryClient()
+		if cfg.RESTClientGetter != nil {
+			if cfg.Capabilities != nil {
+				discoveryClient, err := cfg.RESTClientGetter.ToDiscoveryClient()
 				if err != nil {
 					return err
 				}
 
 				if discoveryClient != nil {
-					i.cfg.Logger().Debug("clearing discovery cache")
+					cfg.Logger().Debug("clearing discovery cache")
 					discoveryClient.Invalidate()
 					_, _ = discoveryClient.ServerGroups()
 				}
@@ -265,12 +265,12 @@ func (i *Install) installCRDs(crds []chart.CRD) error {
 
 			// Invalidate the REST mapper, since it will not have the new CRDs
 			// present.
-			restMapper, err := i.cfg.RESTClientGetter.ToRESTMapper()
+			restMapper, err := cfg.RESTClientGetter.ToRESTMapper()
 			if err != nil {
 				return err
 			}
 			if resettable, ok := restMapper.(meta.ResettableRESTMapper); ok {
-				i.cfg.Logger().Debug("clearing REST mapper cache")
+				cfg.Logger().Debug("clearing REST mapper cache")
 				resettable.Reset()
 			}
 		}
@@ -292,6 +292,24 @@ func (i *Install) Run(chrt ci.Charter, vals map[string]any) (ri.Releaser, error)
 // When the task is cancelled through ctx, the function returns and the install
 // proceeds in the background.
 func (i *Install) RunWithContext(ctx context.Context, ch ci.Charter, vals map[string]any) (ri.Releaser, error) {
+	return i.runWithConfiguration(ctx, i.cfg, ch, vals)
+}
+
+// RunWithKubeClient executes the installation using client as the Kubernetes
+// client, instead of the one held by the configuration this action was created
+// with.
+//
+// The installation runs against a copy of that configuration, which every step
+// of the run keeps using, including the work that goes on in the background
+// after the context is cancelled. Neither the configuration nor its Kubernetes
+// client is modified, so that other actions sharing them can run with a client
+// of their own.
+func (i *Install) RunWithKubeClient(ctx context.Context, client kube.Interface, chrt ci.Charter, vals map[string]any) (ri.Releaser, error) {
+	return i.runWithConfiguration(ctx, i.cfg.withKubeClient(client), chrt, vals)
+}
+
+// runWithConfiguration executes the installation against cfg.
+func (i *Install) runWithConfiguration(ctx context.Context, cfg *Configuration, ch ci.Charter, vals map[string]any) (ri.Releaser, error) {
 	var chrt *chart.Chart
 	switch c := ch.(type) {
 	case *chart.Chart:
@@ -303,25 +321,25 @@ func (i *Install) RunWithContext(ctx context.Context, ch ci.Charter, vals map[st
 	}
 
 	if interactWithServer(i.DryRunStrategy) {
-		if err := i.cfg.KubeClient.IsReachable(); err != nil {
-			i.cfg.Logger().Error(fmt.Sprintf("cluster reachability check failed: %v", err))
+		if err := cfg.KubeClient.IsReachable(); err != nil {
+			cfg.Logger().Error(fmt.Sprintf("cluster reachability check failed: %v", err))
 			return nil, fmt.Errorf("cluster reachability check failed: %w", err)
 		}
 	}
 
 	// HideSecret must be used with dry run. Otherwise, return an error.
 	if !isDryRun(i.DryRunStrategy) && i.HideSecret {
-		i.cfg.Logger().Error("hiding Kubernetes secrets requires a dry-run mode")
+		cfg.Logger().Error("hiding Kubernetes secrets requires a dry-run mode")
 		return nil, errors.New("hiding Kubernetes secrets requires a dry-run mode")
 	}
 
-	if err := i.availableName(); err != nil {
-		i.cfg.Logger().Error("release name check failed", slog.Any("error", err))
+	if err := i.availableName(cfg); err != nil {
+		cfg.Logger().Error("release name check failed", slog.Any("error", err))
 		return nil, fmt.Errorf("release name check failed: %w", err)
 	}
 
 	if err := chartutil.ProcessDependencies(chrt, vals); err != nil {
-		i.cfg.Logger().Error("chart dependencies processing failed", slog.Any("error", err))
+		cfg.Logger().Error("chart dependencies processing failed", slog.Any("error", err))
 		return nil, fmt.Errorf("chart dependencies processing failed: %w", err)
 	}
 
@@ -330,8 +348,8 @@ func (i *Install) RunWithContext(ctx context.Context, ch ci.Charter, vals map[st
 	if crds := chrt.CRDObjects(); interactWithServer(i.DryRunStrategy) && !i.SkipCRDs && len(crds) > 0 {
 		// On dry run, bail here
 		if isDryRun(i.DryRunStrategy) {
-			i.cfg.Logger().Warn("This chart or one of its subcharts contains CRDs. Rendering may fail or contain inaccuracies.")
-		} else if err := i.installCRDs(crds); err != nil {
+			cfg.Logger().Warn("This chart or one of its subcharts contains CRDs. Rendering may fail or contain inaccuracies.")
+		} else if err := i.installCRDs(cfg, crds); err != nil {
 			return nil, err
 		}
 	}
@@ -339,18 +357,18 @@ func (i *Install) RunWithContext(ctx context.Context, ch ci.Charter, vals map[st
 	if !interactWithServer(i.DryRunStrategy) {
 		// Add mock objects in here so it doesn't use Kube API server
 		// NOTE(bacongobbler): used for `helm template`
-		i.cfg.Capabilities = common.DefaultCapabilities.Copy()
+		cfg.Capabilities = common.DefaultCapabilities.Copy()
 		if i.KubeVersion != nil {
-			i.cfg.Capabilities.KubeVersion = *i.KubeVersion
+			cfg.Capabilities.KubeVersion = *i.KubeVersion
 		}
-		i.cfg.Capabilities.APIVersions = append(i.cfg.Capabilities.APIVersions, i.APIVersions...)
-		i.cfg.KubeClient = &kubefake.PrintingKubeClient{Out: io.Discard}
+		cfg.Capabilities.APIVersions = append(cfg.Capabilities.APIVersions, i.APIVersions...)
+		cfg.KubeClient = &kubefake.PrintingKubeClient{Out: io.Discard}
 
 		mem := driver.NewMemory()
 		mem.SetNamespace(i.Namespace)
-		i.cfg.Releases = storage.Init(mem)
+		cfg.Releases = storage.Init(mem)
 	} else if interactWithServer(i.DryRunStrategy) && len(i.APIVersions) > 0 {
-		i.cfg.Logger().Debug("API Version list given outside of client only mode, this list will be ignored")
+		cfg.Logger().Debug("API Version list given outside of client only mode, this list will be ignored")
 	}
 
 	// Make sure if RollbackOnFailure is set, that wait is set as well. This makes it so
@@ -359,7 +377,7 @@ func (i *Install) RunWithContext(ctx context.Context, ch ci.Charter, vals map[st
 		i.WaitStrategy = kube.StatusWatcherStrategy
 	}
 
-	caps, err := i.cfg.getCapabilities()
+	caps, err := cfg.getCapabilities()
 	if err != nil {
 		return nil, err
 	}
@@ -382,10 +400,10 @@ func (i *Install) RunWithContext(ctx context.Context, ch ci.Charter, vals map[st
 		return nil, fmt.Errorf("user supplied labels contains system reserved label name. System labels: %+v", driver.GetSystemLabels())
 	}
 
-	rel := i.createRelease(chrt, vals, i.Labels)
+	rel := i.createRelease(cfg, chrt, vals, i.Labels)
 
 	var manifestDoc *bytes.Buffer
-	rel.Hooks, manifestDoc, rel.Info.Notes, err = i.cfg.renderResources(ctx, chrt, valuesToRender, i.ReleaseName, i.OutputDir, i.SubNotes, i.UseReleaseName, i.IncludeCRDs, i.PostRenderer, interactWithServer(i.DryRunStrategy), i.EnableDNS, i.HideSecret, i.PostRenderStrategy)
+	rel.Hooks, manifestDoc, rel.Info.Notes, err = cfg.renderResources(ctx, chrt, valuesToRender, i.ReleaseName, i.OutputDir, i.SubNotes, i.UseReleaseName, i.IncludeCRDs, i.PostRenderer, interactWithServer(i.DryRunStrategy), i.EnableDNS, i.HideSecret, i.PostRenderStrategy)
 	// Even for errors, attach this if available
 	if manifestDoc != nil {
 		rel.Manifest = manifestDoc.String()
@@ -401,7 +419,7 @@ func (i *Install) RunWithContext(ctx context.Context, ch ci.Charter, vals map[st
 	rel.SetStatus(rcommon.StatusPendingInstall, "Initial install underway")
 
 	var toBeAdopted kube.ResourceList
-	resources, err := i.cfg.KubeClient.Build(bytes.NewBufferString(rel.Manifest), !i.DisableOpenAPIValidation)
+	resources, err := cfg.KubeClient.Build(bytes.NewBufferString(rel.Manifest), !i.DisableOpenAPIValidation)
 	if err != nil {
 		return nil, fmt.Errorf("unable to build kubernetes objects from release manifest: %w", err)
 	}
@@ -448,12 +466,12 @@ func (i *Install) RunWithContext(ctx context.Context, ch ci.Charter, vals map[st
 		if err != nil {
 			return nil, err
 		}
-		resourceList, err := i.cfg.KubeClient.Build(bytes.NewBuffer(buf), true)
+		resourceList, err := cfg.KubeClient.Build(bytes.NewBuffer(buf), true)
 		if err != nil {
 			return nil, err
 		}
 
-		if _, err := i.cfg.KubeClient.Create(
+		if _, err := cfg.KubeClient.Create(
 			resourceList,
 			kube.ClientCreateOptionServerSideApply(i.ServerSideApply, false)); err != nil && !apierrors.IsAlreadyExists(err) {
 			return nil, err
@@ -462,27 +480,27 @@ func (i *Install) RunWithContext(ctx context.Context, ch ci.Charter, vals map[st
 
 	// If Replace is true, we need to supersede the last release.
 	if i.Replace {
-		if err := i.replaceRelease(rel); err != nil {
+		if err := i.replaceRelease(cfg, rel); err != nil {
 			return nil, err
 		}
 	}
 
 	// Store the release in history before continuing. We always know that this is a create operation
-	if err := i.cfg.Releases.Create(rel); err != nil {
+	if err := cfg.Releases.Create(rel); err != nil {
 		// We could try to recover gracefully here, but since nothing has been installed
 		// yet, this is probably safer than trying to continue when we know storage is
 		// not working.
 		return rel, err
 	}
 
-	rel, err = i.performInstallCtx(ctx, rel, toBeAdopted, resources)
+	rel, err = i.performInstallCtx(ctx, cfg, rel, toBeAdopted, resources)
 	if err != nil {
-		rel, err = i.failRelease(rel, err)
+		rel, err = i.failRelease(cfg, rel, err)
 	}
 	return rel, err
 }
 
-func (i *Install) performInstallCtx(ctx context.Context, rel *release.Release, toBeAdopted, resources kube.ResourceList) (*release.Release, error) {
+func (i *Install) performInstallCtx(ctx context.Context, cfg *Configuration, rel *release.Release, toBeAdopted, resources kube.ResourceList) (*release.Release, error) {
 	type Msg struct {
 		r *release.Release
 		e error
@@ -491,7 +509,7 @@ func (i *Install) performInstallCtx(ctx context.Context, rel *release.Release, t
 
 	go func() {
 		i.goroutineCount.Add(1)
-		rel, err := i.performInstall(rel, toBeAdopted, resources)
+		rel, err := i.performInstall(cfg, rel, toBeAdopted, resources)
 		resultChan <- Msg{rel, err}
 		i.goroutineCount.Add(-1)
 	}()
@@ -509,11 +527,11 @@ func (i *Install) getGoroutineCount() int32 {
 	return i.goroutineCount.Load()
 }
 
-func (i *Install) performInstall(rel *release.Release, toBeAdopted, resources kube.ResourceList) (*release.Release, error) {
+func (i *Install) performInstall(cfg *Configuration, rel *release.Release, toBeAdopted, resources kube.ResourceList) (*release.Release, error) {
 	var err error
 	// pre-install hooks
 	if !i.DisableHooks {
-		if err := i.cfg.execHook(rel, release.HookPreInstall, i.WaitStrategy, i.WaitOptions, i.Timeout, i.ServerSideApply); err != nil {
+		if err := cfg.execHook(rel, release.HookPreInstall, i.WaitStrategy, i.WaitOptions, i.Timeout, i.ServerSideApply); err != nil {
 			return rel, fmt.Errorf("failed pre-install: %w", err)
 		}
 	}
@@ -522,12 +540,12 @@ func (i *Install) performInstall(rel *release.Release, toBeAdopted, resources ku
 	// do an update, but it's not clear whether we WANT to do an update if the reuse is set
 	// to true, since that is basically an upgrade operation.
 	if len(toBeAdopted) == 0 && len(resources) > 0 {
-		_, err = i.cfg.KubeClient.Create(
+		_, err = cfg.KubeClient.Create(
 			resources,
 			kube.ClientCreateOptionServerSideApply(i.ServerSideApply, false))
 	} else if len(resources) > 0 {
 		updateThreeWayMergeForUnstructured := i.TakeOwnership && !i.ServerSideApply // Use three-way merge when taking ownership (and not using server-side apply)
-		_, err = i.cfg.KubeClient.Update(
+		_, err = cfg.KubeClient.Update(
 			toBeAdopted,
 			resources,
 			kube.ClientUpdateOptionForceReplace(i.ForceReplace),
@@ -540,10 +558,10 @@ func (i *Install) performInstall(rel *release.Release, toBeAdopted, resources ku
 	}
 
 	var waiter kube.Waiter
-	if c, supportsOptions := i.cfg.KubeClient.(kube.InterfaceWaitOptions); supportsOptions {
+	if c, supportsOptions := cfg.KubeClient.(kube.InterfaceWaitOptions); supportsOptions {
 		waiter, err = c.GetWaiterWithOptions(i.WaitStrategy, i.WaitOptions...)
 	} else {
-		waiter, err = i.cfg.KubeClient.GetWaiter(i.WaitStrategy)
+		waiter, err = cfg.KubeClient.GetWaiter(i.WaitStrategy)
 	}
 	if err != nil {
 		return rel, fmt.Errorf("failed to get waiter: %w", err)
@@ -559,7 +577,7 @@ func (i *Install) performInstall(rel *release.Release, toBeAdopted, resources ku
 	}
 
 	if !i.DisableHooks {
-		if err := i.cfg.execHook(rel, release.HookPostInstall, i.WaitStrategy, i.WaitOptions, i.Timeout, i.ServerSideApply); err != nil {
+		if err := cfg.execHook(rel, release.HookPostInstall, i.WaitStrategy, i.WaitOptions, i.Timeout, i.ServerSideApply); err != nil {
 			return rel, fmt.Errorf("failed post-install: %w", err)
 		}
 	}
@@ -577,18 +595,18 @@ func (i *Install) performInstall(rel *release.Release, toBeAdopted, resources ku
 	//
 	// One possible strategy would be to do a timed retry to see if we can get
 	// this stored in the future.
-	if err := i.recordRelease(rel); err != nil {
-		i.cfg.Logger().Error("failed to record the release", slog.Any("error", err))
+	if err := i.recordRelease(cfg, rel); err != nil {
+		cfg.Logger().Error("failed to record the release", slog.Any("error", err))
 	}
 
 	return rel, nil
 }
 
-func (i *Install) failRelease(rel *release.Release, err error) (*release.Release, error) {
+func (i *Install) failRelease(cfg *Configuration, rel *release.Release, err error) (*release.Release, error) {
 	rel.SetStatus(rcommon.StatusFailed, fmt.Sprintf("Release %q failed: %s", i.ReleaseName, err.Error()))
 	if i.RollbackOnFailure {
-		i.cfg.Logger().Debug("install failed and rollback-on-failure is set, uninstalling release", "release", i.ReleaseName)
-		uninstall := NewUninstall(i.cfg)
+		cfg.Logger().Debug("install failed and rollback-on-failure is set, uninstalling release", "release", i.ReleaseName)
+		uninstall := NewUninstall(cfg)
 		uninstall.DisableHooks = i.DisableHooks
 		uninstall.KeepHistory = false
 		uninstall.Timeout = i.Timeout
@@ -599,7 +617,7 @@ func (i *Install) failRelease(rel *release.Release, err error) (*release.Release
 		}
 		return rel, fmt.Errorf("release %s failed, and has been uninstalled due to rollback-on-failure being set: %w", i.ReleaseName, err)
 	}
-	i.recordRelease(rel) // Ignore the error, since we have another error to deal with.
+	i.recordRelease(cfg, rel) // Ignore the error, since we have another error to deal with.
 	return rel, err
 }
 
@@ -611,7 +629,7 @@ func (i *Install) failRelease(rel *release.Release, err error) (*release.Release
 //   - too long
 //   - already in use, and not deleted
 //   - used by a deleted release, and i.Replace is false
-func (i *Install) availableName() error {
+func (i *Install) availableName(cfg *Configuration) error {
 	start := i.ReleaseName
 
 	if err := chartutil.ValidateReleaseName(start); err != nil {
@@ -622,7 +640,7 @@ func (i *Install) availableName() error {
 		return nil
 	}
 
-	h, err := i.cfg.Releases.History(start)
+	h, err := cfg.Releases.History(start)
 	if err != nil || len(h) < 1 {
 		return nil
 	}
@@ -664,8 +682,8 @@ func releaseV1ListToReleaserList(ls []*release.Release) ([]ri.Releaser, error) {
 }
 
 // createRelease creates a new release object
-func (i *Install) createRelease(chrt *chart.Chart, rawVals map[string]any, labels map[string]string) *release.Release {
-	ts := i.cfg.Now()
+func (i *Install) createRelease(cfg *Configuration, chrt *chart.Chart, rawVals map[string]any, labels map[string]string) *release.Release {
+	ts := cfg.Now()
 
 	r := &release.Release{
 		Name:      i.ReleaseName,
@@ -686,17 +704,17 @@ func (i *Install) createRelease(chrt *chart.Chart, rawVals map[string]any, label
 }
 
 // recordRelease with an update operation in case reuse has been set.
-func (i *Install) recordRelease(r *release.Release) error {
+func (i *Install) recordRelease(cfg *Configuration, r *release.Release) error {
 	// This is a legacy function which has been reduced to a oneliner. Could probably
 	// refactor it out.
-	return i.cfg.Releases.Update(r)
+	return cfg.Releases.Update(r)
 }
 
 // replaceRelease replaces an older release with this one
 //
 // This allows us to reuse names by superseding an existing release with a new one
-func (i *Install) replaceRelease(rel *release.Release) error {
-	hist, err := i.cfg.Releases.History(rel.Name)
+func (i *Install) replaceRelease(cfg *Configuration, rel *release.Release) error {
+	hist, err := cfg.Releases.History(rel.Name)
 	if err != nil || len(hist) == 0 {
 		// No releases exist for this name, so we can return early
 		return nil
@@ -719,7 +737,7 @@ func (i *Install) replaceRelease(rel *release.Release) error {
 
 	// For any other status, mark it as superseded and store the old record
 	last.SetStatus(rcommon.StatusSuperseded, "superseded by new release")
-	return i.recordRelease(last)
+	return i.recordRelease(cfg, last)
 }
 
 // write the <data> to <output-dir>/<name>. <appendData> controls if the file is created or content will be appended
