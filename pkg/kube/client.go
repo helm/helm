@@ -1267,7 +1267,10 @@ func patchResourceServerSide(target *resource.Info, dryRun, forceConflicts bool,
 		}
 
 		if apierrors.IsConflict(err) {
-			return fmt.Errorf("conflict occurred while applying object %s/%s %s: %w", target.Namespace, target.Name, target.Mapping.GroupVersionKind.String(), err)
+			return &ServerSideApplyConflictError{
+				ForceConflicts: forceConflicts,
+				Err:            fmt.Errorf("conflict occurred while applying object %s/%s %s: %w", target.Namespace, target.Name, target.Mapping.GroupVersionKind.String(), err),
+			}
 		}
 
 		return fmt.Errorf("server-side apply failed for object %s/%s %s: %w", target.Namespace, target.Name, target.Mapping.GroupVersionKind.String(), err)
@@ -1275,6 +1278,22 @@ func patchResourceServerSide(target *resource.Info, dryRun, forceConflicts bool,
 
 	return target.Refresh(obj, true)
 }
+
+// ServerSideApplyConflictError is returned when the API server rejects a
+// server-side apply with a conflict, typically because another field manager
+// owns a field being applied. Callers can detect it with errors.As to suggest a
+// remedy that fits how they expose the apply options. Its message is unchanged
+// from the plain wrapped error.
+type ServerSideApplyConflictError struct {
+	// ForceConflicts reports whether the rejected apply already forced conflicts.
+	ForceConflicts bool
+	// Err is the wrapped API server error, prefixed with the object it was applying.
+	Err error
+}
+
+func (e *ServerSideApplyConflictError) Error() string { return e.Err.Error() }
+
+func (e *ServerSideApplyConflictError) Unwrap() error { return e.Err }
 
 // GetPodList uses the kubernetes interface to get the list of pods filtered by listOptions
 func (c *Client) GetPodList(namespace string, listOptions metav1.ListOptions) (*v1.PodList, error) {

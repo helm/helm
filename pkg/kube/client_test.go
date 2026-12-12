@@ -1614,6 +1614,7 @@ func TestPatchResourceServerSide(t *testing.T) {
 		FieldValidationDirective FieldValidationDirective
 		Callback                 func(t *testing.T, tc testCase, previous []RequestResponseAction, req *http.Request) (*http.Response, error)
 		ExpectedErrorContains    string
+		ExpectedConflictError    bool
 	}
 
 	testCases := map[string]testCase{
@@ -1732,7 +1733,24 @@ func TestPatchResourceServerSide(t *testing.T) {
 					Request:    req,
 				}, nil
 			},
-			ExpectedErrorContains: "the server reported a conflict",
+			ExpectedErrorContains: "conflict occurred while applying object default/whale /v1, Kind=Pod: the server reported a conflict (patch pods whale)",
+			ExpectedConflictError: true,
+		},
+		"conflict with force conflicts": {
+			Pods:                     newPodList("whale"),
+			DryRun:                   false,
+			ForceConflicts:           true,
+			FieldValidationDirective: FieldValidationDirectiveStrict,
+			Callback: func(t *testing.T, _ testCase, _ []RequestResponseAction, req *http.Request) (*http.Response, error) {
+				t.Helper()
+
+				return &http.Response{
+					StatusCode: http.StatusConflict,
+					Request:    req,
+				}, nil
+			},
+			ExpectedErrorContains: "conflict occurred while applying object default/whale /v1, Kind=Pod: the server reported a conflict (patch pods whale)",
+			ExpectedConflictError: true,
 		},
 		"generic server-side apply error": {
 			Pods:                     newPodList("whale"),
@@ -1774,6 +1792,13 @@ func TestPatchResourceServerSide(t *testing.T) {
 			info := resourceList[0]
 
 			err = patchResourceServerSide(info, tc.DryRun, tc.ForceConflicts, tc.FieldValidationDirective)
+			conflictErr, isConflictErr := errors.AsType[*ServerSideApplyConflictError](err)
+			require.Equal(t, tc.ExpectedConflictError, isConflictErr)
+			if isConflictErr {
+				assert.Equal(t, tc.ForceConflicts, conflictErr.ForceConflicts)
+				assert.True(t, apierrors.IsConflict(err), "the API conflict should still be reachable through the wrapper")
+				require.EqualError(t, err, tc.ExpectedErrorContains)
+			}
 			if tc.ExpectedErrorContains != "" {
 				require.ErrorContains(t, err, tc.ExpectedErrorContains)
 			} else {
