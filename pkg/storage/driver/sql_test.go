@@ -250,6 +250,51 @@ func TestSQLListLoadsCustomLabelsInOneQuery(t *testing.T) {
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
+// TestSQLListSkipsUndecodableRecordsBeforeLabelLookup makes sure a record that
+// cannot be decoded is skipped before any labels are requested for it.
+func TestSQLListSkipsUndecodableRecordsBeforeLabelLookup(t *testing.T) {
+	valid := releaseStub("rls-a", 1, "default", common.StatusDeployed)
+
+	sqlDriver, mock := newTestFixtureSQL(t)
+
+	rows := mock.NewRows([]string{
+		sqlReleaseTableKeyColumn,
+		sqlReleaseTableNamespaceColumn,
+		sqlReleaseTableBodyColumn,
+	})
+	rows.AddRow("broken.v1", valid.Namespace, "not-a-release")
+	validBody, _ := encodeRelease(valid)
+	validKey := testKey(valid.Name, valid.Version)
+	rows.AddRow(validKey, valid.Namespace, validBody)
+
+	query := fmt.Sprintf(
+		"SELECT %s, %s, %s FROM %s WHERE %s = $1 AND %s = $2",
+		sqlReleaseTableKeyColumn,
+		sqlReleaseTableNamespaceColumn,
+		sqlReleaseTableBodyColumn,
+		sqlReleaseTableName,
+		sqlReleaseTableOwnerColumn,
+		sqlReleaseTableNamespaceColumn,
+	)
+	mock.
+		ExpectQuery(regexp.QuoteMeta(query)).
+		WithArgs(sqlReleaseDefaultOwner, sqlDriver.namespace).
+		WillReturnRows(rows).
+		RowsWillBeClosed()
+
+	// The broken record must not be part of the labels lookup.
+	mockGetReleaseCustomLabelsBatch(mock, []string{validKey}, sqlDriver.namespace, map[string]map[string]string{
+		validKey: valid.Labels,
+	})
+
+	got, err := sqlDriver.List(func(release.Releaser) bool { return true })
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.Equal(t, valid.Name, convertReleaserToV1(t, got[0]).Name)
+
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
 // TestSQLListDoesNotShareLabelMaps makes sure releases returned by List do not
 // share the same labels map, which matters when the same release key exists in
 // more than one namespace and the releases are listed across namespaces.
@@ -285,7 +330,14 @@ func TestSQLListDoesNotShareLabelMaps(t *testing.T) {
 		WillReturnRows(rows).
 		RowsWillBeClosed()
 
-	mockGetReleaseCustomLabelsBatch(mock, []string{"shared.v1"}, "", nil)
+	// Custom labels are addressed by release key alone, so both releases with
+	// the same key draw from the same bucket. That matches the driver
+	// namespace filtering of getReleaseCustomLabels and is pinned here on
+	// purpose.
+	sharedLabels := map[string]string{"shared": "value"}
+	mockGetReleaseCustomLabelsBatch(mock, []string{"shared.v1"}, "", map[string]map[string]string{
+		"shared.v1": sharedLabels,
+	})
 
 	got, err := sqlDriver.List(func(release.Releaser) bool { return true })
 	require.NoError(t, err)
@@ -301,6 +353,10 @@ func TestSQLListDoesNotShareLabelMaps(t *testing.T) {
 	assert.Equal(t, "deployed", byName["rls-a"]["status"])
 	assert.Equal(t, "rls-b", byName["rls-b"]["name"])
 	assert.Equal(t, "superseded", byName["rls-b"]["status"])
+	// The custom labels are shared, but the maps are not: the system labels
+	// above stay per release.
+	assert.Equal(t, "value", byName["rls-a"]["shared"])
+	assert.Equal(t, "value", byName["rls-b"]["shared"])
 
 	require.NoError(t, mock.ExpectationsWereMet())
 }
