@@ -29,6 +29,7 @@ import (
 	"github.com/fluxcd/cli-utils/pkg/kstatus/polling/engine"
 	"github.com/fluxcd/cli-utils/pkg/kstatus/polling/event"
 	"github.com/fluxcd/cli-utils/pkg/kstatus/status"
+	"github.com/fluxcd/cli-utils/pkg/kstatus/watcher"
 	"github.com/fluxcd/cli-utils/pkg/object"
 	"github.com/fluxcd/cli-utils/pkg/testutil"
 	"github.com/stretchr/testify/assert"
@@ -259,6 +260,17 @@ metadata:
   name: test-namespace
 `
 
+var hookPodManifest = `
+apiVersion: v1
+kind: Pod
+metadata:
+  name: pre-upgrade-hook
+  namespace: ns
+  annotations:
+    "helm.sh/hook": pre-upgrade
+    "helm.sh/hook-delete-policy": before-hook-creation
+`
+
 func getGVR(t *testing.T, mapper meta.RESTMapper, obj *unstructured.Unstructured) schema.GroupVersionResource {
 	t.Helper()
 	gvk := obj.GroupVersionKind()
@@ -373,6 +385,357 @@ func TestStatusWaitForDeleteNonExistentObject(t *testing.T) {
 	objManifest := getRuntimeObjFromManifests(t, []string{podCurrentManifest})
 	resourceList := getResourceListFromRuntimeObjs(t, c, objManifest)
 	assert.NoError(t, statusWaiter.WaitForDelete(resourceList, timeout))
+}
+
+// scriptedStatusWatcher emits a fixed sequence of events, then keeps the event
+// channel open until the watch context is cancelled. It pins down orderings
+// that are racy with the real DefaultStatusWatcher, such as the informer
+// initialization window where the Sync event is delivered while every watched
+// resource still reports UnknownStatus.
+type scriptedStatusWatcher struct {
+	events []event.Event
+	// delay holds the events back, as an informer's initial list does.
+	delay time.Duration
+}
+
+func (s *scriptedStatusWatcher) Watch(ctx context.Context, _ object.ObjMetadataSet, _ watcher.Options) <-chan event.Event {
+	ch := make(chan event.Event)
+	go func() {
+		defer close(ch)
+		if s.delay > 0 {
+			select {
+			case <-time.After(s.delay):
+			case <-ctx.Done():
+				return
+			}
+		}
+		for _, e := range s.events {
+			ch <- e
+		}
+		<-ctx.Done()
+	}()
+	return ch
+}
+
+// failingRESTMapper fails every REST mapping with err.
+type failingRESTMapper struct {
+	meta.RESTMapper
+	err error
+}
+
+func (m failingRESTMapper) RESTMapping(schema.GroupKind, ...string) (*meta.RESTMapping, error) {
+	return nil, m.err
+}
+
+// TestStatusWaitForDeleteInformerSync deterministically covers the informer
+// initialization window at the root of #32261: every watched resource reports
+// UnknownStatus until the watcher's caches sync, and the Sync event can be
+// delivered before any real status event. An Unknown-only (or empty, once
+// Unknown is filtered) status set must not complete a delete wait for
+// resources that still exist, while a resource that is genuinely absent must
+// still complete promptly (#32214). The Sync event also never arrives while an
+// informer keeps retrying a failed initial list, so resources that are gone
+// must complete without it, and one that still exists must not. A kind with no
+// REST mapping, such as one whose CRD was deleted with it, counts as gone, but
+// any other lookup or mapping error, Forbidden included, does not. The first
+// lookup round covers waits with no events at all, and a timer recheck retries
+// failed lookups.
+func TestStatusWaitForDeleteInformerSync(t *testing.T) {
+	t.Parallel()
+	timeout := time.Second
+	current := func(id object.ObjMetadata) event.Event {
+		return event.Event{
+			Type: event.ResourceUpdateEvent,
+			Resource: &event.ResourceStatus{
+				Identifier: id,
+				Status:     status.CurrentStatus,
+				Message:    "Resource is current",
+			},
+		}
+	}
+	notFound := func(id object.ObjMetadata) event.Event {
+		return event.Event{
+			Type: event.ResourceUpdateEvent,
+			Resource: &event.ResourceStatus{
+				Identifier: id,
+				Status:     status.NotFoundStatus,
+			},
+		}
+	}
+	tests := []struct {
+		name         string
+		createObject bool
+		// unsynced is a second resource whose informer never reports, as
+		// when it keeps retrying a failed initial list.
+		unsynced         string
+		createUnsynced   bool
+		unmappedUnsynced bool
+		getErr           error
+		mapErr           error
+		failFirstGet     bool
+		recheck          time.Duration
+		delay            time.Duration
+		events           func(id object.ObjMetadata) []event.Event
+		expectErrs       []string
+		expectPrompt     bool
+		// expectGets, when set, is the exact number of live lookups.
+		expectGets int
+	}{
+		{
+			name:         "existing resource with all statuses Unknown at sync does not complete",
+			createObject: true,
+			events: func(_ object.ObjMetadata) []event.Event {
+				return []event.Event{{Type: event.SyncEvent}}
+			},
+			expectErrs: []string{"resource Pod/ns/current-pod not confirmed deleted. status: Unknown", "context deadline exceeded"},
+		},
+		{
+			name:         "status event delivered after sync does not complete",
+			createObject: true,
+			events: func(id object.ObjMetadata) []event.Event {
+				return []event.Event{{Type: event.SyncEvent}, current(id)}
+			},
+			expectErrs: []string{"resource Pod/ns/current-pod still exists. status: Current", "context deadline exceeded"},
+		},
+		{
+			name: "resource absent from the cluster completes promptly at sync",
+			events: func(_ object.ObjMetadata) []event.Event {
+				return []event.Event{{Type: event.SyncEvent}}
+			},
+			expectPrompt: true,
+		},
+		{
+			name:   "lookup errors do not confirm deletion",
+			getErr: errors.New("transient apiserver error"),
+			events: func(_ object.ObjMetadata) []event.Event {
+				return []event.Event{{Type: event.SyncEvent}}
+			},
+			expectErrs: []string{"resource Pod/ns/current-pod not confirmed deleted. status: Unknown, last lookup error: transient apiserver error", "context deadline exceeded"},
+		},
+		{
+			name:   "forbidden lookups do not confirm deletion",
+			getErr: apierrors.NewForbidden(v1.Resource("pods"), "current-pod", errors.New("access denied")),
+			events: func(_ object.ObjMetadata) []event.Event {
+				return []event.Event{{Type: event.SyncEvent}}
+			},
+			expectErrs: []string{`resource Pod/ns/current-pod not confirmed deleted. status: Unknown, last lookup error: pods "current-pod" is forbidden`, "context deadline exceeded"},
+		},
+		{
+			name:   "mapping errors do not confirm deletion",
+			mapErr: errors.New("discovery unavailable"),
+			events: func(_ object.ObjMetadata) []event.Event {
+				return []event.Event{{Type: event.SyncEvent}}
+			},
+			expectErrs: []string{"resource Pod/ns/current-pod not confirmed deleted. status: Unknown, last lookup error: discovery unavailable", "context deadline exceeded"},
+		},
+		{
+			name: "resource reported NotFound completes promptly without the Sync event",
+			events: func(id object.ObjMetadata) []event.Event {
+				return []event.Event{notFound(id)}
+			},
+			expectPrompt: true,
+		},
+		{
+			name:     "absent resource behind an unsynced informer completes promptly",
+			unsynced: jobNoStatusManifest,
+			events: func(id object.ObjMetadata) []event.Event {
+				return []event.Event{notFound(id)}
+			},
+			expectPrompt: true,
+		},
+		{
+			name:           "existing resource behind an unsynced informer does not complete",
+			unsynced:       jobNoStatusManifest,
+			createUnsynced: true,
+			events: func(id object.ObjMetadata) []event.Event {
+				return []event.Event{notFound(id)}
+			},
+			expectErrs: []string{"resource Job/qual/test not confirmed deleted. status: Unknown", "context deadline exceeded"},
+		},
+		{
+			name:             "resource whose kind has no REST mapping completes promptly",
+			unsynced:         jobNoStatusManifest,
+			unmappedUnsynced: true,
+			events: func(_ object.ObjMetadata) []event.Event {
+				return []event.Event{{Type: event.SyncEvent}}
+			},
+			expectPrompt: true,
+		},
+		{
+			name:           "lookups stop at the first resource that still exists",
+			createObject:   true,
+			unsynced:       jobNoStatusManifest,
+			createUnsynced: true,
+			events: func(_ object.ObjMetadata) []event.Event {
+				return []event.Event{{Type: event.SyncEvent}}
+			},
+			expectErrs: []string{"resource Pod/ns/current-pod not confirmed deleted. status: Unknown", "resource Job/qual/test not confirmed deleted. status: Unknown", "context deadline exceeded"},
+			expectGets: 1,
+		},
+		{
+			// The pod is confirmed absent while Unknown, then reported again
+			// while the job is still being deleted.
+			name:           "resource reported again after it was confirmed absent does not complete",
+			unsynced:       jobNoStatusManifest,
+			createUnsynced: true,
+			delay:          300 * time.Millisecond,
+			events: func(id object.ObjMetadata) []event.Event {
+				jobID := object.ObjMetadata{Namespace: "qual", Name: "test", GroupKind: schema.GroupKind{Group: "batch", Kind: "Job"}}
+				return []event.Event{current(id), notFound(jobID)}
+			},
+			expectErrs: []string{"resource Pod/ns/current-pod still exists. status: Current", "context deadline exceeded"},
+		},
+		{
+			name: "absent resource completes without any watcher event",
+			events: func(_ object.ObjMetadata) []event.Event {
+				return nil
+			},
+			recheck:      time.Hour,
+			expectPrompt: true,
+		},
+		{
+			name:         "existing resource with no watcher event does not complete on a recheck",
+			createObject: true,
+			events: func(_ object.ObjMetadata) []event.Event {
+				return nil
+			},
+			recheck:    50 * time.Millisecond,
+			expectErrs: []string{"resource Pod/ns/current-pod not confirmed deleted. status: Unknown", "context deadline exceeded"},
+		},
+		{
+			name:         "failed lookup is retried on a recheck",
+			failFirstGet: true,
+			events: func(_ object.ObjMetadata) []event.Event {
+				return []event.Event{{Type: event.SyncEvent}}
+			},
+			recheck:      50 * time.Millisecond,
+			expectPrompt: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			c := newTestClient(t)
+			fakeClient := dynamicfake.NewSimpleDynamicClient(scheme.Scheme)
+			kinds := []schema.GroupVersionKind{v1.SchemeGroupVersion.WithKind("Pod")}
+			if !tt.unmappedUnsynced {
+				kinds = append(kinds, batchv1.SchemeGroupVersion.WithKind("Job"))
+			}
+			fakeMapper := testutil.NewFakeRESTMapper(kinds...)
+			statusWaiter := statusWaiter{
+				restMapper:            fakeMapper,
+				client:                fakeClient,
+				deleteRecheckInterval: tt.recheck,
+			}
+			if tt.mapErr != nil {
+				statusWaiter.restMapper = failingRESTMapper{RESTMapper: fakeMapper, err: tt.mapErr}
+			}
+			statusWaiter.SetLogger(slog.Default().Handler())
+			manifests := []string{podCurrentManifest}
+			if tt.unsynced != "" {
+				manifests = append(manifests, tt.unsynced)
+			}
+			objs := getRuntimeObjFromManifests(t, manifests)
+			u := objs[0].(*unstructured.Unstructured)
+			if tt.createObject {
+				gvr := getGVR(t, fakeMapper, u)
+				require.NoError(t, fakeClient.Tracker().Create(gvr, u, u.GetNamespace()))
+			}
+			if tt.createUnsynced {
+				other := objs[1].(*unstructured.Unstructured)
+				require.NoError(t, fakeClient.Tracker().Create(getGVR(t, fakeMapper, other), other, other.GetNamespace()))
+			}
+			if tt.getErr != nil {
+				fakeClient.PrependReactor("get", "pods", func(_ clienttesting.Action) (bool, runtime.Object, error) {
+					return true, nil, tt.getErr
+				})
+			}
+			if tt.failFirstGet {
+				var gets atomic.Int32
+				fakeClient.PrependReactor("get", "pods", func(_ clienttesting.Action) (bool, runtime.Object, error) {
+					if gets.Add(1) == 1 {
+						return true, nil, errors.New("transient apiserver error")
+					}
+					return false, nil, nil
+				})
+			}
+			id, err := object.RuntimeToObjMeta(u)
+			require.NoError(t, err)
+			sw := &scriptedStatusWatcher{events: tt.events(id), delay: tt.delay}
+			resourceList := getResourceListFromRuntimeObjs(t, c, objs)
+
+			ctx, cancel := context.WithTimeout(context.Background(), timeout)
+			defer cancel()
+			start := time.Now()
+			err = statusWaiter.waitForDelete(ctx, resourceList, sw)
+			elapsed := time.Since(start)
+
+			if tt.expectErrs != nil {
+				require.Error(t, err)
+				for _, expectedErrStr := range tt.expectErrs {
+					require.ErrorContains(t, err, expectedErrStr)
+				}
+				// The wait must run until the deadline instead of completing
+				// while a resource is not confirmed gone.
+				assert.GreaterOrEqual(t, elapsed, timeout/2, "delete wait completed while a resource was not confirmed gone")
+			} else {
+				require.NoError(t, err)
+			}
+			if tt.expectPrompt {
+				assert.Less(t, elapsed, timeout/2, "delete wait for absent resources should complete well before the timeout")
+			}
+			if tt.expectGets > 0 {
+				gets := 0
+				for _, action := range fakeClient.Actions() {
+					if action.GetVerb() == "get" {
+						gets++
+					}
+				}
+				assert.Equal(t, tt.expectGets, gets, "lookups should stop at the first resource that still exists")
+			}
+		})
+	}
+}
+
+// TestStatusWaitForDeleteAlreadyDeletedHookReturnsPromptly covers the #32214
+// acceptance criterion for fixing #32261: a hook object that was already
+// deleted (e.g. via the before-hook-creation delete policy) never receives a
+// status event, because the watcher never emits one for an object absent from
+// its initial LIST. The wait must still complete promptly rather than block
+// until the timeout, which is the regression that got the previous fix
+// (#32081) reverted.
+func TestStatusWaitForDeleteAlreadyDeletedHookReturnsPromptly(t *testing.T) {
+	t.Parallel()
+	c := newTestClient(t)
+	// The timeout is deliberately generous: the reverted #32081 made this
+	// scenario block for the entire timeout, so completion well before this
+	// timeout is what separates correct behavior from the regression.
+	timeout := time.Second * 60
+	fakeClient := dynamicfake.NewSimpleDynamicClient(scheme.Scheme)
+	fakeMapper := testutil.NewFakeRESTMapper(
+		v1.SchemeGroupVersion.WithKind("Pod"),
+	)
+	statusWaiter := statusWaiter{
+		restMapper: fakeMapper,
+		client:     fakeClient,
+	}
+	statusWaiter.SetLogger(slog.Default().Handler())
+	// The hook object is intentionally never created: it was already deleted
+	// before the wait started, so it is absent from the watcher's initial LIST
+	// and stays UnknownStatus for the entire watch.
+	objManifest := getRuntimeObjFromManifests(t, []string{hookPodManifest})
+	resourceList := getResourceListFromRuntimeObjs(t, c, objManifest)
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- statusWaiter.WaitForDelete(resourceList, timeout)
+	}()
+	select {
+	case err := <-errCh:
+		require.NoError(t, err)
+	case <-time.After(time.Second * 10):
+		t.Fatal("WaitForDelete blocked on an already-deleted hook object; it must return promptly instead of waiting out the timeout")
+	}
 }
 
 func TestStatusWait(t *testing.T) {
@@ -1776,4 +2139,216 @@ func TestWatchUntilReadyWithCustomReaders(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestStatusWaitForDeleteLookupsDoNotBlockEvents covers the cost of confirming
+// deletions with live lookups. cli-utils calls the collector's observer on the
+// goroutine that processes watcher events and documents that the callback must
+// return quickly, so a lookup made from there holds up every other resource:
+// an event that would complete the wait waits for the API call to finish. A
+// resource that keeps reporting Unknown is also never confirmed, so looking it
+// up per event turns watcher churn into one API call each.
+func TestStatusWaitForDeleteLookupsDoNotBlockEvents(t *testing.T) {
+	t.Parallel()
+	notFound := func(id object.ObjMetadata) event.Event {
+		return event.Event{
+			Type: event.ResourceUpdateEvent,
+			Resource: &event.ResourceStatus{
+				Identifier: id,
+				Status:     status.NotFoundStatus,
+			},
+		}
+	}
+
+	t.Run("an event completing the wait is not queued behind a slow lookup", func(t *testing.T) {
+		t.Parallel()
+		timeout := 10 * time.Second
+		lookupDelay := 2 * time.Second
+		c := newTestClient(t)
+		fakeClient := dynamicfake.NewSimpleDynamicClient(scheme.Scheme)
+		fakeMapper := testutil.NewFakeRESTMapper(
+			v1.SchemeGroupVersion.WithKind("Pod"),
+			batchv1.SchemeGroupVersion.WithKind("Job"),
+		)
+		fakeClient.PrependReactor("get", "jobs", func(_ clienttesting.Action) (bool, runtime.Object, error) {
+			time.Sleep(lookupDelay)
+			return false, nil, nil
+		})
+		statusWaiter := statusWaiter{restMapper: fakeMapper, client: fakeClient}
+		statusWaiter.SetLogger(slog.Default().Handler())
+		// Neither object is created: both were deleted before the wait started.
+		objs := getRuntimeObjFromManifests(t, []string{podCurrentManifest, jobNoStatusManifest})
+		podID, err := object.RuntimeToObjMeta(objs[0].(*unstructured.Unstructured))
+		require.NoError(t, err)
+		jobID, err := object.RuntimeToObjMeta(objs[1].(*unstructured.Unstructured))
+		require.NoError(t, err)
+		sw := &scriptedStatusWatcher{events: []event.Event{notFound(podID), notFound(jobID)}}
+		resourceList := getResourceListFromRuntimeObjs(t, c, objs)
+
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		start := time.Now()
+		err = statusWaiter.waitForDelete(ctx, resourceList, sw)
+		elapsed := time.Since(start)
+		require.NoError(t, err)
+		assert.Less(t, elapsed, lookupDelay/2, "the queued NotFound event completing the wait was held up by a lookup")
+	})
+
+	t.Run("a resource that keeps reporting Unknown is looked up per interval, not per event", func(t *testing.T) {
+		t.Parallel()
+		timeout := time.Second
+		recheck := 250 * time.Millisecond
+		c := newTestClient(t)
+		fakeClient := dynamicfake.NewSimpleDynamicClient(scheme.Scheme)
+		fakeMapper := testutil.NewFakeRESTMapper(
+			v1.SchemeGroupVersion.WithKind("Pod"),
+			batchv1.SchemeGroupVersion.WithKind("Job"),
+		)
+		statusWaiter := statusWaiter{
+			restMapper:            fakeMapper,
+			client:                fakeClient,
+			deleteRecheckInterval: recheck,
+		}
+		statusWaiter.SetLogger(slog.Default().Handler())
+		objs := getRuntimeObjFromManifests(t, []string{podCurrentManifest, jobNoStatusManifest})
+		// The pod still exists and its informer never reports it, so it stays
+		// Unknown and no lookup can confirm it gone.
+		pod := objs[0].(*unstructured.Unstructured)
+		require.NoError(t, fakeClient.Tracker().Create(getGVR(t, fakeMapper, pod), pod, pod.GetNamespace()))
+		jobID, err := object.RuntimeToObjMeta(objs[1].(*unstructured.Unstructured))
+		require.NoError(t, err)
+		events := make([]event.Event, 0, 200)
+		for range 200 {
+			events = append(events, notFound(jobID))
+		}
+		sw := &scriptedStatusWatcher{events: events}
+		resourceList := getResourceListFromRuntimeObjs(t, c, objs)
+
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		err = statusWaiter.waitForDelete(ctx, resourceList, sw)
+		require.ErrorContains(t, err, "context deadline exceeded")
+		gets := 0
+		for _, action := range fakeClient.Actions() {
+			if action.GetVerb() == "get" {
+				gets++
+			}
+		}
+		assert.LessOrEqual(t, gets, int(timeout/recheck)+1, "lookups should be bounded by the recheck interval, not by the number of events")
+	})
+}
+
+// TestStatusWaitForDeleteConfirmsLastUnknownOnEvent covers a resource that was
+// deleted before the wait started, so it never gets a watcher event, next to
+// one still being deleted. The first lookup round stops at the resource that
+// still exists, which sorts first, so the deleted one is not looked up yet.
+// Once the other resource's NotFound event leaves only it holding up the wait,
+// it must be looked up then rather than on the next tick.
+func TestStatusWaitForDeleteConfirmsLastUnknownOnEvent(t *testing.T) {
+	t.Parallel()
+	timeout := 10 * time.Second
+	recheck := 2 * time.Second
+	tests := []struct {
+		name         string
+		failFirstGet bool
+		maxElapsed   time.Duration
+		expectGets   int
+	}{
+		{
+			name:       "deleted resource is confirmed when the last event arrives",
+			maxElapsed: recheck * 3 / 4,
+			expectGets: 1,
+		},
+		{
+			name:         "failed lookup on the last event is retried on the next tick",
+			failFirstGet: true,
+			maxElapsed:   recheck * 7 / 4,
+			expectGets:   2,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			c := newTestClient(t)
+			fakeClient := dynamicfake.NewSimpleDynamicClient(scheme.Scheme)
+			fakeMapper := testutil.NewFakeRESTMapper(
+				v1.SchemeGroupVersion.WithKind("Pod"),
+				batchv1.SchemeGroupVersion.WithKind("Job"),
+			)
+			statusWaiter := statusWaiter{
+				restMapper:            fakeMapper,
+				client:                fakeClient,
+				deleteRecheckInterval: recheck,
+			}
+			statusWaiter.SetLogger(slog.Default().Handler())
+			objs := getRuntimeObjFromManifests(t, []string{podCurrentManifest, jobNoStatusManifest})
+			pod := objs[0].(*unstructured.Unstructured)
+			require.NoError(t, fakeClient.Tracker().Create(getGVR(t, fakeMapper, pod), pod, pod.GetNamespace()))
+			if tt.failFirstGet {
+				var gets atomic.Int32
+				fakeClient.PrependReactor("get", "jobs", func(_ clienttesting.Action) (bool, runtime.Object, error) {
+					if gets.Add(1) == 1 {
+						return true, nil, errors.New("transient apiserver error")
+					}
+					return false, nil, nil
+				})
+			}
+			podID, err := object.RuntimeToObjMeta(pod)
+			require.NoError(t, err)
+			sw := &scriptedStatusWatcher{
+				events: []event.Event{{
+					Type: event.ResourceUpdateEvent,
+					Resource: &event.ResourceStatus{
+						Identifier: podID,
+						Status:     status.NotFoundStatus,
+					},
+				}},
+				delay: 300 * time.Millisecond,
+			}
+			resourceList := getResourceListFromRuntimeObjs(t, c, objs)
+
+			ctx, cancel := context.WithTimeout(context.Background(), timeout)
+			defer cancel()
+			start := time.Now()
+			err = statusWaiter.waitForDelete(ctx, resourceList, sw)
+			elapsed := time.Since(start)
+			require.NoError(t, err)
+			assert.Less(t, elapsed, tt.maxElapsed, "the deleted resource was not looked up when the last event left only it pending")
+			gets := 0
+			for _, action := range fakeClient.Actions() {
+				if action.GetVerb() == "get" && action.GetResource().Resource == "jobs" {
+					gets++
+				}
+			}
+			assert.Equal(t, tt.expectGets, gets)
+		})
+	}
+}
+
+// TestStatusWaitForDeleteClusterScopedLookup covers a cluster-scoped resource
+// whose identifier carries a namespace, as a ResourceList built by hand can.
+// Its lookup must not be namespaced: the 404 from a namespaced path would
+// confirm a deletion that never happened.
+func TestStatusWaitForDeleteClusterScopedLookup(t *testing.T) {
+	t.Parallel()
+	timeout := time.Second
+	fakeClient := dynamicfake.NewSimpleDynamicClient(scheme.Scheme)
+	clusterRoleGVK := schema.GroupVersion{Group: "rbac.authorization.k8s.io", Version: "v1"}.WithKind("ClusterRole")
+	mapper := meta.NewDefaultRESTMapper([]schema.GroupVersion{clusterRoleGVK.GroupVersion()})
+	mapper.Add(clusterRoleGVK, meta.RESTScopeRoot)
+	statusWaiter := statusWaiter{restMapper: mapper, client: fakeClient}
+	statusWaiter.SetLogger(slog.Default().Handler())
+	clusterRole := getRuntimeObjFromManifests(t, []string{clusterRoleManifest})[0].(*unstructured.Unstructured)
+	require.NoError(t, fakeClient.Tracker().Create(getGVR(t, mapper, clusterRole), clusterRole, ""))
+	withNamespace := clusterRole.DeepCopy()
+	withNamespace.SetNamespace("ns")
+
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	start := time.Now()
+	err := statusWaiter.waitForDelete(ctx, ResourceList{{Object: withNamespace}}, &scriptedStatusWatcher{})
+	elapsed := time.Since(start)
+	require.ErrorContains(t, err, "resource ClusterRole/ns/test-cluster-role not confirmed deleted. status: Unknown")
+	require.ErrorContains(t, err, "context deadline exceeded")
+	assert.GreaterOrEqual(t, elapsed, timeout/2, "delete wait completed for a cluster-scoped resource that still exists")
 }
