@@ -19,11 +19,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"helm.sh/helm/v4/internal/plugin"
 	"helm.sh/helm/v4/pkg/registry"
@@ -208,8 +210,13 @@ func isRemoteHTTPArchive(source string) bool {
 		contentType := res.Header.Get("content-type")
 		foundSuffix, ok := mediaTypeToExtension(contentType)
 		if !ok {
-			// Media type not recognized
-			return false
+			// The media type is not one we know. A tarball is often served
+			// without an archive suffix in the URL and with a generic content
+			// type, so look at the content before giving up.
+			if !isGenericMediaType(contentType) {
+				return false
+			}
+			return looksLikeArchive(source)
 		}
 
 		for suffix := range Extractors {
@@ -219,6 +226,48 @@ func isRemoteHTTPArchive(source string) bool {
 		}
 	}
 	return false
+}
+
+// isGenericMediaType reports whether a content type says nothing about the
+// format of the resource it describes.
+func isGenericMediaType(contentType string) bool {
+	mediaType, _, _ := strings.Cut(contentType, ";")
+	switch strings.ToLower(strings.TrimSpace(mediaType)) {
+	case "", "application/octet-stream", "binary/octet-stream":
+		return true
+	default:
+		return false
+	}
+}
+
+// looksLikeArchive fetches the beginning of a remote resource and reports
+// whether it is an archive Helm can extract.
+func looksLikeArchive(source string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, source, http.NoBody)
+	if err != nil {
+		return false
+	}
+	// Only the first bytes are needed to recognize the format.
+	req.Header.Set("Range", "bytes=0-511")
+
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return false
+	}
+	defer res.Body.Close()
+
+	if res.StatusCode != http.StatusOK && res.StatusCode != http.StatusPartialContent {
+		return false
+	}
+
+	// A short read is fine, an archive signature is at the very beginning.
+	head, err := io.ReadAll(io.LimitReader(res.Body, 512))
+	if err != nil {
+		return false
+	}
+	return isGzip(head)
 }
 
 // isPlugin checks if the directory contains a plugin.yaml file.
