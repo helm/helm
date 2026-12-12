@@ -56,7 +56,7 @@ func TestBadChart(t *testing.T) {
 				i = true
 			}
 		}
-		if msg.Severity == support.WarningSev {
+		if msg.Severity == support.InfoSev {
 			if strings.Contains(msg.Err.Error(), "does not exist") {
 				w = true
 			}

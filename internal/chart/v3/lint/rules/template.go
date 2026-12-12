@@ -57,19 +57,25 @@ func TemplatesWithSkipSchemaValidation(linter *support.Linter, values map[string
 	fpath := "templates/"
 	templatesPath := filepath.Join(linter.ChartDir, fpath)
 
-	// Templates directory is optional for now
-	templatesDirExists := linter.RunLinterRule(support.WarningSev, fpath, templatesDirExists(templatesPath))
-	if !templatesDirExists {
-		return
-	}
-
-	validTemplatesDir := linter.RunLinterRule(support.ErrorSev, fpath, validateTemplatesDir(templatesPath))
-	if !validTemplatesDir {
-		return
+	// The templates directory is optional (umbrella or CRD-only charts have none),
+	// so report it as INFO: `helm lint --strict` still passes, but a typo is visible.
+	// The chart is still loaded and rendered, so values are validated against
+	// subchart schemas.
+	hasTemplatesDir := linter.RunLinterRule(support.InfoSev, fpath, templatesDirExists(templatesPath))
+	if hasTemplatesDir {
+		validTemplatesDir := linter.RunLinterRule(support.ErrorSev, fpath, validateTemplatesDir(templatesPath))
+		if !validTemplatesDir {
+			return
+		}
 	}
 
 	// Load chart and parse templates
 	chart, err := loader.Load(linter.ChartDir)
+
+	// Without templates/, a load failure is already reported for the chart itself.
+	if err != nil && !hasTemplatesDir {
+		return
+	}
 
 	chartLoaded := linter.RunLinterRule(support.ErrorSev, fpath, err)
 
