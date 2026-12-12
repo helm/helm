@@ -19,12 +19,15 @@ package rules
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 
 	"helm.sh/helm/v4/pkg/chart/common"
 	"helm.sh/helm/v4/pkg/chart/common/util"
+	chart "helm.sh/helm/v4/pkg/chart/v2"
 	"helm.sh/helm/v4/pkg/chart/v2/lint/support"
+	"helm.sh/helm/v4/pkg/chart/v2/loader"
 )
 
 // ValuesWithOverrides tests the values.yaml file.
@@ -78,8 +81,30 @@ func validateValuesFile(valuesPath string, overrides map[string]any, skipSchemaV
 	}
 
 	if !skipSchemaValidation {
-		return util.ValidateAgainstSingleSchema(coalescedValues, schema)
+		chrt, err := loadChartWithDependencies(filepath.Dir(valuesPath))
+		if err != nil {
+			// A chart Helm cannot load is reported by the templates rule. Validate the
+			// schema on its own instead, so that this rule keeps reporting what it
+			// reported before for such charts.
+			slog.Debug("unable to load chart to resolve dependency schemas", "chart", valuesPath, "error", err)
+			return util.ValidateAgainstSingleSchema(coalescedValues, schema)
+		}
+		if chrt == nil {
+			return util.ValidateAgainstSingleSchema(coalescedValues, schema)
+		}
+		return util.ValidateAgainstSingleSchemaWithDependencies(coalescedValues, schema, chrt)
 	}
 
 	return nil
+}
+
+// loadChartWithDependencies loads the chart valuesPath belongs to, so that the
+// values schema of its dependency charts can be referenced from values.schema.json.
+// It returns a nil chart when the chart has no dependencies, as there is nothing to
+// resolve then.
+func loadChartWithDependencies(chartDir string) (*chart.Chart, error) {
+	if _, err := os.Stat(filepath.Join(chartDir, "charts")); err != nil {
+		return nil, nil
+	}
+	return loader.Load(chartDir)
 }
