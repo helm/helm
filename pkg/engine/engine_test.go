@@ -17,6 +17,7 @@ limitations under the License.
 package engine
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"path"
@@ -1389,4 +1390,113 @@ func TestRenderSubchartDefaultNilNoStringify(t *testing.T) {
 	rendered := out["parent/charts/child/templates/test.yaml"]
 	assert.NotContains(t, rendered, "%!s(<nil>)", "Rendered output contains %%!s(<nil>), got: %q", rendered)
 	assert.Equal(t, "subPath: fallback", rendered)
+}
+
+func TestRenderWithContextCancellation(t *testing.T) {
+	modTime := time.Now()
+	helper := &common.File{Name: "templates/_helpers.tpl", ModTime: modTime, Data: []byte(`{{- define "helper" }}helper{{ end -}}`)}
+
+	tests := []struct {
+		name        string
+		tpl         string
+		cancelFirst bool
+		wantErr     bool
+	}{
+		{
+			name: "not cancelled",
+			tpl:  `{{ cancel }}{{ include "helper" . }}`,
+		},
+		{
+			name:        "cancelled before render",
+			tpl:         `text`,
+			cancelFirst: true,
+			wantErr:     true,
+		},
+		{
+			name:    "include after cancel",
+			tpl:     `{{ cancel }}{{ include "helper" . }}`,
+			wantErr: true,
+		},
+		{
+			name:    "tpl after cancel",
+			tpl:     `{{ cancel }}{{ tpl "text" . }}`,
+			wantErr: true,
+		},
+		{
+			name:    "loop with include after cancel",
+			tpl:     `{{ cancel }}{{ range until 1000000 }}{{ include "helper" $ }}{{ end }}`,
+			wantErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := &chart.Chart{
+				Metadata: &chart.Metadata{Name: "ctx"},
+				Templates: []*common.File{
+					helper,
+					{Name: "templates/manifest", ModTime: modTime, Data: []byte(tt.tpl)},
+				},
+			}
+			v := common.Values{"Values": common.Values{}, "Chart": c.Metadata}
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tt.cancelFirst {
+				cancel()
+			}
+
+			e := new(Engine)
+			e.CustomTemplateFuncs = template.FuncMap{
+				"cancel": func() string {
+					if tt.wantErr {
+						cancel()
+					}
+					return ""
+				},
+			}
+
+			out, err := e.RenderWithContext(ctx, c, v)
+			if !tt.wantErr {
+				require.NoError(t, err)
+				assert.Equal(t, "helper", out["ctx/templates/manifest"])
+				return
+			}
+			require.ErrorIs(t, err, context.Canceled)
+			assert.Empty(t, out)
+		})
+	}
+}
+
+func TestRenderWithContextCancelledBetweenFiles(t *testing.T) {
+	modTime := time.Now()
+	c := &chart.Chart{
+		Metadata: &chart.Metadata{Name: "ctx"},
+		Templates: []*common.File{
+			{Name: "templates/a", ModTime: modTime, Data: []byte(`{{ cancel }}a`)},
+			{Name: "templates/b", ModTime: modTime, Data: []byte(`{{ cancel }}b`)},
+		},
+	}
+	v := common.Values{"Values": common.Values{}, "Chart": c.Metadata}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	// The first file to render cancels the context and then completes,
+	// because it calls neither include nor tpl. Only the check between
+	// files can stop the second one.
+	calls := 0
+	e := new(Engine)
+	e.CustomTemplateFuncs = template.FuncMap{
+		"cancel": func() string {
+			calls++
+			cancel()
+			return ""
+		},
+	}
+
+	out, err := e.RenderWithContext(ctx, c, v)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Empty(t, out, "files rendered before cancellation must be discarded")
+	assert.Equal(t, 1, calls, "rendering must stop before the second file")
 }
