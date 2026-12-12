@@ -565,6 +565,17 @@ func TestDedupeRepos(t *testing.T) {
 				},
 			},
 		},
+		{
+			name: "same URL with separate repository names",
+			repos: []*repo.Entry{
+				{Name: "primary", URL: "https://example.com/charts"},
+				{Name: "secondary", URL: "https://example.com/charts/"},
+			},
+			want: []*repo.Entry{
+				{Name: "primary", URL: "https://example.com/charts"},
+				{Name: "secondary", URL: "https://example.com/charts/"},
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
