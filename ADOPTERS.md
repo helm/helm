@@ -20,6 +20,7 @@
 - [Softonic](https://hello.softonic.com/)  
 - [SyncTune](https://mb-consulting.dev)  
 - [Syself](https://syself.com)  
+- [Todea](https://todea.co.kr)  
 - [Ville de Montreal](https://montreal.ca)  
 
 
