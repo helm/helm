@@ -155,7 +155,7 @@ func TestHTTPInstallerWithoutArchiveSuffix(t *testing.T) {
 
 func TestHTTPInstallerRejectsInvalidGzipWithoutArchiveSuffix(t *testing.T) {
 	ensure.HelmHome(t)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/octet-stream")
 		_, _ = w.Write([]byte{0x1f, 0x8b, 0x08})
 	}))
