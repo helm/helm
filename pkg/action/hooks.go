@@ -29,6 +29,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	release "helm.sh/helm/v4/pkg/release/v1"
+	releaseutil "helm.sh/helm/v4/pkg/release/v1/util"
 )
 
 // execHook executes all of the hooks for the given hook event.
@@ -70,8 +71,11 @@ func (cfg *Configuration) execHookWithDelayedShutdown(rl *release.Release, hook 
 		}
 	}
 
-	// hooke are pre-ordered by kind, so keep order stable
-	sort.Stable(hookByWeight(executingHooks))
+	kindOrder := releaseutil.InstallOrder
+	if hook == release.HookPreDelete || hook == release.HookPostDelete {
+		kindOrder = releaseutil.UninstallOrder
+	}
+	sort.Stable(hookByWeight{hooks: executingHooks, kindOrder: kindOrder})
 
 	for i, h := range executingHooks {
 		// Set default delete policy to before-hook-creation
@@ -164,16 +168,32 @@ func (cfg *Configuration) execHookWithDelayedShutdown(rl *release.Release, hook 
 	}, nil
 }
 
-// hookByWeight is a sorter for hooks
-type hookByWeight []*release.Hook
+// hookByWeight orders hooks by weight, resource kind and name.
+type hookByWeight struct {
+	hooks     []*release.Hook
+	kindOrder releaseutil.KindSortOrder
+}
 
-func (x hookByWeight) Len() int      { return len(x) }
-func (x hookByWeight) Swap(i, j int) { x[i], x[j] = x[j], x[i] }
+func (x hookByWeight) Len() int      { return len(x.hooks) }
+func (x hookByWeight) Swap(i, j int) { x.hooks[i], x.hooks[j] = x.hooks[j], x.hooks[i] }
 func (x hookByWeight) Less(i, j int) bool {
-	if x[i].Weight == x[j].Weight {
-		return x[i].Name < x[j].Name
+	a, b := x.hooks[i], x.hooks[j]
+	if a.Weight != b.Weight {
+		return a.Weight < b.Weight
 	}
-	return x[i].Weight < x[j].Weight
+	if a.Kind == b.Kind {
+		return a.Name < b.Name
+	}
+	for _, kind := range x.kindOrder {
+		switch kind {
+		case a.Kind:
+			return true
+		case b.Kind:
+			return false
+		}
+	}
+	// Unknown kinds follow the known kinds in alphabetical order.
+	return a.Kind < b.Kind
 }
 
 // deleteHookByPolicy deletes a hook if the hook policy instructs it to
