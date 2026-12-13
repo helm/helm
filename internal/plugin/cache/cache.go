@@ -17,6 +17,8 @@ limitations under the License.
 package cache
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"net/url"
 	"regexp"
 	"strings"
@@ -63,5 +65,11 @@ func Key(repo string) (string, error) {
 	if u.Path != "" {
 		key.WriteString(strings.ReplaceAll(u.Path, "/", "-"))
 	}
-	return strings.ReplaceAll(key.String(), ":", "-"), nil
+	// Flattening separators to "-" is lossy: "example/foo-bar" and
+	// "example/foo/bar" would produce the same key and share a cache
+	// directory. Append a hash of the original source so distinct
+	// sources always get distinct keys, while keeping the readable
+	// prefix for debugging.
+	sum := sha256.Sum256([]byte(repo))
+	return strings.ReplaceAll(key.String(), ":", "-") + "-" + hex.EncodeToString(sum[:16]), nil
 }
