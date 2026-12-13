@@ -68,9 +68,11 @@ func readDirNames(dirname string) ([]string, error) {
 // symlink pointing back into one of them can be reported instead of
 // recursing until the path grows too long to open.
 func symwalk(path string, info os.FileInfo, walkFn filepath.WalkFunc, ancestors []string) error {
+	resolved := ""
 	// Recursively walk symlinked directories.
 	if IsSymlink(info) {
-		resolved, err := filepath.EvalSymlinks(path)
+		var err error
+		resolved, err = filepath.EvalSymlinks(path)
 		if err != nil {
 			return fmt.Errorf("error evaluating symlink %s: %w", path, err)
 		}
@@ -85,10 +87,14 @@ func symwalk(path string, info os.FileInfo, walkFn filepath.WalkFunc, ancestors 
 		// Resolve the directory so that the same directory reached
 		// through different symlink names compares equal. A directory
 		// that is already an ancestor means the walk would loop.
-		resolved, err := filepath.EvalSymlinks(path)
-		if err != nil {
-			if resolved, err = filepath.Abs(path); err != nil {
-				resolved = filepath.Clean(path)
+		// Symlinked dirs were already resolved above.
+		if resolved == "" {
+			var err error
+			resolved, err = filepath.EvalSymlinks(path)
+			if err != nil {
+				// Don't silently fall back to an unresolved path:
+				// cycle detection would quietly stop working.
+				return walkFn(path, info, err)
 			}
 		}
 		for _, ancestor := range ancestors {
@@ -96,6 +102,9 @@ func symwalk(path string, info os.FileInfo, walkFn filepath.WalkFunc, ancestors 
 				return fmt.Errorf("symlink cycle detected: %s resolves to %s, which is already being walked", path, resolved)
 			}
 		}
+		// Siblings share the backing array and overwrite the same
+		// slot in turn. That is fine while the walk is sequential;
+		// copy before parallelising.
 		ancestors = append(ancestors, resolved)
 	}
 

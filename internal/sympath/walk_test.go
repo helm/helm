@@ -154,7 +154,52 @@ func TestWalkSymlinkCycle(t *testing.T) {
 		return err
 	})
 	require.ErrorContains(t, err, "symlink cycle detected")
-	assert.Less(t, count, 10, "walk should stop at the cycle, not recurse into it")
+	// dir, Chart.yaml, templates; walkFn is not called for the loop.
+	assert.Equal(t, 3, count, "walk should stop at the cycle, not recurse into it")
+}
+
+func TestWalkSymlinkCycleDeepChain(t *testing.T) {
+	dir := t.TempDir()
+	deep := filepath.Join(dir, "a", "b")
+	require.NoError(t, os.MkdirAll(deep, 0o770))
+	require.NoError(t, os.Symlink(dir, filepath.Join(deep, "loop")))
+
+	count := 0
+	err := Walk(dir, func(_ string, _ os.FileInfo, err error) error {
+		count++
+		return err
+	})
+	require.ErrorContains(t, err, "symlink cycle detected")
+	// dir, a, b; walkFn is not called for the loop.
+	assert.Equal(t, 3, count)
+}
+
+func TestWalkSymlinkUnequalDepths(t *testing.T) {
+	// The same directory linked at different depths is not a cycle.
+	dir := t.TempDir()
+	real := filepath.Join(dir, "real")
+	require.NoError(t, os.Mkdir(real, 0o770))
+	require.NoError(t, os.WriteFile(filepath.Join(real, "a.yaml"), []byte("a: true\n"), 0o644))
+	require.NoError(t, os.Symlink(real, filepath.Join(dir, "link1")))
+	sub := filepath.Join(dir, "sub")
+	require.NoError(t, os.Mkdir(sub, 0o770))
+	require.NoError(t, os.Symlink(real, filepath.Join(sub, "link2")))
+
+	var files []string
+	err := Walk(dir, func(path string, info os.FileInfo, err error) error {
+		if err == nil && !info.IsDir() {
+			rel, relErr := filepath.Rel(dir, path)
+			require.NoError(t, relErr)
+			files = append(files, rel)
+		}
+		return err
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{
+		filepath.Join("link1", "a.yaml"),
+		filepath.Join("real", "a.yaml"),
+		filepath.Join("sub", "link2", "a.yaml"),
+	}, files)
 }
 
 func TestWalkSymlinkToSiblingDir(t *testing.T) {
