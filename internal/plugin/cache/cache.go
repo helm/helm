@@ -67,9 +67,12 @@ func Key(repo string) (string, error) {
 	}
 	// Flattening separators to "-" is lossy: "example/foo-bar" and
 	// "example/foo/bar" would produce the same key and share a cache
-	// directory. Append a hash of the original source so distinct
-	// sources always get distinct keys, while keeping the readable
-	// prefix for debugging.
+	// directory. Append a truncated hash (128 bits of SHA-256) of the
+	// original source string so distinct sources get distinct keys in
+	// practice, while keeping the readable prefix for debugging. The
+	// hash covers the raw spelling, so two spellings of one source
+	// (host case, default port, trailing slash) get separate entries:
+	// duplicate cache directories, but never the wrong cached clone.
 	sum := sha256.Sum256([]byte(repo))
 	return strings.ReplaceAll(key.String(), ":", "-") + "-" + hex.EncodeToString(sum[:16]), nil
 }

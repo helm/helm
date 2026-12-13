@@ -32,6 +32,9 @@ func TestKeyDoesNotCollide(t *testing.T) {
 		{"https://github.com/example/foo-bar", "https://github.com/example/foo/bar"},
 		{"https://example.com:8080/plugin", "https://example.com-8080/plugin"},
 		{"git@github.com:example/foo-bar", "git@github.com:example/foo/bar"},
+		// The readable prefix ignores the query string; only the hash
+		// of the raw source tells these two apart.
+		{"https://example.com/plugin?ref=main", "https://example.com/plugin?ref=dev"},
 	}
 	for _, pair := range pairs {
 		a, err := Key(pair[0])
@@ -52,4 +55,15 @@ func TestKeyStableAndFilesystemSafe(t *testing.T) {
 	assert.NotContains(t, first, "/")
 	assert.NotContains(t, first, ":")
 	assert.True(t, strings.HasPrefix(first, "https-github.com-example-foo-bar"))
+}
+
+// The hash suffix adds 33 characters to a single directory name, so a
+// long (but realistic) source must stay well under the 255-byte
+// component limit.
+func TestKeyLongSourceWithinComponentLimit(t *testing.T) {
+	const source = "https://plugins.example-company.internal/teams/platform-engineering/helm-plugins/repository-tools/deployment-helper"
+	key, err := Key(source)
+	require.NoError(t, err)
+	assert.Less(t, len(key), 255)
+	t.Logf("key length %d for %q", len(key), source)
 }
