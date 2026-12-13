@@ -324,6 +324,12 @@ func (t *parser) keyIndex() (int, error) {
 	stop := runeSet([]rune{']'})
 	v, _, err := runesUntil(t.sc, stop)
 	if err != nil {
+		if errors.Is(err, io.EOF) {
+			// An unterminated index is malformed input, not a clean end of
+			// input: returning io.EOF here would make parse() silently drop
+			// the whole assignment.
+			return 0, fmt.Errorf("unterminated list index %q: missing closing ']'", string(v))
+		}
 		return 0, err
 	}
 	// v should be the index

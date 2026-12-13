@@ -380,6 +380,26 @@ func TestParseSet(t *testing.T) {
 			str: "]={}].",
 			err: true,
 		},
+		{
+			str: "a[2",
+			err: true,
+		},
+		{
+			str: "x=1,a[2",
+			err: true,
+		},
+		{
+			str: "a[abc",
+			err: true,
+		},
+		{
+			str: "a.b[3",
+			err: true,
+		},
+		{
+			str: "a[0][1",
+			err: true,
+		},
 	}
 
 	for _, tt := range tests {
