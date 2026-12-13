@@ -825,3 +825,43 @@ func TestCoalesceValuesSubchartNilCleanedWhenUserPartiallyOverrides(t *testing.T
 	_, ok = keyMapping["password"]
 	is.False(ok, "Expected keyMapping.password (nil from chart defaults) to be removed even when user partially overrides the map")
 }
+
+func TestCoalesceTablesListOfTables(t *testing.T) {
+	is := assert.New(t)
+
+	// Overriding one field of a list element keeps the element's other
+	// fields from the lower-precedence values (issue #12756).
+	dst := map[string]any{
+		"ingress": map[string]any{
+			"hosts": []any{map[string]any{"host": "podinfo.example.com"}},
+		},
+	}
+	src := map[string]any{
+		"ingress": map[string]any{
+			"hosts": []any{map[string]any{
+				"host":  "chart.example.com",
+				"paths": []any{map[string]any{"path": "/"}},
+			}},
+		},
+	}
+	out := CoalesceTables(dst, src)
+	hosts := out["ingress"].(map[string]any)["hosts"].([]any)
+	is.Len(hosts, 1)
+	is.Equal("podinfo.example.com", hosts[0].(map[string]any)["host"])
+	is.Equal([]any{map[string]any{"path": "/"}}, hosts[0].(map[string]any)["paths"])
+
+	// Arrays of scalars are still replaced, not merged or extended.
+	dst = map[string]any{"list": []any{"c", "d"}}
+	src = map[string]any{"list": []any{"a", "b", "c"}}
+	is.Equal([]any{"c", "d"}, CoalesceTables(dst, src)["list"])
+
+	// A shorter list of tables is not extended with default elements.
+	dst = map[string]any{"hosts": []any{map[string]any{"host": "one.example.com"}}}
+	src = map[string]any{"hosts": []any{
+		map[string]any{"host": "a.example.com", "paths": []any{"/a"}},
+		map[string]any{"host": "b.example.com", "paths": []any{"/b"}},
+	}}
+	hosts = CoalesceTables(dst, src)["hosts"].([]any)
+	is.Len(hosts, 1)
+	is.Equal([]any{"/a"}, hosts[0].(map[string]any)["paths"])
+}
