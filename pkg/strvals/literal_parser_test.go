@@ -275,6 +275,18 @@ func TestParseLiteral(t *testing.T) {
 			str:    `name=em%GT)tqUDqz,i-\h+Mbqs-!:.m\\rE=mkbM#rR}@{-k@`,
 			expect: map[string]any{"name": `em%GT)tqUDqz,i-\h+Mbqs-!:.m\\rE=mkbM#rR}@{-k@`},
 		},
+		{
+			str: "a[2",
+			err: true,
+		},
+		{
+			str: "a.b[3",
+			err: true,
+		},
+		{
+			str: "a[0][1",
+			err: true,
+		},
 	}
 
 	for _, tt := range cases {

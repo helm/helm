@@ -644,6 +644,12 @@ func TestParseJSON(t *testing.T) {
 			expect: nil,
 			err:    true,
 		},
+		{ // unterminated list index
+			input:  "a[2",
+			got:    map[string]any{},
+			expect: nil,
+			err:    true,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.input, func(t *testing.T) {
