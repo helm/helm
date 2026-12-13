@@ -39,7 +39,7 @@ func Walk(root string, walkFn filepath.WalkFunc) error {
 	if err != nil {
 		err = walkFn(root, nil, err)
 	} else {
-		err = symwalk(root, info, walkFn)
+		err = symwalk(root, info, walkFn, nil)
 	}
 	if errors.Is(err, filepath.SkipDir) {
 		return nil
@@ -63,8 +63,11 @@ func readDirNames(dirname string) ([]string, error) {
 	return names, nil
 }
 
-// symwalk recursively descends path, calling walkFn.
-func symwalk(path string, info os.FileInfo, walkFn filepath.WalkFunc) error {
+// symwalk recursively descends path, calling walkFn. ancestors holds the
+// resolved paths of the directories currently being walked, so that a
+// symlink pointing back into one of them can be reported instead of
+// recursing until the path grows too long to open.
+func symwalk(path string, info os.FileInfo, walkFn filepath.WalkFunc, ancestors []string) error {
 	// Recursively walk symlinked directories.
 	if IsSymlink(info) {
 		resolved, err := filepath.EvalSymlinks(path)
@@ -76,10 +79,24 @@ func symwalk(path string, info os.FileInfo, walkFn filepath.WalkFunc) error {
 		if info, err = os.Lstat(resolved); err != nil {
 			return err
 		}
-		if err := symwalk(path, info, walkFn); err != nil && !errors.Is(err, filepath.SkipDir) {
-			return err
+	}
+
+	if info.IsDir() {
+		// Resolve the directory so that the same directory reached
+		// through different symlink names compares equal. A directory
+		// that is already an ancestor means the walk would loop.
+		resolved, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			if resolved, err = filepath.Abs(path); err != nil {
+				resolved = filepath.Clean(path)
+			}
 		}
-		return nil
+		for _, ancestor := range ancestors {
+			if resolved == ancestor {
+				return fmt.Errorf("symlink cycle detected: %s resolves to %s, which is already being walked", path, resolved)
+			}
+		}
+		ancestors = append(ancestors, resolved)
 	}
 
 	if err := walkFn(path, info, nil); err != nil {
@@ -103,7 +120,7 @@ func symwalk(path string, info os.FileInfo, walkFn filepath.WalkFunc) error {
 				return err
 			}
 		} else {
-			err = symwalk(filename, fileInfo, walkFn)
+			err = symwalk(filename, fileInfo, walkFn, ancestors)
 			if err != nil {
 				if (!fileInfo.IsDir() && !IsSymlink(fileInfo)) || !errors.Is(err, filepath.SkipDir) {
 					return err

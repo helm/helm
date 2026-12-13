@@ -139,3 +139,47 @@ func TestWalk(t *testing.T) {
 	// cleanup
 	assert.NoError(t, os.RemoveAll(tree.name), "removeTree")
 }
+
+func TestWalkSymlinkCycle(t *testing.T) {
+	dir := t.TempDir()
+	sub := filepath.Join(dir, "templates")
+	require.NoError(t, os.Mkdir(sub, 0o770))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "Chart.yaml"), []byte("name: x\n"), 0o644))
+	// templates/loop points back at the chart root.
+	require.NoError(t, os.Symlink(dir, filepath.Join(sub, "loop")))
+
+	count := 0
+	err := Walk(dir, func(_ string, _ os.FileInfo, err error) error {
+		count++
+		return err
+	})
+	require.ErrorContains(t, err, "symlink cycle detected")
+	assert.Less(t, count, 10, "walk should stop at the cycle, not recurse into it")
+}
+
+func TestWalkSymlinkToSiblingDir(t *testing.T) {
+	// The same directory linked from two places is not a cycle and
+	// should still be walked under both names.
+	dir := t.TempDir()
+	real := filepath.Join(dir, "real")
+	require.NoError(t, os.Mkdir(real, 0o770))
+	require.NoError(t, os.WriteFile(filepath.Join(real, "a.yaml"), []byte("a: true\n"), 0o644))
+	require.NoError(t, os.Symlink(real, filepath.Join(dir, "link1")))
+	require.NoError(t, os.Symlink(real, filepath.Join(dir, "link2")))
+
+	var files []string
+	err := Walk(dir, func(path string, info os.FileInfo, err error) error {
+		if err == nil && !info.IsDir() {
+			rel, relErr := filepath.Rel(dir, path)
+			require.NoError(t, relErr)
+			files = append(files, rel)
+		}
+		return err
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{
+		filepath.Join("link1", "a.yaml"),
+		filepath.Join("link2", "a.yaml"),
+		filepath.Join("real", "a.yaml"),
+	}, files)
+}
