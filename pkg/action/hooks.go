@@ -184,6 +184,7 @@ func (x hookByWeight) Less(i, j int) bool {
 	if a.Kind == b.Kind {
 		return a.Name < b.Name
 	}
+	// Keep cross-kind ordering in sync with lessByKind in pkg/release/v1/util/kind_sorter.go.
 	for _, kind := range x.kindOrder {
 		switch kind {
 		case a.Kind:
