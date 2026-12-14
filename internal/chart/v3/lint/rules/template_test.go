@@ -438,3 +438,53 @@ func TestIsYamlFileExtension(t *testing.T) {
 		assert.Equal(t, test.expected, result, "isYamlFileExtension(%s) = %v; want %v", test.filename, result, test.expected)
 	}
 }
+
+// A chart without a templates/ directory (e.g. an umbrella chart) is valid and
+// must only produce an INFO message, so that `helm lint --strict` passes.
+// Regression test for https://github.com/helm/helm/issues/8033.
+//
+// The empty chart directory (no Chart.yaml) is intentional: this rule cannot
+// tell an umbrella chart from a mistyped path. `helm lint` reports the latter
+// when it fails to load the chart.
+func TestMissingTemplatesDir(t *testing.T) {
+	linter := support.Linter{ChartDir: t.TempDir()}
+	Templates(&linter, values, namespace, strict)
+	require.Len(t, linter.Messages, 1)
+	assert.Equal(t, support.InfoSev, linter.Messages[0].Severity)
+	assert.ErrorContains(t, linter.Messages[0].Err, "directory does not exist")
+}
+
+func TestTemplatesPathIsNotADirectory(t *testing.T) {
+	chartDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(chartDir, "templates"), nil, 0o644))
+
+	linter := support.Linter{ChartDir: chartDir}
+	Templates(&linter, values, namespace, strict)
+	require.Len(t, linter.Messages, 1)
+	assert.Equal(t, support.ErrorSev, linter.Messages[0].Severity)
+	assert.ErrorContains(t, linter.Messages[0].Err, "not a directory")
+}
+
+// Without a templates/ directory the chart is still loaded, so parent values
+// are checked against subchart schemas.
+func TestMissingTemplatesDirValidatesSubchartSchema(t *testing.T) {
+	chartDir := t.TempDir()
+	subDir := filepath.Join(chartDir, "charts", "sub")
+	require.NoError(t, os.MkdirAll(subDir, 0o755))
+	files := map[string]string{
+		filepath.Join(chartDir, "Chart.yaml"):       "apiVersion: v3\nname: umbrella\nversion: 0.1.0\ndependencies:\n  - name: sub\n    version: 0.1.0\n",
+		filepath.Join(chartDir, "values.yaml"):      "sub:\n  image:\n    tag: 123\n",
+		filepath.Join(subDir, "Chart.yaml"):         "apiVersion: v3\nname: sub\nversion: 0.1.0\n",
+		filepath.Join(subDir, "values.schema.json"): `{"type":"object","properties":{"image":{"type":"object","properties":{"tag":{"type":"string"}}}}}`,
+	}
+	for name, content := range files {
+		require.NoError(t, os.WriteFile(name, []byte(content), 0o644))
+	}
+
+	linter := support.Linter{ChartDir: chartDir}
+	Templates(&linter, nil, namespace, strict)
+	require.Len(t, linter.Messages, 2)
+	assert.Equal(t, support.InfoSev, linter.Messages[0].Severity)
+	assert.Equal(t, support.ErrorSev, linter.Messages[1].Severity)
+	assert.ErrorContains(t, linter.Messages[1].Err, "got number, want string")
+}
