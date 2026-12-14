@@ -17,7 +17,6 @@ limitations under the License.
 package cmd
 
 import (
-	"context"
 	"fmt"
 	"net"
 	"path/filepath"
@@ -120,7 +119,7 @@ func TestSearchRepo_OCIOffline(t *testing.T) {
 	srv, _, dir := addOCIRepository(t)
 
 	// The registry goes away. The search reads the cached index only.
-	require.NoError(t, srv.Shutdown(context.Background()))
+	stopOCIRegistry(t, srv)
 	var dialer net.Dialer
 	conn, err := dialer.DialContext(t.Context(), "tcp", srv.RegistryURL)
 	if err == nil {

@@ -23,8 +23,10 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	release "helm.sh/helm/v4/pkg/release/v1"
 	"helm.sh/helm/v4/pkg/repo/v1/repotest"
 )
 
@@ -322,4 +324,70 @@ func TestInstallFileCompletion(t *testing.T) {
 	checkFileCompletion(t, "install --generate-name", true)
 	checkFileCompletion(t, "install myname", true)
 	checkFileCompletion(t, "install myname mychart", false)
+}
+
+// TestInstall_OCIIndexRepoChart installs a chart that the index of a chart
+// repository hosted in an OCI registry lists. The registry is reached over
+// plain HTTP: by the flag of the command line, or by the entry of the
+// repository, which stores the flag that "helm repo add" was given.
+func TestInstall_OCIIndexRepoChart(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		flags string
+	}{
+		{name: "plain HTTP from the command line", flags: "--plain-http"},
+		{name: "plain HTTP from the repository entry", flags: ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			defer resetEnv()()
+
+			_, _, dir := addOCIRepository(t)
+			store := storageFixture()
+
+			cmd := fmt.Sprintf("install demo platform/oci-dependent-chart %s %s", ociRepoFilesFlags(dir), tt.flags)
+			_, out, err := executeActionCommandC(store, cmd)
+			require.NoError(t, err, out)
+
+			deployed, err := store.Deployed("demo")
+			require.NoError(t, err)
+			assert.Equal(t, "oci-dependent-chart", releaseChartName(t, deployed.(*release.Release)))
+		})
+	}
+}
+
+// TestInstall_OCIIndexDigestMismatch installs a chart whose index entry
+// lists a digest that the chart does not have. The install fails and leaves
+// no release.
+func TestInstall_OCIIndexDigestMismatch(t *testing.T) {
+	defer resetEnv()()
+
+	srv, indexData, dir := addOCIRepository(t)
+	index := parseOCIIndex(t, indexData)
+	ociChartVersion(t, index).Digest = "0000000000000000000000000000000000000000000000000000000000000000"
+	publishOCIIndex(t, srv, index, dir)
+
+	store := storageFixture()
+	cmd := "install demo platform/oci-dependent-chart " + ociRepoFilesFlags(dir)
+	_, _, err := executeActionCommandC(store, cmd)
+	require.ErrorContains(t, err, "downloaded content digest mismatched")
+	_, err = store.Deployed("demo")
+	require.Error(t, err, "a release was made from a chart that was not verified")
+}
+
+// TestInstall_OCIIndexPlainHTTPCrossHost has the repository entry opt into
+// plain HTTP for its registry. The index lists its chart on another registry,
+// which is reached over plain HTTP too. The opt-in is for the registry of
+// the repository only: the other registry is reached over TLS, and fails.
+func TestInstall_OCIIndexPlainHTTPCrossHost(t *testing.T) {
+	defer resetEnv()()
+
+	srv, indexData, dir := addOCIRepository(t)
+	other, _ := ociChartRegistry(t)
+	index := parseOCIIndex(t, indexData)
+	ociChartVersion(t, index).URLs = []string{"oci://" + other.RegistryURL + "/u/ocitestuser/oci-dependent-chart:0.1.0"}
+	publishOCIIndex(t, srv, index, dir)
+
+	cmd := "install demo platform/oci-dependent-chart " + ociRepoFilesFlags(dir)
+	_, _, err := executeActionCommand(cmd)
+	require.ErrorContains(t, err, "server gave HTTP response to HTTPS client")
 }

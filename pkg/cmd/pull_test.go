@@ -27,7 +27,10 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"sigs.k8s.io/yaml"
 
+	"helm.sh/helm/v4/pkg/provenance"
+	"helm.sh/helm/v4/pkg/repo/v1"
 	"helm.sh/helm/v4/pkg/repo/v1/repotest"
 )
 
@@ -514,4 +517,143 @@ func TestPullOCIWithTagAndDigest(t *testing.T) {
 		_, err := os.Stat(expectedFile)
 		assert.NoErrorf(t, err, "expected chart file not found")
 	}
+}
+
+func TestPull_OCIIndexRepoChart(t *testing.T) {
+	defer resetEnv()()
+
+	_, _, dir := addOCIRepository(t)
+	outDir := t.TempDir()
+
+	cmd := fmt.Sprintf("pull platform/oci-dependent-chart -d '%s' %s", outDir, ociRepoFilesFlags(dir))
+	_, out, err := executeActionCommand(cmd)
+	require.NoError(t, err, out)
+
+	pulled := filepath.Join(outDir, "oci-dependent-chart-0.1.0.tgz")
+	digest, err := provenance.DigestFile(pulled)
+	require.NoError(t, err)
+	assert.Equal(t, ociChartDigest(t), digest, "the pulled chart is not the chart of the registry")
+}
+
+// TestPull_OCIIndexDigestMismatch pulls a chart whose index entry lists a
+// digest that the chart does not have. The pull fails and leaves no file.
+func TestPull_OCIIndexDigestMismatch(t *testing.T) {
+	defer resetEnv()()
+
+	srv, indexData, dir := addOCIRepository(t)
+	index := parseOCIIndex(t, indexData)
+	ociChartVersion(t, index).Digest = "0000000000000000000000000000000000000000000000000000000000000000"
+	publishOCIIndex(t, srv, index, dir)
+
+	outDir := t.TempDir()
+	cmd := fmt.Sprintf("pull platform/oci-dependent-chart -d '%s' %s", outDir, ociRepoFilesFlags(dir))
+	_, _, err := executeActionCommand(cmd)
+	require.ErrorContains(t, err, "downloaded content digest mismatched")
+
+	files, err := filepath.Glob(filepath.Join(outDir, "*"))
+	require.NoError(t, err)
+	assert.Empty(t, files, "the chart that was not verified is left in the destination")
+}
+
+// TestPull_HTTPIndexDigestMismatchUnchanged pins the behavior for a
+// repository on an HTTP server: "helm pull" does not check the digest of
+// its index entries.
+func TestPull_HTTPIndexDigestMismatchUnchanged(t *testing.T) {
+	defer resetEnv()()
+
+	srv := repotest.NewTempServer(t, repotest.WithChartSourceGlob("testdata/testcharts/oci-dependent-chart*.tgz*"))
+	defer srv.Stop()
+	require.NoError(t, srv.CreateIndex())
+
+	// A digest that the chart does not have.
+	ifile := filepath.Join(srv.Root(), "index.yaml")
+	index, err := repo.LoadIndexFile(ifile)
+	require.NoError(t, err)
+	ociChartVersion(t, index).Digest = "0000000000000000000000000000000000000000000000000000000000000000"
+	data, err := yaml.Marshal(index)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(ifile, data, 0o644))
+
+	dir := t.TempDir()
+	_, out, err := executeActionCommand(fmt.Sprintf("repo add charts %s %s", srv.URL(), ociRepoFilesFlags(dir)))
+	require.NoError(t, err, out)
+
+	outDir := t.TempDir()
+	cmd := fmt.Sprintf("pull charts/oci-dependent-chart -d '%s' %s", outDir, ociRepoFilesFlags(dir))
+	_, out, err = executeActionCommand(cmd)
+	require.NoError(t, err, out)
+	assert.FileExists(t, filepath.Join(outDir, "oci-dependent-chart-0.1.0.tgz"))
+}
+
+func TestPull_RepoOCI_VersionRange(t *testing.T) {
+	defer resetEnv()()
+
+	srv, indexRef, _, _ := ociIndexFixture(t)
+	outDir := t.TempDir()
+
+	cmd := fmt.Sprintf("pull oci-dependent-chart %s --version '^0.1' -d '%s'", ociIndexRepoFlags(indexRef, srv), outDir)
+	_, out, err := executeActionCommand(cmd)
+	require.NoError(t, err, out)
+	assert.FileExists(t, filepath.Join(outDir, "oci-dependent-chart-0.1.0.tgz"))
+}
+
+// TestPull_RepoHTTPIndexWithOCIURLs_VersionRange pulls through --repo an
+// HTTP repository whose index lists its charts in an OCI registry. A version
+// range is resolved from the index, as it is for any other repository.
+func TestPull_RepoHTTPIndexWithOCIURLs_VersionRange(t *testing.T) {
+	defer resetEnv()()
+
+	srv, _, registryConfig, _ := ociIndexFixture(t)
+	httpSrv := httpIndexForOCIChart(t, srv)
+	outDir := t.TempDir()
+
+	cmd := fmt.Sprintf("pull oci-dependent-chart --repo %s --version '^0.1' --plain-http --registry-config %s -d '%s'",
+		httpSrv.URL(), registryConfig, outDir)
+	_, out, err := executeActionCommand(cmd)
+	require.NoError(t, err, out)
+	assert.FileExists(t, filepath.Join(outDir, "oci-dependent-chart-0.1.0.tgz"))
+}
+
+func TestPull_RepoOCI_DigestMismatch(t *testing.T) {
+	defer resetEnv()()
+
+	srv, indexRef, _, indexData := ociIndexFixture(t)
+	index := parseOCIIndex(t, indexData)
+	ociChartVersion(t, index).Digest = "0000000000000000000000000000000000000000000000000000000000000000"
+	pushOCIIndex(t, srv, index)
+
+	outDir := t.TempDir()
+	cmd := fmt.Sprintf("pull oci-dependent-chart %s -d '%s'", ociIndexRepoFlags(indexRef, srv), outDir)
+	_, _, err := executeActionCommand(cmd)
+	require.ErrorContains(t, err, "downloaded content digest mismatched")
+
+	files, err := filepath.Glob(filepath.Join(outDir, "*.tgz"))
+	require.NoError(t, err)
+	assert.Empty(t, files, "the chart that was not verified is left in the destination")
+}
+
+// TestPull_RepoHTTP_DigestMismatchUnchanged pins the behavior for --repo and
+// a repository on an HTTP server: "helm pull" does not check the digest of
+// its index entries.
+func TestPull_RepoHTTP_DigestMismatchUnchanged(t *testing.T) {
+	defer resetEnv()()
+
+	srv := repotest.NewTempServer(t, repotest.WithChartSourceGlob("testdata/testcharts/oci-dependent-chart*.tgz*"))
+	defer srv.Stop()
+	require.NoError(t, srv.CreateIndex())
+
+	// A digest that the chart does not have.
+	ifile := filepath.Join(srv.Root(), "index.yaml")
+	index, err := repo.LoadIndexFile(ifile)
+	require.NoError(t, err)
+	ociChartVersion(t, index).Digest = "0000000000000000000000000000000000000000000000000000000000000000"
+	data, err := yaml.Marshal(index)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(ifile, data, 0o644))
+
+	outDir := t.TempDir()
+	cmd := fmt.Sprintf("pull oci-dependent-chart --repo %s -d '%s'", srv.URL(), outDir)
+	_, out, err := executeActionCommand(cmd)
+	require.NoError(t, err, out)
+	assert.FileExists(t, filepath.Join(outDir, "oci-dependent-chart-0.1.0.tgz"))
 }

@@ -1,0 +1,7 @@
+apiVersion: v1
+repositories:
+  - name: platform
+    url: "oci://h.io/team/index"
+    plain_http: true
+  - name: other
+    url: "https://example.com"

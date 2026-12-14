@@ -26,6 +26,7 @@ import (
 	"log/slog"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -85,6 +86,11 @@ type ChartDownloader struct {
 
 	// Cache specifies the cache implementation to use.
 	Cache Cache
+
+	// verifyIndexDigest is set by ResolveChartVersion when the index of a
+	// repository lists a digest for a chart in an OCI registry. DownloadTo
+	// then checks the downloaded content against that digest.
+	verifyIndexDigest bool
 }
 
 // DownloadTo retrieves a chart. Depending on the settings, it may also download a provenance file.
@@ -151,6 +157,11 @@ func (c *ChartDownloader) DownloadTo(ref, version, dest string) (string, *proven
 		data, err = g.Get(u.String(), c.Options...)
 		if err != nil {
 			return "", nil, err
+		}
+		if c.verifyIndexDigest {
+			if actual := sha256.Sum256(data.Bytes()); !bytes.Equal(actual[:], digest32[:]) {
+				return "", nil, digestMismatchError(ref, digest32, actual)
+			}
 		}
 	}
 
@@ -273,11 +284,7 @@ func (c *ChartDownloader) DownloadToCache(ref, version string) (string, *provena
 
 		// If the repository provided a digest, it should match the actual content digest.
 		if len(digest) != 0 && !bytes.Equal(actualDigest32[:], digest32[:]) {
-			return "", nil, fmt.Errorf(
-				"chart %q downloaded content digest mismatched: expected sha256:%x, got sha256:%x",
-				ref,
-				digest32[:],
-				actualDigest32[:])
+			return "", nil, digestMismatchError(ref, digest32, actualDigest32)
 		}
 
 		// Key the chart and its provenance by the content digest, which may not have been advertised by the repository
@@ -374,6 +381,7 @@ func (c *ChartDownloader) DownloadToCache(ref, version string) (string, *provena
 //
 // TODO: support OCI hash
 func (c *ChartDownloader) ResolveChartVersion(ref, version string) (string, *url.URL, error) {
+	c.verifyIndexDigest = false
 	u, err := url.Parse(ref)
 	if err != nil {
 		return "", nil, fmt.Errorf("invalid chart URL format: %s", ref)
@@ -488,7 +496,51 @@ func (c *ChartDownloader) ResolveChartVersion(ref, version string) (string, *url
 	}
 
 	loc, err := url.Parse(resolvedURL)
-	return cv.Digest, loc, err
+	if err != nil || loc.Scheme != registry.OCIScheme {
+		return cv.Digest, loc, err
+	}
+
+	// A chart in an OCI registry is pulled by its tag or by its digest. An
+	// index made with "--url oci://" has one of them in every URL. Without
+	// either, no manifest could be picked.
+	if last := path.Base(loc.Path); !strings.ContainsAny(last, ":@") {
+		return cv.Digest, nil, fmt.Errorf("chart URL %q in the %s index has no tag or digest", resolvedURL, r.Config.Name)
+	}
+
+	// Plain HTTP and skipped TLS verification are opted into for the
+	// registry of the repository only: they apply to a chart on the host of
+	// the repository, not to a registry that the index lists a chart on.
+	// Such a chart is reached as the options of the command line say.
+	if rc.PlainHTTP && sameRegistry(rc.URL, loc) {
+		c.Options = append(c.Options, getter.WithPlainHTTP(true))
+	}
+	if rc.InsecureSkipTLSVerify && sameRegistry(rc.URL, loc) {
+		c.Options = append(c.Options, getter.WithInsecureSkipVerifyTLS(true))
+	}
+
+	// DownloadToCache always checks the digest of an index entry against the
+	// downloaded content. DownloadTo does so for an index that is hosted in
+	// an OCI registry, which is then the only record of what the chart
+	// pulled by its tag should be.
+	c.verifyIndexDigest = registry.IsOCI(rc.URL) && cv.Digest != ""
+	return cv.Digest, loc, nil
+}
+
+// sameRegistry reports whether a chart URL is on the registry of the
+// repository at repoURL. Ports are part of the comparison.
+func sameRegistry(repoURL string, chartURL *url.URL) bool {
+	u, err := url.Parse(repoURL)
+	return err == nil && u.Host == chartURL.Host
+}
+
+// digestMismatchError returns the error for a download whose content does not
+// have the digest that the repository index lists.
+func digestMismatchError(ref string, expected, actual [32]byte) error {
+	return fmt.Errorf(
+		"chart %q downloaded content digest mismatched: expected sha256:%x, got sha256:%x",
+		ref,
+		expected[:],
+		actual[:])
 }
 
 // VerifyChart takes a path to a chart archive and a keyring, and verifies the chart.
