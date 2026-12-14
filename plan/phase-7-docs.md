@@ -2,9 +2,9 @@
 
 This phase covers in-repo docs (help text and Go doc comments) and the `helm-www` pages. Doc work has no red/green tests, but every command the docs show must also run in a phase 4–6 or phase 8 test, so the docs can't drift from the code.
 
-Commits: the in-repo part is one `helm/helm` commit, `docs: document oci:// chart repositories (HIP-9999)`. The `helm-www` part is one commit in a local clone. Nothing is pushed and no PR is opened.
+Commits: the in-repo part is one `helm/helm` commit, `docs: document oci:// chart repositories (HIP-9999)`. The `helm-www` part is one commit in a local clone, in a new appropriate branch. Nothing is pushed and no PR is opened.
 
-**Prerequisite:** a local clone of `helm/helm-www`, for example at `../helm-www`, that the sandbox may write to. At planning time the sandbox could not list `..`, so before this phase the user must clone it and grant access (for example `nono run --profile pi --allow ../helm-www -- pi`). If it isn't available, stop and ask; don't work around it.
+**Prerequisite:** a local clone of `helm/helm-www` at `../helm-www`.
 
 ## 7.1 In `helm/helm`
 

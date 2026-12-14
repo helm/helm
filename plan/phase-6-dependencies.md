@@ -1,5 +1,7 @@
 # Phase 6: `Chart.yaml` dependencies resolved through an OCI index
 
+Status: **Done** (2026-12-14). Results and deviations are under "Results" at the end of this file.
+
 Goal: implement the HIP §3 dependency table, with index-digest verification for index-backed dependencies (D14).
 
 | `dependencies[].repository` | Behaviour after this phase |
@@ -170,6 +172,69 @@ After `saved, _, err := dl.DownloadTo(...)`, apply D14: when `res.OCIIndex && re
 
 ## Done when
 
-- [ ] All of the above is green, and `pkg/downloader/...`, `internal/resolver/...`, `pkg/cmd/dependency*` and `pkg/cmd/package_test.go` stay green.
-- [ ] `make test` is green.
-- [ ] One commit, `feat(downloader): resolve dependencies through oci:// chart repositories (HIP-9999)`, signed off.
+- [x] All of the above is green, and `pkg/downloader/...`, `internal/resolver/...`, `pkg/cmd/dependency*` and `pkg/cmd/package_test.go` stay green.
+- [x] `make test` is green.
+- [x] One commit, `feat(downloader): resolve dependencies through oci:// chart repositories (HIP-9999)`, signed off.
+
+## Results (2026-12-14)
+
+### Outcome
+
+- A dependency on a chart repository whose index is an artifact in an OCI registry is resolved from the cached index of the repository and downloaded by the URL of its entry. This holds for `@name`, for `alias:name`, and for an `oci://` reference that names the same index artifact as a configured repository.
+- The download is checked against the digest of the entry, for an index in an OCI registry.
+- Code commit `6902192ec`, `feat(downloader): resolve dependencies through oci:// chart repositories (HIP-9999)`, signed off. It changes 8 files: 1 new test file, 3 new fixtures, and 4 edited.
+- The `crit` review took 2 rounds. Round 1 had 3 comments, which asked for explanations and no change to the code. Round 2 was approved.
+
+### What was implemented
+
+- `resolveRepoNames` matches an `oci://` dependency against the configured repositories, with `ociIndexRefEqual`, before it maps a dependency that matches none to its own reference.
+- `resolver.Resolve` reads the cached index unless `repoName == d.Repository`, which `resolveRepoNames` produces for a dependency on an OCI repository that is not configured. Such a dependency is resolved from the tags of the chart, as before.
+- `findChartURL` returns `chartURLResult`, an unexported struct. It carries the digest of the entry, the plain HTTP setting of the repository, and whether the index of the repository is in an OCI registry.
+- `downloadAll`:
+  - keeps a reference by digest as it is, and passes a tag to the getter as the version;
+  - gives the getter the reference of the repository when the chart is an entry of an index in an OCI registry and is on the registry of that index, so that the getter builds a client with the credentials and the plain HTTP setting of the repository. Any other chart goes through the registry client of the command line;
+  - checks the downloaded archive against the digest of the entry, with `verifyIndexEntryDigest`;
+  - gives the archive of a chart that was pulled by digest the name `<name>-<version>.tgz`, with `renameDependencyArchive`.
+- No exported identifier changed.
+
+### Gates
+
+- `make format`: green.
+- `make test-style`: 0 issues, after 1 finding in a test.
+- `make test`, 2 runs (`plan/baseline.md`, runs 16 and 17): green, with no failure and no race report. Run 17 was made after a change to comments only.
+
+| | Run 16 | Run 17 |
+|---|---|---|
+| `pkg/cmd` | 106 s | 109 s |
+| Whole suite | 268 s | 266 s |
+
+### Red, then green
+
+- Step 6.1: the 3 rows with a literal reference were red. The rows with an alias passed before the change.
+- Step 6.2: the 3 rows were red. The resolver listed the tags of `h.io/team/index/ocichart`, which is a repository that does not exist.
+- Step 6.3: the signature of `findChartURL` was changed first, with no change to what it returns. Then 4 of the 5 rows were red: the reference came back as a prefix, without the settings of the entry.
+- Step 6.4: after mistakes in the setup of the tests were fixed, the tests were red where the plan says. The download went to the right repository, through the client of the command line, which has neither plain HTTP nor the credentials of the repository. The test with a reference by digest showed the defect of `parseOCIRef` in its error.
+- Two tests pass before and after the change. They pin behavior:
+  - `TestDependencyBuild_OCIIndexRepoRemoved`: `no repository definition for @platform`;
+  - `TestDependencyUpdate_HTTPDigestMismatchUnchanged`: a configured repository on an HTTP server is not checked against the digest of its index.
+- Each production change was removed in turn: 20 mutations, each one detected by at least one test. Two were not detected at first, and a test was added for each:
+  - the check for a URL on an entry: no test resolved a version range for a dependency on an OCI repository that is not configured. `TestResolve_OCIUnmanaged` was added;
+  - the comparison of the host of the chart with the host of the repository: both clients send a second registry its stored credentials, so the test of a chart on a second registry passed either way. A row with `--pass-credentials-all` was added, in which the two clients differ.
+
+### Differences from the steps above
+
+- The fixtures are in `pkg/downloader/testdata/oci-index/`, as the plan says: a repositories file with the one repository `platform`, and its cached index. `loadChartRepositories` needs an index for every configured repository, so a repositories file with a second repository needs a second index. The resolver has a copy of the index in `internal/resolver/testdata/repository/`.
+- `TestDependencyUpdate_OCIIndexAlias` and `TestDependencyUpdate_OCIIndexURLMatch` are one table-driven test, `TestDependencyUpdate_OCIIndex`. Its 4 rows are: by alias, by the reference of the repository, by the reference with its default tag, and by alias with the login of the registry config and no credentials in the repository.
+- `TestDependencyBuild_OCIIndexAlias` is `TestDependencyBuild_OCIIndex`.
+- `TestDependencyUpdate_OCIIndexCrossHostUsesSharedClient` has 2 rows, with and without `--pass-credentials-all` on the repository.
+- In step 6.2, the row with the version range `^0.1` expected `0.2.0`. Under the rules of semver, `^0.1` admits `0.1.x` only, so `0.1.0` is the answer. The row uses `^0`, which resolves to `0.2.0`, and shows that the entry without a URL, `0.3.0`, is skipped.
+- `verifyIndexEntryDigest` takes the result of `findChartURL` and checks the digest when `OCIIndex` is set. The digest is filled in for a configured repository on an HTTP server too. The first version of the change checked every digest, which the plan does not want. The test with a repository on an HTTP server did not catch it, because its repository was not configured. The repository is configured in the test now.
+- An archive that was pulled by digest is renamed. `DownloadTo` names it after the reference, which holds the digest: `oci-dependent-chart@sha256-<hex>.tgz`. `helm dependency list` looks for `<name>-<version>.tgz` and would report the dependency as missing. The name and the version are in the lock file, so `downloadAll` renames the archive, and a provenance file with it.
+- On a digest mismatch, the archive is not removed. It is in the temporary directory, which `downloadAll` removes in every case.
+
+### Findings for later phases
+
+- `helm pull` of a chart by digest goes through the same `DownloadTo` and has no rename, so the name of its file should hold the digest. This was not run. It is in `plan/extras.md`.
+- Phase 7 documents that the alias is the form to use for a dependency on an OCI chart repository. The reference as written in `Chart.yaml` depends on the repositories that are configured on the machine.
+- Phase 7 needs a clone of `helm/helm-www` at `../helm-www`. The sandbox cannot list it: `nono why` answers `path_not_granted`. The session needs a grant for that path before phase 7 starts.
+- Phase 8 can cover a dependency on an OCI chart repository against a real registry.
