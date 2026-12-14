@@ -381,6 +381,13 @@ func coalesceLists(printf printFn, dst, src []any, prefix string, merge bool) {
 			coalesceTablesFullKey(printf, dst[i].(map[string]any), src[i].(map[string]any), fullkey, merge)
 		case islist(dst[i]) && islist(src[i]):
 			coalesceLists(printf, dst[i].([]any), src[i].([]any), fullkey, merge)
+		case istable(src[i]) && dst[i] != nil:
+			// Same warnings as the map path in coalesceTablesFullKey, so a
+			// shape mismatch inside a list doesn't drop the default element
+			// silently.
+			printf("warning: cannot overwrite table with non table for %s (%v)", fullkey, src[i])
+		case istable(dst[i]) && src[i] != nil:
+			printf("warning: destination for %s is a table. Ignoring non-table value (%v)", fullkey, src[i])
 		}
 	}
 }

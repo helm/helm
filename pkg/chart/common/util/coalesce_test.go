@@ -864,4 +864,71 @@ func TestCoalesceTablesListOfTables(t *testing.T) {
 	hosts = CoalesceTables(dst, src)["hosts"].([]any)
 	is.Len(hosts, 1)
 	is.Equal([]any{"/a"}, hosts[0].(map[string]any)["paths"])
+
+	// Tables inside a nested list merge the same way.
+	dst = map[string]any{"matrix": []any{[]any{map[string]any{"host": "one.example.com"}}}}
+	src = map[string]any{"matrix": []any{[]any{map[string]any{
+		"host":  "a.example.com",
+		"paths": []any{"/a"},
+	}}}}
+	inner := CoalesceTables(dst, src)["matrix"].([]any)[0].([]any)
+	is.Equal("one.example.com", inner[0].(map[string]any)["host"])
+	is.Equal([]any{"/a"}, inner[0].(map[string]any)["paths"])
+}
+
+func TestCoalesceValuesListOfTables(t *testing.T) {
+	is := assert.New(t)
+	req := require.New(t)
+
+	// The --set scenario from issue #12756: user values coalesced against
+	// chart defaults through coalesceValues, not CoalesceTables directly.
+	c := &chart.Chart{
+		Metadata: &chart.Metadata{Name: "test"},
+		Values: map[string]any{
+			"ingress": map[string]any{
+				"hosts": []any{map[string]any{
+					"host":  "chart.example.com",
+					"paths": []any{map[string]any{"path": "/"}},
+				}},
+			},
+		},
+	}
+	vals := map[string]any{
+		"ingress": map[string]any{
+			"hosts": []any{map[string]any{"host": "podinfo.example.com"}},
+		},
+	}
+
+	out, err := CoalesceValues(c, vals)
+	req.NoError(err)
+	hosts := out["ingress"].(map[string]any)["hosts"].([]any)
+	is.Len(hosts, 1)
+	is.Equal("podinfo.example.com", hosts[0].(map[string]any)["host"])
+	is.Equal([]any{map[string]any{"path": "/"}}, hosts[0].(map[string]any)["paths"])
+}
+
+func TestCoalesceListsShapeMismatchWarnings(t *testing.T) {
+	is := assert.New(t)
+
+	warnings := make([]string, 0)
+	printf := func(format string, v ...any) {
+		warnings = append(warnings, fmt.Sprintf(format, v...))
+	}
+
+	// Table element meeting a scalar default, and the reverse: both warn
+	// like the map path instead of dropping the default silently.
+	coalesceLists(printf,
+		[]any{map[string]any{"host": "one.example.com"}, "scalar"},
+		[]any{"chart.example.com", map[string]any{"host": "a.example.com"}},
+		"test.hosts", false)
+	is.Contains(warnings, "warning: destination for test.hosts[0] is a table. Ignoring non-table value (chart.example.com)")
+	is.Contains(warnings, "warning: cannot overwrite table with non table for test.hosts[1] (map[host:a.example.com])")
+
+	// Matching shapes and nil defaults stay quiet.
+	warnings = warnings[:0]
+	coalesceLists(printf,
+		[]any{map[string]any{"host": "one.example.com"}, "scalar"},
+		[]any{nil, nil},
+		"test.hosts", false)
+	is.Empty(warnings)
 }
