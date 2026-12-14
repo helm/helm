@@ -143,6 +143,9 @@ func NewFromKeyring(keyringfile, id string) (*Signatory, error) {
 	if vague {
 		return s, fmt.Errorf("more than one key contain the id %q", id)
 	}
+	if candidate == nil {
+		return s, fmt.Errorf("no key contains the id %q", id)
+	}
 
 	s.Entity = candidate
 	return s, nil
