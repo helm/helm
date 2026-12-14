@@ -25,6 +25,7 @@ import (
 	"log"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -42,6 +43,7 @@ import (
 	chartutil "helm.sh/helm/v4/pkg/chart/v2/util"
 	"helm.sh/helm/v4/pkg/getter"
 	"helm.sh/helm/v4/pkg/helmpath"
+	"helm.sh/helm/v4/pkg/provenance"
 	"helm.sh/helm/v4/pkg/registry"
 	"helm.sh/helm/v4/pkg/repo/v1"
 )
@@ -318,11 +320,12 @@ func (m *Manager) downloadAll(deps []*chart.Dependency) error {
 
 		// Any failure to resolve/download a chart should fail:
 		// https://github.com/helm/helm/issues/1439
-		churl, username, password, insecureSkipTLSVerify, passCredentialsAll, caFile, certFile, keyFile, err := m.findChartURL(dep.Name, dep.Version, dep.Repository, repos)
+		res, err := m.findChartURL(dep.Name, dep.Version, dep.Repository, repos)
 		if err != nil {
-			saveError = fmt.Errorf("could not find %s: %w", churl, err)
+			saveError = fmt.Errorf("could not find %s: %w", res.URL, err)
 			break
 		}
+		churl := res.URL
 
 		if _, ok := churls[churl]; ok {
 			fmt.Fprintf(m.Out, "Already downloaded %s from repo %s\n", dep.Name, dep.Repository)
@@ -341,27 +344,66 @@ func (m *Manager) downloadAll(deps []*chart.Dependency) error {
 			RegistryClient:   m.RegistryClient,
 			Getters:          m.Getters,
 			Options: []getter.Option{
-				getter.WithBasicAuth(username, password),
-				getter.WithPassCredentialsAll(passCredentialsAll),
-				getter.WithInsecureSkipVerifyTLS(insecureSkipTLSVerify),
-				getter.WithTLSClientConfig(certFile, keyFile, caFile),
+				getter.WithBasicAuth(res.Username, res.Password),
+				getter.WithPassCredentialsAll(res.PassCredentialsAll),
+				getter.WithInsecureSkipVerifyTLS(res.InsecureSkipTLSVerify),
+				getter.WithTLSClientConfig(res.CertFile, res.KeyFile, res.CAFile),
 			},
 		}
 
 		version := ""
 		if registry.IsOCI(churl) {
-			churl, version, err = parseOCIRef(churl)
-			if err != nil {
-				return fmt.Errorf("could not parse OCI reference: %w", err)
+			// The reference of a chart names a tag or a digest. With a tag,
+			// the getter gets the tag as the version of the chart, to append
+			// to the repository. With a digest, the reference is complete.
+			if !strings.Contains(path.Base(churl), "@") {
+				churl, version, err = parseOCIRef(churl)
+				if err != nil {
+					return fmt.Errorf("could not parse OCI reference: %w", err)
+				}
+				dl.Options = append(dl.Options, getter.WithTagName(version))
 			}
-			dl.Options = append(dl.Options,
-				getter.WithRegistryClient(m.RegistryClient),
-				getter.WithTagName(version))
+
+			// A chart that is an entry of an index in an OCI registry, and is
+			// on the registry of that index, is pulled with the settings of
+			// the repository: its credentials, which the getter scopes to
+			// that registry, and its plain HTTP. The getter builds a client
+			// for it. Any other chart is pulled through the client of the
+			// command line, which has the credentials of the registry config.
+			chartURL, err := url.Parse(churl)
+			if err != nil {
+				saveError = fmt.Errorf("could not download %s: %w", churl, err)
+				break
+			}
+			if res.OCIIndex && sameRegistry(dep.Repository, chartURL) {
+				dl.Options = append(dl.Options, getter.WithURL(dep.Repository))
+				if res.PlainHTTP {
+					dl.Options = append(dl.Options, getter.WithPlainHTTP(true))
+				}
+			} else {
+				dl.Options = append(dl.Options, getter.WithRegistryClient(m.RegistryClient))
+			}
 		}
 
-		if _, _, err = dl.DownloadTo(churl, version, tmpPath); err != nil {
+		saved, _, err := dl.DownloadTo(churl, version, tmpPath)
+		if err != nil {
 			saveError = fmt.Errorf("could not download %s: %w", churl, err)
 			break
+		}
+		// The digest of an entry is checked for an index in an OCI registry
+		// only.
+		if err := verifyIndexEntryDigest(saved, res); err != nil {
+			saveError = fmt.Errorf("could not download %s: %w", churl, err)
+			break
+		}
+		if registry.IsOCI(churl) && version == "" {
+			// A chart is saved under the name of its reference, which, for a
+			// reference by digest, holds the digest. The archive of a
+			// dependency is named after its chart and version.
+			if err := renameDependencyArchive(saved, dep.Name, dep.Version); err != nil {
+				saveError = err
+				break
+			}
 		}
 
 		churls[churl] = struct{}{}
@@ -374,6 +416,57 @@ func (m *Manager) downloadAll(deps []*chart.Dependency) error {
 	}
 	// now we can move all downloaded charts to destPath and delete outdated dependencies
 	return m.safeMoveDeps(deps, tmpPath, destPath)
+}
+
+// renameDependencyArchive gives the archive of a chart at path the name that
+// the archives of dependencies have, <name>-<version>.tgz, unless it has it
+// already. A provenance file next to the archive is renamed with it.
+func renameDependencyArchive(path, name, version string) error {
+	dir, file := filepath.Split(path)
+	want := fmt.Sprintf("%s-%s.tgz", name, version)
+	if file == want {
+		return nil
+	}
+	for _, suffix := range []string{"", ".prov"} {
+		if _, err := os.Stat(filepath.Join(dir, file+suffix)); err != nil {
+			continue
+		}
+		if err := os.Rename(filepath.Join(dir, file+suffix), filepath.Join(dir, want+suffix)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// verifyIndexEntryDigest checks that the chart archive at path has the digest
+// that the entry of res lists. The digest of an entry is checked for an index
+// in an OCI registry only, and when the entry lists one.
+func verifyIndexEntryDigest(path string, res chartURLResult) error {
+	if !res.OCIIndex || res.Digest == "" {
+		return nil
+	}
+	digest := res.Digest
+	expected, err := hex.DecodeString(strings.TrimPrefix(digest, "sha256:"))
+	if err != nil || len(expected) != crypto.SHA256.Size() {
+		return fmt.Errorf("invalid digest %q in the index", digest)
+	}
+	var expected32 [32]byte
+	copy(expected32[:], expected)
+
+	actual, err := provenance.DigestFile(path)
+	if err != nil {
+		return err
+	}
+	actualBytes, err := hex.DecodeString(actual)
+	if err != nil {
+		return err
+	}
+	var actual32 [32]byte
+	copy(actual32[:], actualBytes)
+	if actual32 != expected32 {
+		return digestMismatchError(path, expected32, actual32)
+	}
+	return nil
 }
 
 func parseOCIRef(chartRef string) (string, string, error) {
@@ -591,11 +684,6 @@ func (m *Manager) resolveRepoNames(deps []*chart.Dependency) (map[string]string,
 			continue
 		}
 
-		if registry.IsOCI(dd.Repository) {
-			reposMap[dd.Name] = dd.Repository
-			continue
-		}
-
 		found := false
 
 		for _, repo := range repos {
@@ -605,11 +693,18 @@ func (m *Manager) resolveRepoNames(deps []*chart.Dependency) (map[string]string,
 				dd.Repository = repo.URL
 				reposMap[dd.Name] = repo.Name
 				break
-			} else if urlutil.Equal(repo.URL, dd.Repository) {
+			} else if urlutil.Equal(repo.URL, dd.Repository) || ociIndexRefEqual(repo.URL, dd.Repository) {
 				found = true
 				reposMap[dd.Name] = repo.Name
 				break
 			}
+		}
+		if !found && registry.IsOCI(dd.Repository) {
+			// A dependency on an OCI repository that is not configured is
+			// downloaded from the repository that its reference names, without
+			// an index.
+			reposMap[dd.Name] = dd.Repository
+			continue
 		}
 		if !found {
 			repository := dd.Repository
@@ -641,6 +736,19 @@ repository, use "https://charts.example.com/" or "@example" instead of
 		return nil, errors.New(errorMessage)
 	}
 	return reposMap, nil
+}
+
+// ociIndexRefEqual reports whether a and b are both references to an index
+// artifact in an OCI registry and name the same artifact. They do unless they
+// differ in more than a trailing slash, a tag where the other reference has
+// the default one, or a tag that a digest replaces.
+func ociIndexRefEqual(a, b string) bool {
+	if !registry.IsOCI(a) || !registry.IsOCI(b) {
+		return false
+	}
+	na, errA := registry.NormalizeRepositoryIndexReference(a)
+	nb, errB := registry.NormalizeRepositoryIndexReference(b)
+	return errA == nil && errB == nil && na == nb
 }
 
 // UpdateRepositories updates all of the local repos to the latest.
@@ -714,6 +822,17 @@ func (m *Manager) parallelRepoUpdate(repos []*repo.Entry) error {
 	return nil
 }
 
+// chartURLResult is a chart that findChartURL found, with the settings of its
+// repository.
+//
+// OCIIndex is set when the index of the repository is an artifact in an OCI
+// registry. The download of such a chart is checked against Digest, the digest
+// of its entry in the index. PlainHTTP is the setting of the repository.
+type chartURLResult struct {
+	URL, Username, Password, CAFile, CertFile, KeyFile, Digest     string
+	InsecureSkipTLSVerify, PassCredentialsAll, PlainHTTP, OCIIndex bool
+}
+
 // findChartURL searches the cache of repo data for a chart that has the name and the repoURL specified.
 //
 // 'name' is the name of the chart. Version is an exact semver, or an empty string. If empty, the
@@ -722,46 +841,52 @@ func (m *Manager) parallelRepoUpdate(repos []*repo.Entry) error {
 // repoURL is the repository to search
 //
 // If it finds a URL that is "relative", it will prepend the repoURL.
-func (m *Manager) findChartURL(name, version, repoURL string, repos map[string]*repo.ChartRepository) (url, username, password string, insecureSkipTLSVerify, passCredentialsAll bool, caFile, certFile, keyFile string, err error) {
-	if registry.IsOCI(repoURL) {
-		return fmt.Sprintf("%s/%s:%s", repoURL, name, version), "", "", false, false, "", "", "", nil
-	}
-
+func (m *Manager) findChartURL(name, version, repoURL string, repos map[string]*repo.ChartRepository) (chartURLResult, error) {
 	for _, cr := range repos {
-		if !urlutil.Equal(repoURL, cr.Config.URL) {
+		// A repository with an index in an OCI registry is also found by a
+		// reference that names the same index artifact.
+		if !urlutil.Equal(repoURL, cr.Config.URL) && !ociIndexRefEqual(repoURL, cr.Config.URL) {
 			continue
 		}
-		var entry repo.ChartVersions
-		entry, err = findEntryByName(name, cr)
+		entry, err := findEntryByName(name, cr)
 		if err != nil {
 			// TODO: Consider refactoring this function to reduce the number of returned values while preserving behavior.
-			return url, username, password, insecureSkipTLSVerify, passCredentialsAll, caFile, certFile, keyFile, err
+			return chartURLResult{}, err
 		}
-		var ve *repo.ChartVersion
-		ve, err = findVersionedEntry(version, entry)
+		ve, err := findVersionedEntry(version, entry)
 		if err != nil {
-			return url, username, password, insecureSkipTLSVerify, passCredentialsAll, caFile, certFile, keyFile, err
+			return chartURLResult{}, err
 		}
-		url, err = repo.ResolveReferenceURL(repoURL, ve.URLs[0])
+		// The URL of the entry is resolved against the configured repository,
+		// which is repoURL, or names the same index artifact as repoURL.
+		url, err := repo.ResolveReferenceURL(cr.Config.URL, ve.URLs[0])
 		if err != nil {
-			return url, username, password, insecureSkipTLSVerify, passCredentialsAll, caFile, certFile, keyFile, err
+			return chartURLResult{}, err
 		}
-		username = cr.Config.Username
-		password = cr.Config.Password
-		passCredentialsAll = cr.Config.PassCredentialsAll
-		insecureSkipTLSVerify = cr.Config.InsecureSkipTLSVerify
-		caFile = cr.Config.CAFile
-		certFile = cr.Config.CertFile
-		keyFile = cr.Config.KeyFile
-
-		return url, username, password, insecureSkipTLSVerify, passCredentialsAll, caFile, certFile, keyFile, err
+		return chartURLResult{
+			URL:                   url,
+			Username:              cr.Config.Username,
+			Password:              cr.Config.Password,
+			CAFile:                cr.Config.CAFile,
+			CertFile:              cr.Config.CertFile,
+			KeyFile:               cr.Config.KeyFile,
+			Digest:                ve.Digest,
+			InsecureSkipTLSVerify: cr.Config.InsecureSkipTLSVerify,
+			PassCredentialsAll:    cr.Config.PassCredentialsAll,
+			PlainHTTP:             cr.Config.PlainHTTP,
+			OCIIndex:              registry.IsOCI(cr.Config.URL),
+		}, nil
 	}
-	url, err = repo.FindChartInRepoURL(repoURL, name, m.Getters, repo.WithChartVersion(version), repo.WithClientTLS(certFile, keyFile, caFile))
+	if registry.IsOCI(repoURL) {
+		// A repository with an index in an OCI registry that Helm is not
+		// configured to know is a prefix of the repository of its charts.
+		return chartURLResult{URL: fmt.Sprintf("%s/%s:%s", repoURL, name, version)}, nil
+	}
+	url, err := repo.FindChartInRepoURL(repoURL, name, m.Getters, repo.WithChartVersion(version), repo.WithClientTLS("", "", ""))
 	if err == nil {
-		return url, username, password, false, false, "", "", "", nil
+		return chartURLResult{URL: url}, nil
 	}
-	err = fmt.Errorf("chart %s not found in %s: %w", name, repoURL, err)
-	return url, username, password, false, false, "", "", "", err
+	return chartURLResult{URL: url}, fmt.Errorf("chart %s not found in %s: %w", name, repoURL, err)
 }
 
 // findEntryByName finds an entry in the chart repository whose name matches the given name.

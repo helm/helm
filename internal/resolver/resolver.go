@@ -117,11 +117,17 @@ func (r *Resolver) Resolve(reqs []*chart.Dependency, repoNames map[string]string
 			continue
 		}
 
+		// A dependency on an OCI repository that Helm is not configured to know
+		// is downloaded from that repository by its tags. resolveRepoNames maps
+		// such a dependency to its own reference, and any other dependency to
+		// the name of its repository, whose index is cached.
+		directOCI := registry.IsOCI(d.Repository) && repoName == d.Repository
+
 		var vs repo.ChartVersions
 		var version string
 		var ok bool
 		found := true
-		if !registry.IsOCI(d.Repository) {
+		if !directOCI {
 			repoIndex, err := repo.LoadIndexFile(filepath.Join(r.cachepath, helmpath.CacheIndexFile(repoName)))
 			if err != nil {
 				return nil, fmt.Errorf("no cached repository for %s found. (try 'helm repo update'): %w", repoName, err)
@@ -174,8 +180,8 @@ func (r *Resolver) Resolve(reqs []*chart.Dependency, repoNames map[string]string
 		// The versions are already sorted and hence the first one to satisfy the constraint is used
 		for _, ver := range vs {
 			v, err := semver.NewVersion(ver.Version)
-			// OCI does not need URLs
-			if err != nil || (!registry.IsOCI(d.Repository) && len(ver.URLs) == 0) {
+			// A chart that is downloaded by its tag has no URL to check.
+			if err != nil || (!directOCI && len(ver.URLs) == 0) {
 				// Not a legit entry.
 				continue
 			}

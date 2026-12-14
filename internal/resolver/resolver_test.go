@@ -16,7 +16,11 @@ limitations under the License.
 package resolver
 
 import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -32,6 +36,8 @@ func TestResolve(t *testing.T) {
 		req    []*chart.Dependency
 		expect *chart.Lock
 		err    bool
+		// errMsg is a part of the error, for a case whose error matters.
+		errMsg string
 	}{
 		{
 			name: "repo from invalid version",
@@ -129,6 +135,34 @@ func TestResolve(t *testing.T) {
 			},
 		},
 		{
+			// The entry without a URL is the newest one. It is skipped.
+			name: "OCI chart repository: version range resolved from the index",
+			req: []*chart.Dependency{
+				{Name: "ocichart", Repository: "oci://h.io/team/index", Version: "^0"},
+			},
+			expect: &chart.Lock{
+				Dependencies: []*chart.Dependency{
+					{Name: "ocichart", Repository: "oci://h.io/team/index", Version: "0.2.0"},
+				},
+			},
+		},
+		{
+			name: "OCI chart repository: an entry without a URL is not a version",
+			req: []*chart.Dependency{
+				{Name: "ocichart", Repository: "oci://h.io/team/index", Version: "~0.3"},
+			},
+			err:    true,
+			errMsg: "can't get a valid version",
+		},
+		{
+			name: "OCI chart repository: chart not found failure",
+			req: []*chart.Dependency{
+				{Name: "missing", Repository: "oci://h.io/team/index", Version: "1.0.0"},
+			},
+			err:    true,
+			errMsg: "chart not found in repo",
+		},
+		{
 			name: "repo from invalid path under charts path",
 			req: []*chart.Dependency{
 				{Name: "nonexistentdependency", Repository: "", Version: "0.1.0"},
@@ -142,7 +176,12 @@ func TestResolve(t *testing.T) {
 		},
 	}
 
-	repoNames := map[string]string{"alpine": "kubernetes-charts", "redis": "kubernetes-charts"}
+	repoNames := map[string]string{
+		"alpine":   "kubernetes-charts",
+		"redis":    "kubernetes-charts",
+		"ocichart": "platform",
+		"missing":  "platform",
+	}
 	registryClient, _ := registry.NewClient()
 	r := New("testdata/chartpath", "testdata/repository", registryClient)
 	for _, tt := range tests {
@@ -150,6 +189,9 @@ func TestResolve(t *testing.T) {
 			l, err := r.Resolve(tt.req, repoNames)
 			if tt.err {
 				require.Error(t, err)
+				if tt.errMsg != "" {
+					require.ErrorContains(t, err, tt.errMsg)
+				}
 			} else {
 				require.NoError(t, err)
 				h, err := HashReq(tt.req, tt.expect.Dependencies)
@@ -166,6 +208,38 @@ func TestResolve(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestResolve_OCIUnmanaged resolves a dependency on an OCI repository that
+// Helm is not configured to know. The chart is in a repository under the
+// reference, and its versions are its tags, which the registry lists.
+func TestResolve_OCIUnmanaged(t *testing.T) {
+	// A registry that answers one request: the list of the tags of the chart.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v2/team/ocichart/tags/list" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"name":"team/ocichart","tags":["0.1.0","0.2.0"]}`)
+	}))
+	t.Cleanup(srv.Close)
+	ref := "oci://" + strings.TrimPrefix(srv.URL, "http://") + "/team"
+
+	registryClient, err := registry.NewClient(registry.ClientOptPlainHTTP())
+	require.NoError(t, err)
+	r := New("testdata/chartpath", "testdata/repository", registryClient)
+
+	// resolveRepoNames maps a dependency on a repository that Helm is not
+	// configured to know to its own reference.
+	repoNames := map[string]string{"ocichart": ref}
+	req := []*chart.Dependency{{Name: "ocichart", Repository: ref, Version: "^0.1"}}
+
+	lock, err := r.Resolve(req, repoNames)
+	require.NoError(t, err)
+	require.Len(t, lock.Dependencies, 1)
+	assert.Equal(t, "0.1.0", lock.Dependencies[0].Version, "the version is resolved from the tags")
+	assert.Equal(t, ref, lock.Dependencies[0].Repository)
 }
 
 func TestHashReq(t *testing.T) {
