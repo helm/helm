@@ -164,7 +164,10 @@ func NewOCIServer(t *testing.T, dir string) (*OCIServer, error) {
 	testHtpasswdFileBasename := "authtest.htpasswd"
 	testUsername, testPassword := "username", "password"
 
-	pwBytes, err := bcrypt.GenerateFromPassword([]byte(testPassword), bcrypt.DefaultCost)
+	// The lowest cost is enough for a test. The registry checks the hash
+	// against the password on every request that presents it, and a higher
+	// cost makes that check the slowest part of a test.
+	pwBytes, err := bcrypt.GenerateFromPassword([]byte(testPassword), bcrypt.MinCost)
 	require.NoError(t, err, "error generating bcrypt password for test htpasswd file")
 	htpasswdPath := filepath.Join(dir, testHtpasswdFileBasename)
 	err = os.WriteFile(htpasswdPath, fmt.Appendf(nil, "%s:%s\n", testUsername, string(pwBytes)), 0o644)
