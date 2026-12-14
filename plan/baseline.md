@@ -125,7 +125,7 @@ On this machine the result is that `/opt/homebrew/bin` is replaced by its mirror
 
 ### Observed during phase 1 (2026-12-11)
 
-The full suite failed in 3 of 5 `make test` runs with the phase 1 changes, in 1 of 3 runs with the phase 2 changes, and in 2 of 2 runs on the unchanged base commit. Each failure was on tests that were on neither list above when it happened:
+The full suite failed in 3 of 5 `make test` runs with the phase 1 changes, in 1 of 3 runs with the phase 2 changes, in 2 of 2 runs with the phase 3 changes, and in 2 of 2 runs on the unchanged base commit. Every phase 3 failure was a test on the flaky list, with its recorded symptom. Each failure was on tests that were on neither list above when it happened:
 
 | Run | Code | Failed tests |
 |---|---|---|
@@ -139,14 +139,17 @@ The full suite failed in 3 of 5 `make test` runs with the phase 1 changes, in 1 
 | 6 | phase 2, before a fix to the new test | `TestOCIGetter_AdHocCredentials`: a data race in the fake registry of the new test, fixed in the phase |
 | 7 | phase 2, final code | none |
 | 8 | phase 2, after a change to a comment only | none |
+| 9 | phase 3 | `TestUpgradeDependencyUpdateOCINoPanic`, with the symptom recorded above |
+| 10 | phase 3, final code | `TestUpgradeRelease_Success`, with the symptom recorded above |
 
 - The "base" runs are the full unit suite on the unchanged base commit, in a temporary worktree.
 - Each failing test passed when it ran alone, so all of them were judged environmental and added to the flaky list.
 - Run 5 counts as green under the rule in `PLAN.md`, because the test was on the flaky list with the same symptom.
 - Run 6 does not count under the rule. The test was new and its fake registry had a data race, which is a defect and not the environment. No test was added to the flaky list in phase 2.
+- Runs 9 and 10 count as green under the rule. Both tests were on the flaky list with the same symptom. Phase 3 changes `pkg/repo/v1`, which `pkg/downloader` uses, so run 9 was checked: its race is the recorded one, in `pkg/downloader/manager.go`. No test was added to the flaky list in phase 3.
 - `TestUpgradeRelease_Success` is the only one that failed on both the phase 1 code and the base commit.
 - The state of the machine is the likely cause, and was not proven. At the time, no test was running and the load average was still about 6 on 8 CPUs. The machine had about 0.1 GiB of free memory, 4 GiB of compressed memory and 3.9 GiB of swap in use, out of 16 GiB. Tests of the registry suites that took about 2 s at noon took between 10 s and 40 s then. Which processes used the memory could not be seen from inside the sandbox.
-- The logs, which do not survive a reboot: `/tmp/helm-phase1-test.log`, `/tmp/helm-phase1-test-{2..5}.log`, `/tmp/helm-phase2-test-{1..3}.log` and `/tmp/helm-base-test-{1,2}.log`.
+- The logs, which do not survive a reboot: `/tmp/helm-phase1-test.log`, `/tmp/helm-phase1-test-{2..5}.log`, `/tmp/helm-phase2-test-{1..3}.log`, `/tmp/helm-phase3-test-{1,2}.log` and `/tmp/helm-base-test-{1,2}.log`.
 
 ### Follow-ups outside this plan
 
