@@ -466,6 +466,13 @@ func TestParseLiteralNestedLevelsViaListIndex(t *testing.T) {
 	_, err = ParseLiteral("a" + strings.Repeat("[0]", MaxNestedNameLevel+2) + "=value")
 	require.EqualError(t, err, errStr)
 
+	// Exactly at the limit still parses; one past it errors.
+	_, err = ParseLiteral("a" + strings.Repeat("[0]", MaxNestedNameLevel) + "=value")
+	require.NoError(t, err)
+
+	_, err = ParseLiteral("a" + strings.Repeat("[0]", MaxNestedNameLevel+1) + "=value")
+	require.EqualError(t, err, errStr)
+
 	got, err := ParseLiteral("a[0].b[0].c=value")
 	require.NoError(t, err)
 	assert.Equal(t, map[string]any{"a": []any{map[string]any{"b": []any{map[string]any{"c": "value"}}}}}, got)
