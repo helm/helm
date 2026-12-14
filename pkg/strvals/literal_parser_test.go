@@ -36,6 +36,22 @@ func TestParseLiteral(t *testing.T) {
 			str: "name",
 			err: true,
 		},
+		{ // assignment ends in a closed list index with no value
+			str: "a[1]",
+			err: true,
+		},
+		{
+			str: "a[0][1]",
+			err: true,
+		},
+		{
+			str: "a.b[3]",
+			err: true,
+		},
+		{
+			str: "a[1].",
+			err: true,
+		},
 		{
 			str:    "name=",
 			expect: map[string]any{"name": ""},
@@ -146,9 +162,8 @@ func TestParseLiteral(t *testing.T) {
 			err: true,
 		},
 		{
-			str:    "noval[0]",
-			expect: map[string]any{"noval": []any{}},
-			err:    false,
+			str: "noval[0]",
+			err: true,
 		},
 		{
 			str:    "noval[0]=",

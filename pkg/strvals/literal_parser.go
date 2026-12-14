@@ -179,6 +179,12 @@ func (t *literalParser) listItem(list []any, i, nestedNameLevel int) ([]any, err
 	case len(key) > 0:
 		return list, fmt.Errorf("unexpected data at end of array index: %q", key)
 
+	case errors.Is(err, io.EOF):
+		// The input ended right after a closed index (e.g. "a[1]"), so the
+		// assignment has no value. Report it instead of letting parse treat
+		// the EOF as a clean end of input and silently set an empty list.
+		return list, fmt.Errorf("list index [%d] has no value", i)
+
 	case err != nil:
 		return list, err
 
@@ -204,6 +210,11 @@ func (t *literalParser) listItem(list []any, i, nestedNameLevel int) ([]any, err
 
 		// recurse
 		err := t.key(inner, nestedNameLevel)
+		if errors.Is(err, io.EOF) && len(inner) == 0 {
+			// Input ended right after the '.' (e.g. "a[1]."), so the
+			// assignment has no value.
+			return list, fmt.Errorf("list index [%d] has no value", i)
+		}
 		if err != nil {
 			return list, err
 		}
