@@ -309,6 +309,7 @@ func TestExecHookOrder(t *testing.T) {
 	}{
 		{release.HookPreInstall, []string{"early-job", "z-account", "a-job", "z-job", "z-custom", "a-custom"}},
 		{release.HookPreDelete, []string{"early-job", "a-job", "z-job", "z-account", "z-custom", "a-custom"}},
+		{release.HookPostDelete, []string{"early-job", "a-job", "z-job", "z-account", "z-custom", "a-custom"}},
 	} {
 		t.Run(string(tc.event), func(t *testing.T) {
 			client := &hookCreationRecorder{}
