@@ -430,6 +430,40 @@ foo:
 	}
 }
 
+func TestLoadValuesDuplicateKeys(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		data string
+	}{
+		{"top level", "replicas: 1\nreplicas: 3\n"},
+		{"nested mapping", "image:\n  tag: stable\n  tag: latest\n"},
+		{"sequence item", "containers:\n  - name: first\n    name: second\n"},
+		{"flow mapping", "image: {tag: stable, tag: latest}\n"},
+		{"JSON mapping", `{"replicas": 1, "replicas": 3}`},
+		{"later document", "valid: true\n---\nreplicas: 1\nreplicas: 3\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			values, err := LoadValues(strings.NewReader(tc.data))
+			require.ErrorContains(t, err, "already defined")
+			assert.Nil(t, values)
+		})
+	}
+}
+
+func TestLoadValuesYAMLMerge(t *testing.T) {
+	values, err := LoadValues(strings.NewReader(`defaults: &defaults
+  replicas: 1
+app:
+  <<: *defaults
+  replicas: 3
+`))
+	require.NoError(t, err)
+	assert.Equal(t, map[string]any{
+		"defaults": map[string]any{"replicas": float64(1)},
+		"app":      map[string]any{"replicas": float64(3)},
+	}, values)
+}
+
 func TestLoadValuesEOFBoundary(t *testing.T) {
 	// Reproduces #32506: a single logical line whose length is a multiple of
 	// bufio's default buffer (4096) and has no trailing newline used to be

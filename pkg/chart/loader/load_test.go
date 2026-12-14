@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -69,6 +70,56 @@ description: A test chart
 	require.NoErrorf(t, tw.Close(), "Failed to close tar writer")
 	require.NoErrorf(t, gw.Close(), "Failed to close gzip writer")
 	return &buf
+}
+
+func TestLoadDuplicateValues(t *testing.T) {
+	for _, version := range []string{c2.APIVersionV1, c2.APIVersionV2, c3.APIVersionV3} {
+		for _, subchart := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/subchart=%t", version, subchart), func(t *testing.T) {
+				files := map[string][]byte{
+					"Chart.yaml": fmt.Appendf(nil, "apiVersion: %s\nname: parent\nversion: 0.1.0\n", version),
+				}
+				prefix := ""
+				if subchart {
+					prefix = "charts/child/"
+					files[prefix+"Chart.yaml"] = fmt.Appendf(nil, "apiVersion: %s\nname: child\nversion: 0.1.0\n", version)
+				}
+				files[prefix+"values.yaml"] = []byte("replicas: 1\nreplicas: 3\n")
+				for _, source := range []string{"directory", "archive"} {
+					t.Run(source, func(t *testing.T) {
+						var loaded chart.Charter
+						var err error
+						if source == "directory" {
+							dir := t.TempDir()
+							for name, data := range files {
+								path := filepath.Join(dir, name)
+								require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+								require.NoError(t, os.WriteFile(path, data, 0o644))
+							}
+							loaded, err = Load(dir)
+						} else {
+							loaded, err = LoadArchive(createChartArchive(t, "parent", version, files, false))
+						}
+						if version == c3.APIVersionV3 {
+							require.ErrorContains(t, err, "cannot load values.yaml")
+							assert.ErrorContains(t, err, "already defined")
+							return
+						}
+						require.NoError(t, err)
+						accessor, err := chart.NewAccessor(loaded)
+						require.NoError(t, err)
+						if subchart {
+							deps := accessor.Dependencies()
+							require.Len(t, deps, 1)
+							accessor, err = chart.NewAccessor(deps[0])
+							require.NoError(t, err)
+						}
+						assert.Equal(t, map[string]any{"replicas": float64(3)}, accessor.Values())
+					})
+				}
+			})
+		}
+	}
 }
 
 func TestLoadArchive(t *testing.T) {
