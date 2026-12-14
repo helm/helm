@@ -333,17 +333,29 @@ func parseMessageBlock(data []byte) (*SumCollection, error) {
 // This is the generic version that can work with any metadata type.
 // The metadata parameter should be a pointer to a struct that can be unmarshaled from YAML.
 func ParseMessageBlock(data []byte, metadata any, sums *SumCollection) error {
-	parts := bytes.Split(data, []byte("\n...\n"))
-	if len(parts) < 2 {
+	// The checksums section written by messageBlock never contains the
+	// separator, but the metadata may: a Chart.yaml description can hold
+	// a line consisting only of "...". Split on the last separator so
+	// such metadata round-trips and the checksums are still found,
+	// instead of everything after a second separator being dropped.
+	separator := []byte("\n...\n")
+	idx := bytes.LastIndex(data, separator)
+	if idx < 0 {
 		return errors.New("message block must have at least two parts")
 	}
 
 	if metadata != nil {
-		if err := yaml.Unmarshal(parts[0], metadata); err != nil {
+		if err := yaml.Unmarshal(data[:idx], metadata); err != nil {
 			return err
 		}
 	}
-	return yaml.Unmarshal(parts[1], sums)
+	if err := yaml.Unmarshal(data[idx+len(separator):], sums); err != nil {
+		return err
+	}
+	if len(sums.Files) == 0 && len(sums.Images) == 0 {
+		return errors.New("message block does not contain any checksums")
+	}
+	return nil
 }
 
 // loadKey loads a GPG key found at a particular path.
