@@ -59,7 +59,7 @@ Every run covers the same 72 packages: 60 with tests and 12 without test files, 
 **Found after the baseline**, in full runs made during the phases. Each one passed every time it was run alone, in its package and with the gate's flags, 3 runs or more. `TestInvalidYaml` also passed 40 runs with and 40 runs without artificial CPU load. The runs in which they failed are under "Observed during phase 1" below.
 
 - **`TestUpgradeRelease_Success`** (`pkg/action`). Symptom: at `upgrade_test.go:80`, the release status is `failed` instead of `deployed`.
-- **`TestDependencyBuildCmdWithHelmV2Hash`** (`pkg/cmd`), found in phase 4. Symptom: `race detected during execution of test`, with two `WARNING: DATA RACE` reports at `pkg/downloader/manager.go:706` and `:710`. This is the race of `TestUpgradeDependencyUpdateOCINoPanic`, reached by `helm dependency build`.
+- **`TestDependencyBuildCmdWithHelmV2Hash`** (`pkg/cmd`), found in phase 4. It failed in 1 of 1 full run of phase 4 and in 1 of 4 of phase 5. Symptom: `race detected during execution of test`, with two `WARNING: DATA RACE` reports at `pkg/downloader/manager.go:706` and `:710`. This is the race of `TestUpgradeDependencyUpdateOCINoPanic`, reached by `helm dependency build`.
 - **`TestInvalidYaml`** (`internal/chart/v3/lint`). Symptom: `RunAll` on `rules/testdata/albatross` returns no message, where one is expected (`lint_test.go:97`).
 - **`TestStatusWaitMixedResources`** (`pkg/kube`), in its subtest `waitForDelete_fails_when_cluster-scoped_resource_included`. Symptom: the error is `reporter failed to start: event funnel closed: context canceled` instead of the one about cluster-wide list permissions (`statuswait_test.go:959`).
 - **`TestRegistryScopeTestSuite`** (`pkg/registry`). Symptom: every test of the suite fails with `timeout waiting for auth request`; the request for the authentication token never reaches the test's auth server.
@@ -126,7 +126,7 @@ On this machine the result is that `/opt/homebrew/bin` is replaced by its mirror
 
 ### Observed during phase 1 (2026-12-11)
 
-The full suite failed in 3 of 5 `make test` runs with the phase 1 changes, in 1 of 3 runs with the phase 2 changes, in 2 of 2 runs with the phase 3 changes, in 1 of 1 runs with the phase 4 changes, and in 2 of 2 runs on the unchanged base commit. Every failure in phases 3 and 4 was judged green under the rule. Each failure was on tests that were on neither list above when it happened:
+The full suite failed in 3 of 5 `make test` runs with the phase 1 changes, in 1 of 3 runs with the phase 2 changes, in 2 of 2 runs with the phase 3 changes, in 1 of 1 runs with the phase 4 changes, in 2 of 4 runs with the phase 5 changes, and in 2 of 2 runs on the unchanged base commit. In phases 3, 4 and 5, each failing test was judged green under the rule. Phase 5 also had one run that no test failed and that does not count, because a package reached the time limit of `go test`. Each failure was on tests that were on neither list above when it happened:
 
 | Run | Code | Failed tests |
 |---|---|---|
@@ -143,6 +143,10 @@ The full suite failed in 3 of 5 `make test` runs with the phase 1 changes, in 1 
 | 9 | phase 3 | `TestUpgradeDependencyUpdateOCINoPanic`, with the symptom recorded above |
 | 10 | phase 3, final code | `TestUpgradeRelease_Success`, with the symptom recorded above |
 | 11 | phase 4, final code | `TestDependencyBuildCmdWithHelmV2Hash`: data race in `pkg/downloader/manager.go`, the one recorded for `TestUpgradeDependencyUpdateOCINoPanic` |
+| 12 | phase 5 | `TestDependencyBuildCmdWithHelmV2Hash`, with the symptom recorded above |
+| 13 | phase 5 | no test. `pkg/cmd` stopped at the limit of `go test` of 10 minutes, after 603 s |
+| 14 | phase 5, with the password hash of the test registries at the lowest cost | none |
+| 15 | phase 5, final code, after a change to a comment only | none |
 
 - The "base" runs are the full unit suite on the unchanged base commit, in a temporary worktree.
 - Each failing test passed when it ran alone, so all of them were judged environmental and added to the flaky list.
@@ -150,9 +154,12 @@ The full suite failed in 3 of 5 `make test` runs with the phase 1 changes, in 1 
 - Run 6 does not count under the rule. The test was new and its fake registry had a data race, which is a defect and not the environment. No test was added to the flaky list in phase 2.
 - Runs 9 and 10 count as green under the rule. Both tests were on the flaky list with the same symptom. Phase 3 changes `pkg/repo/v1`, which `pkg/downloader` uses, so run 9 was checked: its race is the recorded one, in `pkg/downloader/manager.go`. No test was added to the flaky list in phase 3.
 - Run 11 was not on the flaky list, so the rule was applied in full. `TestDependencyBuildCmdWithHelmV2Hash` ran alone, in its package and with the flags of the gate, 3 times: 3 passes and no race report. It was added to the flaky list with its symptom. The race is the one of `parallelRepoUpdate`. It is in code that phase 4 does not change.
+- Run 12 counts as green under the rule. The test was on the flaky list, with the same symptom: 2 race reports, at `pkg/downloader/manager.go:706` and `:710`.
+- Run 13 does not count. No test failed: `go test` stopped the package with `panic: test timed out after 10m0s`. The duration of the package was the cause. The tests of phases 4 and 5 start about 35 registries. Each hashes a password with bcrypt at the default cost on every start, and the registry checks the hash on every request that presents the password. With the lowest cost (`bdadbb21b`), the 49 tests of `pkg/cmd` that use a registry went from 66.8 s to 2.9 s, and the package from 601 s to 99 s in the full run. Stopping a registry also took about 6 s after a chart pull, so the tests now stop registries with a deadline.
+- Runs 14 and 15 are green, with no failure and no race report. The whole suite took 265 s and 260 s. Run 12 took 633 s.
 - `TestUpgradeRelease_Success` is the only one that failed on both the phase 1 code and the base commit.
 - The state of the machine is the likely cause, and was not proven. At the time, no test was running and the load average was still about 6 on 8 CPUs. The machine had about 0.1 GiB of free memory, 4 GiB of compressed memory and 3.9 GiB of swap in use, out of 16 GiB. Tests of the registry suites that took about 2 s at noon took between 10 s and 40 s then. Which processes used the memory could not be seen from inside the sandbox.
-- The logs, which do not survive a reboot: `/tmp/helm-phase1-test.log`, `/tmp/helm-phase1-test-{2..5}.log`, `/tmp/helm-phase2-test-{1..3}.log`, `/tmp/helm-phase3-test-{1,2}.log`, `/tmp/helm-phase4-test-1.log` and `/tmp/helm-base-test-{1,2}.log`.
+- The logs, which do not survive a reboot: `/tmp/helm-phase1-test.log`, `/tmp/helm-phase1-test-{2..5}.log`, `/tmp/helm-phase2-test-{1..3}.log`, `/tmp/helm-phase3-test-{1,2}.log`, `/tmp/helm-phase4-test-1.log`, `/tmp/helm-phase5-test-{1..4}.log` and `/tmp/helm-base-test-{1,2}.log`.
 
 ### Follow-ups outside this plan
 
