@@ -20,15 +20,18 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"sigs.k8s.io/yaml"
 
+	"helm.sh/helm/v4/internal/test"
 	"helm.sh/helm/v4/pkg/helmpath"
 	"helm.sh/helm/v4/pkg/helmpath/xdg"
 	"helm.sh/helm/v4/pkg/repo/v1"
@@ -237,4 +240,139 @@ func TestRepoAddWithPasswordFromStdin(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Contains(t, result, fmt.Sprintf("%q has been added to your repositories", testName), "Repo was not successfully added. Output: %s", result)
+}
+
+// ociRepoAdd returns a command that adds the repository name with url, for the
+// OCI tests of this file. It stores the repositories in dir and caches the
+// index there.
+func ociRepoAdd(name, url, dir, flags string) string {
+	return fmt.Sprintf("repo add %s %s --repository-config %s --repository-cache %s %s",
+		name, url, filepath.Join(dir, "repositories.yaml"), dir, flags)
+}
+
+func TestRepoAdd_OCI_BasicAuth(t *testing.T) {
+	defer resetEnv()()
+
+	srv, indexRef, _, indexData := ociIndexFixture(t)
+	dir := t.TempDir()
+
+	_, out, err := executeActionCommandC(storageFixture(),
+		ociRepoAdd("platform", indexRef, dir, fmt.Sprintf("--plain-http --username %s --password %s", srv.TestUsername, srv.TestPassword)))
+	require.NoError(t, err, "output: %s", out)
+	test.AssertGoldenString(t, out, "output/repo-add-oci.txt")
+
+	f, err := repo.LoadFile(filepath.Join(dir, "repositories.yaml"))
+	require.NoError(t, err)
+	require.Len(t, f.Repositories, 1)
+	e := f.Repositories[0]
+	assert.Equal(t, "platform", e.Name)
+	assert.Equal(t, indexRef, e.URL)
+	assert.True(t, e.PlainHTTP, "plain_http is not stored with the repository")
+	assert.Equal(t, srv.TestUsername, e.Username)
+	assert.Equal(t, srv.TestPassword, e.Password)
+
+	cached, err := os.ReadFile(filepath.Join(dir, helmpath.CacheIndexFile("platform")))
+	require.NoError(t, err)
+	assert.Equal(t, indexData, cached, "the cached index differs from the index artifact")
+}
+
+func TestRepoAdd_OCI_RegistryLogin(t *testing.T) {
+	defer resetEnv()()
+
+	_, indexRef, credentialsFile, indexData := ociIndexFixture(t)
+	dir := t.TempDir()
+
+	// No --username: the credentials of "helm registry login" are used.
+	_, out, err := executeActionCommandC(storageFixture(), ociRepoAdd("platform", indexRef, dir, "--plain-http --registry-config "+credentialsFile))
+	require.NoError(t, err, "output: %s", out)
+
+	f, err := repo.LoadFile(filepath.Join(dir, "repositories.yaml"))
+	require.NoError(t, err)
+	require.Len(t, f.Repositories, 1)
+	assert.Empty(t, f.Repositories[0].Username)
+
+	cached, err := os.ReadFile(filepath.Join(dir, helmpath.CacheIndexFile("platform")))
+	require.NoError(t, err)
+	assert.Equal(t, indexData, cached)
+}
+
+func TestRepoAdd_OCI_Idempotent(t *testing.T) {
+	defer resetEnv()()
+
+	srv, indexRef, _, _ := ociIndexFixture(t)
+	dir := t.TempDir()
+	cmd := ociRepoAdd("platform", indexRef, dir, fmt.Sprintf("--plain-http --username %s --password %s", srv.TestUsername, srv.TestPassword))
+
+	store := storageFixture()
+	_, _, err := executeActionCommandC(store, cmd)
+	require.NoError(t, err)
+
+	_, out, err := executeActionCommandC(store, cmd)
+	require.NoError(t, err)
+	assert.Contains(t, out, `"platform" already exists with the same configuration, skipping`)
+}
+
+func TestRepoAdd_OCI_NotAnIndex(t *testing.T) {
+	defer resetEnv()()
+
+	srv, _, _, _ := ociIndexFixture(t)
+	dir := t.TempDir()
+	chartRef := fmt.Sprintf("oci://%s/u/ocitestuser/oci-dependent-chart:0.1.0", srv.RegistryURL)
+
+	_, _, err := executeActionCommandC(storageFixture(), ociRepoAdd("x", chartRef, dir,
+		fmt.Sprintf("--plain-http --username %s --password %s", srv.TestUsername, srv.TestPassword)))
+	require.ErrorContains(t, err, "is a Helm chart, not a repository index")
+
+	_, err = os.Stat(filepath.Join(dir, "repositories.yaml"))
+	assert.ErrorIs(t, err, fs.ErrNotExist, "the repository was added although its download failed")
+}
+
+func TestRepoAdd_OCI_NamespaceNotIndex(t *testing.T) {
+	defer resetEnv()()
+
+	srv, _, _, _ := ociIndexFixture(t)
+	dir := t.TempDir()
+	// The path of a namespace, not of an index artifact: nothing is pushed under that name.
+	namespaceRef := fmt.Sprintf("oci://%s/u/ocitestuser", srv.RegistryURL)
+
+	_, _, err := executeActionCommandC(storageFixture(), ociRepoAdd("x", namespaceRef, dir,
+		fmt.Sprintf("--plain-http --username %s --password %s", srv.TestUsername, srv.TestPassword)))
+	require.ErrorContains(t, err, "u/ocitestuser:latest")
+	assert.Contains(t, err.Error(), "the URL must name the index artifact, e.g. oci://<host>/<path>/index")
+}
+
+func TestRepoAdd_OCI_InvalidRef(t *testing.T) {
+	defer resetEnv()()
+
+	// The listener accepts connections but never answers them. The command must
+	// reject the reference before it connects: otherwise it would hang here
+	// until the getter times out.
+	var listenConfig net.ListenConfig
+	ln, err := listenConfig.Listen(t.Context(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { ln.Close() })
+	var connections atomic.Int64
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			connections.Add(1)
+			conn.Close()
+		}
+	}()
+
+	dir := t.TempDir()
+	_, _, err = executeActionCommandC(storageFixture(), ociRepoAdd("x", "oci://"+ln.Addr().String(), dir, "--plain-http"))
+	require.ErrorContains(t, err, fmt.Sprintf("invalid OCI repository %q", "oci://"+ln.Addr().String()))
+	assert.Zero(t, connections.Load(), "the command connected to the registry before rejecting the reference")
+}
+
+func TestRepoAdd_PlainHTTPRequiresOCI(t *testing.T) {
+	defer resetEnv()()
+
+	dir := t.TempDir()
+	_, _, err := executeActionCommandC(storageFixture(), ociRepoAdd("x", "https://example.com", dir, "--plain-http"))
+	require.EqualError(t, err, "--plain-http is only supported for oci:// repositories")
 }

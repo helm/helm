@@ -29,8 +29,11 @@ import (
 
 	"helm.sh/helm/v4/internal/test/ensure"
 	"helm.sh/helm/v4/pkg/getter"
+	"helm.sh/helm/v4/pkg/helmpath"
 	"helm.sh/helm/v4/pkg/repo/v1"
 	"helm.sh/helm/v4/pkg/repo/v1/repotest"
+
+	"sigs.k8s.io/yaml"
 )
 
 func TestUpdateCmd(t *testing.T) {
@@ -180,4 +183,59 @@ func TestUpdateChartsFailWithError(t *testing.T) {
 	got := b.String()
 	assert.Contains(t, got, "Unable to get an update", "Repo should have failed update but instead got: %q", got)
 	assert.NotContains(t, got, "Update Complete.", "Update was not successful and should return error message because 'fail-on-repo-update-fail' flag set")
+}
+
+// addOCIRepository adds the index artifact of a new OCI fixture as the
+// repository "platform", with the credentials of its registry. It returns the
+// registry, the bytes of the index and the directory that holds the
+// repositories file and the cache.
+func addOCIRepository(t *testing.T) (*repotest.OCIServer, []byte, string) {
+	t.Helper()
+	defer resetEnv()()
+
+	srv, indexRef, _, indexData := ociIndexFixture(t)
+	dir := t.TempDir()
+	_, out, err := executeActionCommandC(storageFixture(), ociRepoAdd("platform", indexRef, dir,
+		fmt.Sprintf("--plain-http --username %s --password %s", srv.TestUsername, srv.TestPassword)))
+	require.NoError(t, err, "output: %s", out)
+	return srv, indexData, dir
+}
+
+func TestUpdateCmd_OCI(t *testing.T) {
+	defer resetEnv()()
+
+	srv, indexData, dir := addOCIRepository(t)
+
+	// A new version of the index lists version 0.2.0 of the chart too.
+	var index, next repo.IndexFile
+	require.NoError(t, yaml.Unmarshal(indexData, &index))
+	require.NoError(t, yaml.Unmarshal(indexData, &next))
+	v02 := next.Entries["oci-dependent-chart"][0]
+	v02.Version = "0.2.0"
+	v02.URLs = []string{"./oci-dependent-chart:0.2.0"}
+	index.Entries["oci-dependent-chart"] = append(index.Entries["oci-dependent-chart"], v02)
+	newIndexData, err := yaml.Marshal(index)
+	require.NoError(t, err)
+	_, err = srv.Client.PushRepositoryIndex(newIndexData, srv.RegistryURL+"/"+ociIndexRef+":latest")
+	require.NoError(t, err)
+
+	_, out, err := executeActionCommandC(storageFixture(), fmt.Sprintf(
+		"repo update platform --repository-config %s --repository-cache %s", filepath.Join(dir, "repositories.yaml"), dir))
+	require.NoError(t, err, "output: %s", out)
+
+	cached, err := os.ReadFile(filepath.Join(dir, helmpath.CacheIndexFile("platform")))
+	require.NoError(t, err)
+	assert.Equal(t, newIndexData, cached, "the cache does not hold the new version of the index")
+}
+
+func TestUpdateCmd_OCI_PlainHTTPPersisted(t *testing.T) {
+	defer resetEnv()()
+
+	_, _, dir := addOCIRepository(t)
+
+	// Without a flag: plain_http is read from the repositories file.
+	_, out, err := executeActionCommandC(storageFixture(), fmt.Sprintf(
+		"repo update platform --repository-config %s --repository-cache %s", filepath.Join(dir, "repositories.yaml"), dir))
+	require.NoError(t, err, "output: %s", out)
+	assert.Contains(t, out, `Successfully got an update from the "platform" chart repository`)
 }

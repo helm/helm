@@ -73,7 +73,7 @@ func newRepoIndexCmd(out io.Writer) *cobra.Command {
 	}
 
 	f := cmd.Flags()
-	f.StringVar(&o.url, "url", "", "url of chart repository")
+	f.StringVar(&o.url, "url", "", "url of chart repository (oci://<host>/<path> for absolute OCI chart references, oci:// for relative ones)")
 	f.StringVar(&o.merge, "merge", "", "merge the generated index into the given index")
 	f.BoolVar(&o.json, "json", false, "output in JSON format")
 

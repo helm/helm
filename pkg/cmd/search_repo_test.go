@@ -17,7 +17,14 @@ limitations under the License.
 package cmd
 
 import (
+	"context"
+	"fmt"
+	"net"
+	"path/filepath"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestSearchRepositoriesCmd(t *testing.T) {
@@ -105,4 +112,25 @@ func TestSearchRepoOutputCompletion(t *testing.T) {
 
 func TestSearchRepoFileCompletion(t *testing.T) {
 	checkFileCompletion(t, "search repo", true) // File completion may be useful when inputting a keyword
+}
+
+func TestSearchRepo_OCIOffline(t *testing.T) {
+	defer resetEnv()()
+
+	srv, _, dir := addOCIRepository(t)
+
+	// The registry goes away. The search reads the cached index only.
+	require.NoError(t, srv.Shutdown(context.Background()))
+	var dialer net.Dialer
+	conn, err := dialer.DialContext(t.Context(), "tcp", srv.RegistryURL)
+	if err == nil {
+		conn.Close()
+	}
+	require.Error(t, err, "the registry still accepts connections")
+
+	_, out, err := executeActionCommandC(storageFixture(), fmt.Sprintf(
+		"search repo platform/ --repository-config %s --repository-cache %s", filepath.Join(dir, "repositories.yaml"), dir))
+	require.NoError(t, err, "output: %s", out)
+	assert.Contains(t, out, "platform/oci-dependent-chart")
+	assert.Contains(t, out, "0.1.0")
 }

@@ -1,0 +1,2 @@
+Pushed: registry.example.com/u/ocitestuser/index:v1
+Digest: sha256:37b7617eeb5613aa2cdd9f4decef15b1493cb35b88eb2b6cf32d7251f84a3542

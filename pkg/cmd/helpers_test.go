@@ -18,10 +18,12 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -30,14 +32,19 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"sigs.k8s.io/yaml"
 
 	"helm.sh/helm/v4/internal/test"
 	"helm.sh/helm/v4/internal/version"
 	"helm.sh/helm/v4/pkg/action"
 	"helm.sh/helm/v4/pkg/chart/common"
+	"helm.sh/helm/v4/pkg/chart/v2/loader"
 	"helm.sh/helm/v4/pkg/cli"
 	kubefake "helm.sh/helm/v4/pkg/kube/fake"
+	"helm.sh/helm/v4/pkg/provenance"
 	release "helm.sh/helm/v4/pkg/release/v1"
+	"helm.sh/helm/v4/pkg/repo/v1"
+	"helm.sh/helm/v4/pkg/repo/v1/repotest"
 	"helm.sh/helm/v4/pkg/storage"
 	"helm.sh/helm/v4/pkg/storage/driver"
 )
@@ -310,4 +317,88 @@ func TestCmdGetDryRunFlagStrategy(t *testing.T) {
 			}
 		})
 	}
+}
+
+// ociIndexRef is the repository of the index artifact that ociIndexFixture
+// pushes, without the registry. It shares the namespace of the chart that the
+// OCI test server pushes.
+const ociIndexRef = "u/ocitestuser/index"
+
+// ociChartArchive is the chart that the OCI test server pushes, as
+// u/ocitestuser/oci-dependent-chart:0.1.0.
+const ociChartArchive = "testdata/testcharts/oci-dependent-chart-0.1.0.tgz"
+
+// ociIndexFixture starts an OCI test registry, which needs a login and is
+// reached over plain HTTP. Its Run pushes u/ocitestuser/oci-dependent-chart:0.1.0.
+//
+// Run unpacks the chart and packages it again before it pushes it, so that the
+// digest of the archive changes with every run. The fixture pushes the
+// archive of the test data in its place, as a layer holds the bytes of a
+// chart archive.
+//
+// The fixture then pushes an index artifact to u/ocitestuser/index:latest. The
+// index lists that chart, with the relative URL "./oci-dependent-chart:0.1.0"
+// and the digest of the archive. Its times are fixed, so that its bytes and
+// the digest of the manifest that holds it are the same in every run.
+//
+// It returns the registry, the oci:// reference of the index, the credentials
+// file of the login that Run performs, and the bytes of the index.
+func ociIndexFixture(t *testing.T) (*repotest.OCIServer, string, string, []byte) {
+	t.Helper()
+
+	srv := repotest.NewTempServer(t, repotest.WithChartSourceGlob("testdata/testcharts/*.tgz*"))
+	t.Cleanup(srv.Stop)
+
+	ociSrv, err := repotest.NewOCIServer(t, srv.Root())
+	require.NoError(t, err)
+	ociSrv.Run(t)
+	t.Cleanup(func() {
+		_ = ociSrv.Shutdown(context.Background())
+	})
+
+	archive, err := os.ReadFile(ociChartArchive)
+	require.NoError(t, err)
+	pushed, err := ociSrv.Client.Push(archive, ociSrv.RegistryURL+"/u/ocitestuser/oci-dependent-chart:0.1.0")
+	require.NoError(t, err, "pushing the chart archive of the test data")
+
+	indexData, err := ociChartIndex(ociChartArchive)
+	require.NoError(t, err)
+	digest, err := provenance.DigestFile(ociChartArchive)
+	require.NoError(t, err)
+	require.Equal(t, "sha256:"+digest, pushed.Chart.Digest, "the index does not list the digest of the chart in the registry")
+	indexRef := ociSrv.RegistryURL + "/" + ociIndexRef + ":latest"
+	_, err = ociSrv.Client.PushRepositoryIndex(indexData, indexRef)
+	require.NoError(t, err, "pushing the index fixture")
+
+	return ociSrv, "oci://" + indexRef, filepath.Join(srv.Root(), "config.json"), indexData
+}
+
+// ociIndexTime is the fixed generated time of the index of ociIndexFixture,
+// and the fixed creation time of its entry. With both fixed, the index has
+// the same bytes in every run, so that pushing it gives the same digest.
+var ociIndexTime = time.Date(2026, time.December, 9, 0, 0, 0, 0, time.UTC)
+
+// ociChartIndex returns an index.yaml that lists the chart archive at archive,
+// by a relative OCI URL and with its digest, as an index generated with
+// "--url oci://" does.
+func ociChartIndex(archive string) ([]byte, error) {
+	c, err := loader.Load(archive)
+	if err != nil {
+		return nil, err
+	}
+	digest, err := provenance.DigestFile(archive)
+	if err != nil {
+		return nil, err
+	}
+	index := repo.NewIndexFile()
+	if err := index.MustAdd(c.Metadata, "", "oci://", digest); err != nil {
+		return nil, err
+	}
+	index.Generated = ociIndexTime
+	for _, versions := range index.Entries {
+		for _, version := range versions {
+			version.Created = ociIndexTime
+		}
+	}
+	return yaml.Marshal(index)
 }
