@@ -1,0 +1,13 @@
+apiVersion: v1
+entries:
+  oci-dependent-chart:
+    - name: oci-dependent-chart
+      urls:
+      - ./oci-dependent-chart:0.1.0
+      version: 0.1.0
+      description: A Helm chart for Kubernetes
+      apiVersion: v2
+      appVersion: "1.16.0"
+      type: application
+      digest: c9f95bb85dfde3ca7a04c56a0e78966490ec2a8bafc05f6b1e8584b6ed6dc80b
+generated: "2026-12-09T00:00:00Z"

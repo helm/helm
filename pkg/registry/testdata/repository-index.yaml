@@ -2,7 +2,8 @@ apiVersion: v1
 entries:
   examplechart:
     - name: examplechart
-      url: oci://charts.example.com/team/examplechart:0.1.0
+      urls:
+      - oci://charts.example.com/team/examplechart:0.1.0
       version: 0.1.0
       description: A Helm chart for Kubernetes
       apiVersion: v2

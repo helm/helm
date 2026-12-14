@@ -18,6 +18,7 @@ package repo
 
 import (
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -206,4 +207,34 @@ func TestRemoveRepositoryInvalidEntries(t *testing.T) {
 	removeRepository := "stable"
 	assert.Truef(t, sampleRepository.Remove(removeRepository), "expected repository %s not found", removeRepository)
 	assert.Falsef(t, sampleRepository.Has(removeRepository), "repository %s not deleted", removeRepository)
+}
+
+func TestRepoFile_PlainHTTPRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "repositories.yaml")
+	require.NoError(t, os.WriteFile(path, []byte(`apiVersion: v1
+repositories:
+  - name: stable
+    url: oci://example.com/charts
+    plain_http: true
+`), 0o600))
+
+	file, err := LoadFile(path)
+	require.NoError(t, err)
+	require.Len(t, file.Repositories, 1)
+	assert.True(t, file.Repositories[0].PlainHTTP, "plain_http: true is read")
+
+	// The key is left out when it is false, so repositories.yaml grows nothing for repositories that don't use it.
+	file.Repositories[0].PlainHTTP = false
+	require.NoError(t, file.WriteFile(path, 0o600))
+	written, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.NotContains(t, string(written), "plain_http")
+
+	// It grows nothing for a file written before the field existed either.
+	existing, err := LoadFile(testRepositoriesFile)
+	require.NoError(t, err)
+	require.NoError(t, existing.WriteFile(path, 0o600))
+	written, err = os.ReadFile(path)
+	require.NoError(t, err)
+	assert.NotContains(t, string(written), "plain_http")
 }

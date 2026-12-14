@@ -17,8 +17,9 @@ limitations under the License.
 /*
 Package repo implements the Helm Chart Repository.
 
-A chart repository is an HTTP server that provides information on charts. A local
-repository cache is an on-disk representation of a chart repository.
+A chart repository is an HTTP server, or an OCI registry holding its index as an
+artifact, that provides information on charts. A local repository cache is an
+on-disk representation of a chart repository.
 
 There are two important file formats for chart repositories.
 

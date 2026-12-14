@@ -38,6 +38,7 @@ import (
 	chart "helm.sh/helm/v4/pkg/chart/v2"
 	"helm.sh/helm/v4/pkg/chart/v2/loader"
 	"helm.sh/helm/v4/pkg/provenance"
+	"helm.sh/helm/v4/pkg/registry"
 )
 
 // APIVersionV1 is the v1 API version for index and repository files.
@@ -132,7 +133,43 @@ func LoadIndexFile(path string) (*IndexFile, error) {
 
 // MustAdd adds a file to the index
 // This can leave the index in an unsorted state
+//
+// With an OCI base URL, the entry's URL names the chart's repository and tag
+// instead of the file.
 func (i IndexFile) MustAdd(md *chart.Metadata, filename, baseURL, digest string) error {
+	u := filename
+	switch {
+	case baseURL == "":
+	case registry.IsOCI(baseURL):
+		u = ociChartURL(baseURL, "", md.Name, md.Version)
+	default:
+		_, file := filepath.Split(filename)
+		var err error
+		u, err = urlutil.URLJoin(baseURL, file)
+		if err != nil {
+			u = path.Join(baseURL, file)
+		}
+	}
+	return i.add(md, filename, u, digest)
+}
+
+// ociChartURL is the URL of a chart in an OCI repository: its repository and
+// its tag, which is its version with "+" replaced, as OCI tags require.
+//
+// With the bare base oci://, the URL is relative, so that one index can be
+// pushed to any namespace.
+func ociChartURL(baseURL, subdir, name, version string) string {
+	repository := path.Join(subdir, name)
+	tag := strings.ReplaceAll(version, "+", "_")
+	if baseURL == registry.OCIScheme+"://" {
+		return "./" + repository + ":" + tag
+	}
+	return strings.TrimSuffix(baseURL, "/") + "/" + repository + ":" + tag
+}
+
+// add validates the metadata of a chart and adds an entry for its archive,
+// downloaded from chartURL, to the index.
+func (i IndexFile) add(md *chart.Metadata, filename, chartURL, digest string) error {
 	if i.Entries == nil {
 		return errors.New("entries not initialized")
 	}
@@ -144,17 +181,8 @@ func (i IndexFile) MustAdd(md *chart.Metadata, filename, baseURL, digest string)
 		return fmt.Errorf("validate failed for %s: %w", filename, err)
 	}
 
-	u := filename
-	if baseURL != "" {
-		_, file := filepath.Split(filename)
-		var err error
-		u, err = urlutil.URLJoin(baseURL, file)
-		if err != nil {
-			u = path.Join(baseURL, file)
-		}
-	}
 	cr := &ChartVersion{
-		URLs:     []string{u},
+		URLs:     []string{chartURL},
 		Metadata: md,
 		Digest:   digest,
 		Created:  time.Now(),
@@ -328,7 +356,8 @@ type ChartVersion struct {
 //
 // It indexes only charts that have been packaged (*.tgz).
 //
-// The index returned will be in an unsorted state
+// The index returned will be in an unsorted state. With an OCI base URL, a
+// chart in a sub-directory is named by a repository under that directory.
 func IndexDirectory(dir, baseURL string) (*IndexFile, error) {
 	archives, err := filepath.Glob(filepath.Join(dir, "*.tgz"))
 	if err != nil {
@@ -351,10 +380,6 @@ func IndexDirectory(dir, baseURL string) (*IndexFile, error) {
 		parentDir, fname = filepath.Split(fname)
 		// filepath.Split appends an extra slash to the end of parentDir. We want to strip that out.
 		parentDir = strings.TrimSuffix(parentDir, string(os.PathSeparator))
-		parentURL, err := urlutil.URLJoin(baseURL, parentDir)
-		if err != nil {
-			parentURL = path.Join(baseURL, parentDir)
-		}
 
 		c, err := loader.Load(arch)
 		if err != nil {
@@ -364,6 +389,19 @@ func IndexDirectory(dir, baseURL string) (*IndexFile, error) {
 		hash, err := provenance.DigestFile(arch)
 		if err != nil {
 			return index, err
+		}
+
+		if registry.IsOCI(baseURL) {
+			url := ociChartURL(baseURL, filepath.ToSlash(parentDir), c.Metadata.Name, c.Metadata.Version)
+			if err := index.add(c.Metadata, fname, url, hash); err != nil {
+				return index, fmt.Errorf("failed adding to %s to index: %w", fname, err)
+			}
+			continue
+		}
+
+		parentURL, err := urlutil.URLJoin(baseURL, parentDir)
+		if err != nil {
+			parentURL = path.Join(baseURL, parentDir)
 		}
 		if err := index.MustAdd(c.Metadata, fname, parentURL, hash); err != nil {
 			return index, fmt.Errorf("failed adding to %s to index: %w", fname, err)
