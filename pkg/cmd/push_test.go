@@ -44,7 +44,9 @@ func TestPushOCIDestination(t *testing.T) {
 	}{
 		{"registry root", "", "signtest"},
 		{"registry root with slash", "/", "signtest"},
+		{"registry root with double slash", "//", "signtest"},
 		{"repository prefix", "/charts", "charts/signtest"},
+		{"repository prefix with slash", "/charts/", "charts/signtest"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := t.TempDir()

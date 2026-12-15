@@ -114,14 +114,22 @@ func newPushCmd(cfg *action.Configuration, out io.Writer) *cobra.Command {
 	return cmd
 }
 
+// pushRegistryHost derives the host-only credential scope required by ORAS v2.
+// When migrating to ORAS v3, scope push credentials to the full repository,
+// including the chart name.
 func pushRegistryHost(remote string) (string, error) {
-	// A push to the registry root has no repository until the pusher appends the chart name.
-	if target, ok := strings.CutPrefix(remote, registry.OCIScheme+"://"); ok {
-		host := strings.TrimSuffix(target, "/")
-		if !strings.Contains(host, "/") {
-			ref := orasregistry.Reference{Registry: host}
-			return host, ref.ValidateRegistry()
+	const prefix = registry.OCIScheme + "://"
+	if target, ok := strings.CutPrefix(remote, prefix); ok {
+		// Match the OCI pusher, which drops trailing slashes when joining the
+		// destination with the chart name.
+		target = strings.TrimRight(target, "/")
+		if !strings.Contains(target, "/") {
+			// GetRegistryHost requires a repository, which a root destination
+			// gets only after the pusher appends the chart name.
+			ref := orasregistry.Reference{Registry: target}
+			return target, ref.ValidateRegistry()
 		}
+		remote = prefix + target
 	}
 	return registry.GetRegistryHost(remote)
 }
