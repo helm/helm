@@ -959,7 +959,8 @@ func TestClientOptTLSClientConfig(t *testing.T) {
 	c.applyOverrides(props)
 	require.Equal(t, "client.crt", props.Transport.Cert)
 	require.Equal(t, "client.key", props.Transport.Key)
-	require.Contains(t, props.Transport.CACerts, "ca.crt")
+	require.Equal(t, "ca.crt", props.Transport.CACert, "the CA file replaces the system roots")
+	require.NotContains(t, props.Transport.CACerts, "ca.crt")
 	require.True(t, props.Transport.Insecure)
 }
 
