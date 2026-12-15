@@ -22,6 +22,8 @@ import (
 	"testing"
 
 	"github.com/foxcpp/go-mockdns"
+
+	"helm.sh/helm/v4/internal/test/ensure"
 )
 
 func TestMain(m *testing.M) {
@@ -41,8 +43,13 @@ func TestMain(m *testing.M) {
 	saveDialFunction := net.DefaultResolver.Dial
 	srv.PatchNet(net.DefaultResolver)
 
+	// Keep registry clients away from the developer's Docker and containers
+	// credentials, including the credential helpers they name.
+	restore := ensure.IsolatedRegistryCredentials()
+
 	// Run all tests in the package
 	code := m.Run()
+	restore()
 
 	net.DefaultResolver.Dial = saveDialFunction
 	_ = srv.Close()
