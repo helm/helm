@@ -38,7 +38,7 @@ func verify(t *testing.T, actual reference, registry, repository, tag, digest st
 	}
 	if tag != "" {
 		expectedString = expectedString + ":" + tag
-	} else {
+	} else if digest != "" {
 		expectedString = expectedString + "@" + digest
 	}
 	assert.Equal(t, expectedString, actual.String(), "String")

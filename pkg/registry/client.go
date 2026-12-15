@@ -149,6 +149,12 @@ func NewClient(options ...ClientOption) (*Client, error) {
 	for _, option := range options {
 		option(client)
 	}
+	if client.customHTTPClient && client.tls != (tlsOverrides{}) {
+		// The TLS options are applied to the transport oras-go builds, which a
+		// custom HTTP client or authorizer replaces. Fail rather than connect
+		// without the certificates the caller asked for.
+		return nil, errors.New("ClientOptTLSClientConfig and ClientOptInsecureSkipVerifyTLS cannot be combined with ClientOptHTTPClient or ClientOptAuthorizer; configure TLS on the custom HTTP client instead")
+	}
 	if client.credentialsFile == "" {
 		client.credentialsFile = helmpath.ConfigPath(CredentialsFileBasename)
 	}
@@ -158,8 +164,13 @@ func NewClient(options ...ClientOption) (*Client, error) {
 		}
 	}
 
+	// oras-go v3 falls back to the platform's native credential store (such
+	// as the macOS keychain) when a config file has no auth configured. Opt
+	// out, as oras-go v2 did by default, so Helm's credentials file and the
+	// Docker config fallback keep storing and reading where they always have.
 	storeOptions := credentials.StoreOptions{
-		AllowPlaintextPut: true,
+		AllowPlaintextPut:        true,
+		IgnoreDefaultNativeStore: true,
 	}
 
 	// Primary credentials store (Helm's own file) — used for Login/Logout persistence.
@@ -173,7 +184,7 @@ func NewClient(options ...ClientOption) (*Client, error) {
 	// mirrors, rewrites, certs.d or policy) and Docker config.json is the only
 	// fallback for Helm's own credentials, as it was with oras-go v2.
 	configs := &remoteconfig.Configs{}
-	var credStore credentials.Store = helmStore
+	var credStore credentials.Getter = helmStore
 	if client.containers == nil {
 		if dockerStore, err := credentials.NewStoreFromDocker(storeOptions); err == nil {
 			credStore = credentials.NewStoreWithFallbacks(helmStore, dockerStore)
@@ -212,8 +223,14 @@ func NewClient(options ...ClientOption) (*Client, error) {
 		// Build the combined credential store for read operations:
 		//   1. Helm's own credentials file (highest priority, stores login results)
 		//   2. Docker config.json + containers auth.json from the full config stack
-		if configStore, err := configs.CredentialStore(storeOptions); err == nil {
-			credStore = credentials.NewStoreWithFallbacks(helmStore, configStore)
+		// Each store's namespace chain is resolved before the next store is
+		// tried, so a containers auth.json entry for a parent namespace cannot
+		// override a Helm login for the registry.
+		// The container ecosystem stores keep oras-go's default, matching the
+		// containers tools, which use the native store when auth.json
+		// configures none.
+		if configStore, err := configs.CredentialStore(credentials.StoreOptions{}); err == nil {
+			credStore = sourceOrderGetter{helmStore, configStore}
 		}
 		client.containers.configs = configs
 	}
@@ -398,8 +415,12 @@ func (c *Client) newRepository(ref string) (*remote.Repository, error) {
 		return repo, nil
 	}
 	// Config-driven path: resolve properties from registries.conf, certs.d, etc.
-	props, err := c.registryConfigs().RegistryProperties(ref)
+	configs := c.registryConfigs()
+	props, err := configs.RegistryProperties(ref)
 	if err != nil {
+		return nil, err
+	}
+	if err := applyMirrorCertsDirs(configs, props); err != nil {
 		return nil, err
 	}
 	c.applyOverrides(props)
@@ -408,6 +429,28 @@ func (c *Client) newRepository(ref string) (*remote.Repository, error) {
 		return nil, err
 	}
 	return repo, nil
+}
+
+// applyMirrorCertsDirs loads the certs.d settings for each mirror host.
+// Configs.RegistryProperties loads them only for the primary registry, while
+// each mirror is dialed with its own transport settings, so without this a
+// mirror that needs a private CA or client certificate fails its TLS handshake.
+func applyMirrorCertsDirs(configs *remoteconfig.Configs, props *properties.Registry) error {
+	if len(configs.CertsDirPaths) == 0 {
+		return nil
+	}
+	for i := range props.Mirrors {
+		host, _, _ := strings.Cut(props.Mirrors[i].Location, "/")
+		if host == "" {
+			continue
+		}
+		certs, err := remoteconfig.LoadCertsDirFromPaths(host, configs.CertsDirPaths)
+		if err != nil {
+			return fmt.Errorf("failed to load certs for mirror %s: %w", host, err)
+		}
+		certs.ApplyToTransport(&props.Mirrors[i].Transport)
+	}
+	return nil
 }
 
 // newPolicyEvaluator builds the policy.json evaluator. With signature
@@ -926,8 +969,10 @@ func (c *Client) Logout(host string, opts ...LogoutOption) error {
 
 	// remote.Logout removes the namespaced key for a "host/namespace" input,
 	// matching where Login stored it.
+	// Login lowercases the registry name when it parses the target, so match
+	// it here; the namespace keeps its case.
 	registryHost, namespacePath, _ := strings.Cut(host, "/")
-	resource := properties.Resource{Registry: registryHost, Path: namespacePath}
+	resource := properties.Resource{Registry: strings.ToLower(registryHost), Path: namespacePath}
 	if err := remote.Logout(context.Background(), c.credentialsStore, resource); err != nil {
 		return err
 	}

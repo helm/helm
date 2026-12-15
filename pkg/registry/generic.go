@@ -18,6 +18,7 @@ package registry
 
 import (
 	"context"
+	"errors"
 	"io"
 	"slices"
 	"sort"
@@ -26,6 +27,7 @@ import (
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/oras-project/oras-go/v3"
 	"github.com/oras-project/oras-go/v3/content"
+	orasv2 "oras.land/oras-go/v2"
 	"oras.land/oras-go/v2/content/memory"
 )
 
@@ -41,7 +43,8 @@ type GenericPullOptions struct {
 	AllowedMediaTypes []string
 	// Skip descriptors with these media types
 	SkipMediaTypes []string
-	// Custom PreCopy function for filtering
+	// Custom PreCopy function for filtering. Return SkipNode from either
+	// oras-go v2 or v3 to skip a descriptor.
 	PreCopy func(context.Context, ocispec.Descriptor) error
 }
 
@@ -95,6 +98,11 @@ func (c *GenericClient) PullGeneric(ref string, options GenericPullOptions) (*Ge
 			// Apply a custom PreCopy function if provided
 			if options.PreCopy != nil {
 				if err := options.PreCopy(ctx, desc); err != nil {
+					// Callers written against oras-go v2 return its SkipNode,
+					// which oras-go v3 does not recognize as its own.
+					if errors.Is(err, orasv2.SkipNode) {
+						return oras.SkipNode
+					}
 					return err
 				}
 			}

@@ -17,10 +17,13 @@ limitations under the License.
 package registry
 
 import (
+	"context"
 	"os"
 	"testing"
 
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/stretchr/testify/suite"
+	orasv2 "oras.land/oras-go/v2"
 	"oras.land/oras-go/v2/content"
 )
 
@@ -78,4 +81,23 @@ func (suite *HTTPRegistryClientTestSuite) Test_5_ImageIndex() {
 
 func TestHTTPRegistryClientTestSuite(t *testing.T) {
 	suite.Run(t, new(HTTPRegistryClientTestSuite))
+}
+
+// Test_6_PullGenericSkipNodeV2 checks that a PreCopy callback returning
+// oras-go v2's SkipNode skips the descriptor instead of failing the pull.
+func (suite *HTTPRegistryClientTestSuite) Test_6_PullGenericSkipNodeV2() {
+	ref := suite.DockerRegistryHost + "/testrepo/examplechart:latest"
+	result, err := NewGenericClient(suite.RegistryClient).PullGeneric(ref, GenericPullOptions{
+		PreCopy: func(_ context.Context, desc ocispec.Descriptor) error {
+			if desc.MediaType == ChartLayerMediaType {
+				return orasv2.SkipNode
+			}
+			return nil
+		},
+	})
+	suite.Require().NoError(err, "no error pulling with a v2 SkipNode filter")
+	suite.Require().NotEmpty(result.Descriptors)
+	for _, desc := range result.Descriptors {
+		suite.NotEqual(ChartLayerMediaType, desc.MediaType, "chart layer must be skipped")
+	}
 }
