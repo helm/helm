@@ -313,6 +313,7 @@ func TestLoadCLIPlugins_HelmNoPlugins(t *testing.T) {
 	})
 
 	settings.PluginsDirectory = "testdata/helmhome/helm/plugins"
+	// Repository settings aren't needed when plugins are disabled.
 	t.Setenv("HELM_NO_PLUGINS", "1")
 
 	out := bytes.NewBuffer(nil)
