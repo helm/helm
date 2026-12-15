@@ -31,8 +31,8 @@ import (
 
 	"github.com/BurntSushi/toml"
 	"github.com/Masterminds/sprig/v3"
+	goYaml "go.yaml.in/yaml/v3"
 	"sigs.k8s.io/yaml"
-	goYaml "sigs.k8s.io/yaml/goyaml.v3"
 )
 
 // funcMap returns a mapping of all of the functions that Engine has.
@@ -129,11 +129,14 @@ func mustToYAML(v any) string {
 
 func toYAMLPretty(v any) string {
 	var data bytes.Buffer
+	// Keep the v3 encoder for whitespace-sensitive strings and unwrapped lines.
 	encoder := goYaml.NewEncoder(&data)
 	encoder.SetIndent(2)
-	err := encoder.Encode(v)
-	if err != nil {
+	if err := encoder.Encode(v); err != nil {
 		// Swallow errors inside of a template.
+		return ""
+	}
+	if err := encoder.Close(); err != nil {
 		return ""
 	}
 	return strings.TrimSuffix(data.String(), "\n")
