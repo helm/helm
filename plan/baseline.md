@@ -126,7 +126,7 @@ On this machine the result is that `/opt/homebrew/bin` is replaced by its mirror
 
 ### Observed during phase 1 (2026-12-11)
 
-The full suite failed in 3 of 5 `make test` runs with the phase 1 changes, in 1 of 3 runs with the phase 2 changes, in 2 of 2 runs with the phase 3 changes, in 1 of 1 runs with the phase 4 changes, in 2 of 4 runs with the phase 5 changes, in 0 of 2 runs with the phase 6 changes, in 0 of 1 run with the phase 7 changes, and in 2 of 2 runs on the unchanged base commit. In phases 3, 4 and 5, each failing test was judged green under the rule. Phase 5 also had one run that no test failed and that does not count, because a package reached the time limit of `go test`. Each failure was on tests that were on neither list above when it happened:
+The full suite failed in 3 of 5 `make test` runs with the phase 1 changes, in 1 of 3 runs with the phase 2 changes, in 2 of 2 runs with the phase 3 changes, in 1 of 1 runs with the phase 4 changes, in 2 of 4 runs with the phase 5 changes, in 0 of 2 runs with the phase 6 changes, in 0 of 1 run with the phase 7 changes, in 0 of 1 run with the phase 8 changes, and in 2 of 2 runs on the unchanged base commit. In phases 3, 4 and 5, each failing test was judged green under the rule. Phase 5 also had one run that no test failed and that does not count, because a package reached the time limit of `go test`. Each failure was on tests that were on neither list above when it happened:
 
 | Run | Code | Failed tests |
 |---|---|---|
@@ -150,6 +150,7 @@ The full suite failed in 3 of 5 `make test` runs with the phase 1 changes, in 1 
 | 16 | phase 6 | none |
 | 17 | phase 6, final code, after a change to comments only | none |
 | 18 | phase 7 (comments and help text only) | none |
+| 19 | phase 8 (an e2e build-tag test and a promoted dependency) | none |
 
 - The "base" runs are the full unit suite on the unchanged base commit, in a temporary worktree.
 - Each failing test passed when it ran alone, so all of them were judged environmental and added to the flaky list.
@@ -162,9 +163,10 @@ The full suite failed in 3 of 5 `make test` runs with the phase 1 changes, in 1 
 - Runs 14 and 15 are green, with no failure and no race report. The whole suite took 265 s and 260 s. Run 12 took 633 s.
 - Runs 16 and 17 are green, with no failure and no race report. The whole suite took 268 s and 266 s. No test was added to the flaky list in phase 6.
 - Run 18 is green, with no failure and no race report, in 257 s. Phase 7 changes comments and help text only.
+- Run 19 is green, with no failure and no race report. Phase 8 adds an `e2e` build-tag test, which `make test` does not compile, and promotes `golang.org/x/mod` to the direct dependencies.
 - `TestUpgradeRelease_Success` is the only one that failed on both the phase 1 code and the base commit.
 - The state of the machine is the likely cause, and was not proven. At the time, no test was running and the load average was still about 6 on 8 CPUs. The machine had about 0.1 GiB of free memory, 4 GiB of compressed memory and 3.9 GiB of swap in use, out of 16 GiB. Tests of the registry suites that took about 2 s at noon took between 10 s and 40 s then. Which processes used the memory could not be seen from inside the sandbox.
-- The logs, which do not survive a reboot: `/tmp/helm-phase1-test.log`, `/tmp/helm-phase1-test-{2..5}.log`, `/tmp/helm-phase2-test-{1..3}.log`, `/tmp/helm-phase3-test-{1,2}.log`, `/tmp/helm-phase4-test-1.log`, `/tmp/helm-phase5-test-{1..4}.log`, `/tmp/helm-phase6-test-{1,2}.log`, `/tmp/helm-phase7-test-1.log` and `/tmp/helm-base-test-{1,2}.log`.
+- The logs, which do not survive a reboot: `/tmp/helm-phase1-test.log`, `/tmp/helm-phase1-test-{2..5}.log`, `/tmp/helm-phase2-test-{1..3}.log`, `/tmp/helm-phase3-test-{1,2}.log`, `/tmp/helm-phase4-test-1.log`, `/tmp/helm-phase5-test-{1..4}.log`, `/tmp/helm-phase6-test-{1,2}.log`, `/tmp/helm-phase7-test-1.log`, `/tmp/helm-phase8-test-{1,2}.log` and `/tmp/helm-base-test-{1,2}.log`.
 
 ### Follow-ups outside this plan
 
