@@ -130,6 +130,8 @@ type Upgrade struct {
 	// Get missing dependencies
 	DependencyUpdate bool
 	// Lock to control raceconditions when the process receives a SIGTERM
+	//
+	// Deprecated: Upgrade no longer uses it. It is kept so existing code still compiles.
 	Lock sync.Mutex
 	// Enable DNS lookups when rendering templates
 	EnableDNS bool
@@ -138,8 +140,9 @@ type Upgrade struct {
 }
 
 type resultMessage struct {
-	r *release.Release
-	e error
+	r       *release.Release
+	created kube.ResourceList
+	e       error
 }
 
 // NewUpgrade creates a new Upgrade object with the given configuration.
@@ -409,44 +412,31 @@ func (u *Upgrade) performUpgrade(ctx context.Context, originalRelease, upgradedR
 	if err := u.cfg.Releases.Create(upgradedRelease); err != nil {
 		return nil, err
 	}
-	rChan := make(chan resultMessage)
-	ctxChan := make(chan resultMessage)
-	doneChan := make(chan any)
-	defer close(doneChan)
+	// The buffer lets releasingUpgrade send and exit if the ctx was cancelled and nobody reads its result.
+	rChan := make(chan resultMessage, 1)
 	go u.releasingUpgrade(rChan, upgradedRelease, current, target, originalRelease, serverSideApply)
-	go u.handleContext(ctx, doneChan, ctxChan, upgradedRelease)
 
+	// Only this goroutine fails the release, so a cancelled upgrade is rolled back at most once.
+	var result resultMessage
 	select {
-	case result := <-rChan:
-		return result.r, result.e
-	case result := <-ctxChan:
-		return result.r, result.e
-	}
-}
-
-// Function used to lock the Mutex, this is important for the case when RollbackOnFailure is set.
-// In that case the upgrade will finish before the rollback is finished so it is necessary to wait for the rollback to finish.
-// The rollback will be trigger by the function failRelease
-func (u *Upgrade) reportToPerformUpgrade(c chan<- resultMessage, rel *release.Release, created kube.ResourceList, err error) {
-	u.Lock.Lock()
-	if err != nil {
-		rel, err = u.failRelease(rel, created, err)
-	}
-	c <- resultMessage{r: rel, e: err}
-	u.Lock.Unlock()
-}
-
-// Setup listener for SIGINT and SIGTERM
-func (u *Upgrade) handleContext(ctx context.Context, done chan any, c chan<- resultMessage, upgradedRelease *release.Release) {
-	select {
+	case result = <-rChan:
 	case <-ctx.Done():
-		err := ctx.Err()
-
-		// when RollbackOnFailure is set, the ongoing release finish first and doesn't give time for the rollback happens.
-		u.reportToPerformUpgrade(c, upgradedRelease, kube.ResourceList{}, err)
-	case <-done:
-		return
+		// Use the upgrade result if it arrived at the same time.
+		// It has the created resources that CleanupOnFail must delete.
+		select {
+		case result = <-rChan:
+		default:
+			result = resultMessage{r: upgradedRelease, e: ctx.Err()}
+		}
 	}
+	if result.e != nil {
+		return u.failRelease(result.r, result.created, result.e)
+	}
+	return result.r, nil
+}
+
+func (u *Upgrade) reportToPerformUpgrade(c chan<- resultMessage, rel *release.Release, created kube.ResourceList, err error) {
+	c <- resultMessage{r: rel, created: created, e: err}
 }
 
 func isReleaseApplyMethodClientSideApply(applyMethod string) bool {
