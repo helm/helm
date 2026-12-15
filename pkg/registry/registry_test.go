@@ -110,6 +110,11 @@ func setup(suite *TestRegistry, tlsEnabled, insecure bool, auth string) {
 		httpClient := &http.Client{
 			Transport: &http.Transport{
 				TLSClientConfig: tlsConf,
+				// Test_1_Login swaps in a TLS config that must fail verification,
+				// but net/http returns connections to the idle pool asynchronously
+				// after the body closes; disabling keep-alives prevents a trusted
+				// connection from Test_0_Login landing after CloseIdleConnections.
+				DisableKeepAlives: true,
 			},
 		}
 		suite.Require().NoError(err, "no error loading tls config")
@@ -148,12 +153,12 @@ func setup(suite *TestRegistry, tlsEnabled, insecure bool, auth string) {
 	config.Storage = map[string]configuration.Parameters{"inmemory": map[string]any{}}
 
 	if auth == "token" {
-		ln, err := lnCfg.Listen(suite.T().Context(), "tcp", "127.0.0.1:0")
+		authLn, err := lnCfg.Listen(suite.T().Context(), "tcp", "127.0.0.1:0")
 		suite.Require().NoError(err, "no error finding free port for test auth server")
-		defer ln.Close()
+		defer func() { _ = authLn.Close() }()
 
 		// set test auth server host
-		suite.AuthServerHost = ln.Addr().String()
+		suite.AuthServerHost = authLn.Addr().String()
 
 		config.Auth = configuration.Auth{
 			"token": configuration.Parameters{

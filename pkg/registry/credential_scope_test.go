@@ -21,9 +21,10 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/oras-project/oras-go/v3/registry/remote/credentials"
+	"github.com/oras-project/oras-go/v3/registry/remote/properties"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"oras.land/oras-go/v2/registry/remote/auth"
 )
 
 // newScopedTestClient builds a Client with a fresh, empty credentials file so
@@ -39,7 +40,7 @@ func newScopedTestClient(t *testing.T, opts ...ClientOption) *Client {
 	c, err := NewClient(allOpts...)
 	require.NoError(t, err, "NewClient error")
 	require.NotNil(t, c.authorizer)
-	require.NotNil(t, c.authorizer.Credential, "authorizer.Credential must be set")
+	require.NotNil(t, c.authorizer.CredentialFunc, "authorizer.CredentialFunc must be set")
 	return c
 }
 
@@ -54,13 +55,13 @@ func TestNewClient_ScopedCredential_MatchesOnlyNamedHost(t *testing.T) {
 	c := newScopedTestClient(t, ClientOptBasicAuthForHost("trusted.example.com", "user", "pass"))
 	ctx := t.Context()
 
-	cred, err := c.authorizer.Credential(ctx, "trusted.example.com")
+	cred, err := c.authorizer.CredentialFunc(ctx, properties.Resource{Registry: "trusted.example.com"})
 	require.NoError(t, err)
-	assert.Equal(t, auth.Credential{Username: "user", Password: "pass"}, cred)
+	assert.Equal(t, credentials.Credential{Username: "user", Password: "pass"}, cred)
 
-	cred, err = c.authorizer.Credential(ctx, "attacker.example.com")
+	cred, err = c.authorizer.CredentialFunc(ctx, properties.Resource{Registry: "attacker.example.com"})
 	require.NoError(t, err)
-	assert.Equal(t, auth.EmptyCredential, cred, "credential must not be offered to a host other than the one it was scoped to")
+	assert.Equal(t, credentials.EmptyCredential, cred, "credential must not be offered to a host other than the one it was scoped to")
 }
 
 // TestNewClient_ScopedCredential_FallsBackToStore pins the (c) improvement:
@@ -73,30 +74,30 @@ func TestNewClient_ScopedCredential_FallsBackToStore(t *testing.T) {
 	c := newScopedTestClient(t, ClientOptBasicAuthForHost("host-a.example.com", "a-user", "a-pass"))
 	ctx := t.Context()
 
-	storedCred := auth.Credential{Username: "b-user", Password: "b-pass"}
+	storedCred := credentials.Credential{Username: "b-user", Password: "b-pass"}
 	require.NoError(t, c.credentialsStore.Put(ctx, "host-b.example.com", storedCred))
 
-	credA, err := c.authorizer.Credential(ctx, "host-a.example.com")
+	credA, err := c.authorizer.CredentialFunc(ctx, properties.Resource{Registry: "host-a.example.com"})
 	require.NoError(t, err)
-	assert.Equal(t, auth.Credential{Username: "a-user", Password: "a-pass"}, credA)
+	assert.Equal(t, credentials.Credential{Username: "a-user", Password: "a-pass"}, credA)
 
-	credB, err := c.authorizer.Credential(ctx, "host-b.example.com")
+	credB, err := c.authorizer.CredentialFunc(ctx, properties.Resource{Registry: "host-b.example.com"})
 	require.NoError(t, err)
 	assert.Equal(t, storedCred, credB, "host B must still get its store-backed credential")
 }
 
 // TestNewClient_ScopedCredential_DockerIOAlias confirms that scoping to
 // "docker.io" matches the "registry-1.docker.io" host ORAS actually presents
-// to the callback, per auth.StaticCredential's normalisation.
+// to the callback, per credentials.StaticCredentialFunc's normalisation.
 func TestNewClient_ScopedCredential_DockerIOAlias(t *testing.T) {
 	t.Parallel()
 
 	c := newScopedTestClient(t, ClientOptBasicAuthForHost("docker.io", "user", "pass"))
 	ctx := t.Context()
 
-	cred, err := c.authorizer.Credential(ctx, "registry-1.docker.io")
+	cred, err := c.authorizer.CredentialFunc(ctx, properties.Resource{Registry: "registry-1.docker.io"})
 	require.NoError(t, err)
-	assert.Equal(t, auth.Credential{Username: "user", Password: "pass"}, cred)
+	assert.Equal(t, credentials.Credential{Username: "user", Password: "pass"}, cred)
 }
 
 // TestNewClient_ScopedCredential_PortSensitive matches the HTTP getter's
@@ -108,16 +109,16 @@ func TestNewClient_ScopedCredential_PortSensitive(t *testing.T) {
 	c := newScopedTestClient(t, ClientOptBasicAuthForHost("registry.example.com:5000", "user", "pass"))
 	ctx := t.Context()
 
-	cred, err := c.authorizer.Credential(ctx, "registry.example.com:5001")
+	cred, err := c.authorizer.CredentialFunc(ctx, properties.Resource{Registry: "registry.example.com:5001"})
 	require.NoError(t, err)
-	assert.Equal(t, auth.EmptyCredential, cred)
+	assert.Equal(t, credentials.EmptyCredential, cred)
 }
 
 // TestNewClient_ScopedCredential_EmptyScopeMatchesNothing pins the
 // fail-closed property that rules out ever giving the empty string a
 // sentinel meaning: an empty host derivation must authenticate to nothing,
 // not to everything. Every host ORAS could actually present is checked here;
-// the hostport=="" case is deliberately not, since auth.StaticCredential("")
+// the hostport=="" case is deliberately not, since credentials.StaticCredentialFunc("")
 // does match an empty hostport by simple string equality -- a case that is
 // unreachable in practice because ORAS never calls the credential callback
 // with an empty host.
@@ -128,13 +129,13 @@ func TestNewClient_ScopedCredential_EmptyScopeMatchesNothing(t *testing.T) {
 	ctx := t.Context()
 
 	for _, host := range []string{"attacker.example.com", "trusted.example.com", "registry-1.docker.io"} {
-		cred, err := c.authorizer.Credential(ctx, host)
+		cred, err := c.authorizer.CredentialFunc(ctx, properties.Resource{Registry: host})
 		require.NoError(t, err)
 		// Compare against the ad-hoc credential, not EmptyCredential: hosts the
 		// scope does not answer for fall back to the credentials store, which
 		// includes the host's Docker config (CI runners are logged in to
 		// Docker Hub, so registry-1.docker.io gets a credential from there).
-		assert.NotEqualf(t, auth.Credential{Username: "user", Password: "pass"}, cred, "host %q must not receive the ad-hoc credential from an empty scope", host)
+		assert.NotEqualf(t, credentials.Credential{Username: "user", Password: "pass"}, cred, "host %q must not receive the ad-hoc credential from an empty scope", host)
 	}
 }
 
@@ -148,16 +149,16 @@ func TestNewClient_AllHosts_BypassesStore(t *testing.T) {
 	c := newScopedTestClient(t, ClientOptBasicAuthAllHosts("user", "pass"))
 	ctx := t.Context()
 
-	storedCred := auth.Credential{Username: "store-user", Password: "store-pass"}
+	storedCred := credentials.Credential{Username: "store-user", Password: "store-pass"}
 	require.NoError(t, c.credentialsStore.Put(ctx, "has-a-store-entry.example.com", storedCred))
 
-	cred, err := c.authorizer.Credential(ctx, "unrelated.example.com")
+	cred, err := c.authorizer.CredentialFunc(ctx, properties.Resource{Registry: "unrelated.example.com"})
 	require.NoError(t, err)
-	assert.Equal(t, auth.Credential{Username: "user", Password: "pass"}, cred, "all-hosts credential must be offered to any host")
+	assert.Equal(t, credentials.Credential{Username: "user", Password: "pass"}, cred, "all-hosts credential must be offered to any host")
 
-	cred, err = c.authorizer.Credential(ctx, "has-a-store-entry.example.com")
+	cred, err = c.authorizer.CredentialFunc(ctx, properties.Resource{Registry: "has-a-store-entry.example.com"})
 	require.NoError(t, err)
-	assert.Equal(t, auth.Credential{Username: "user", Password: "pass"}, cred, "all-hosts must win over a store entry, not merge with it")
+	assert.Equal(t, credentials.Credential{Username: "user", Password: "pass"}, cred, "all-hosts must win over a store entry, not merge with it")
 }
 
 // TestClientOptBasicAuth_DeprecatedEquivalentToAllHosts asserts that the
@@ -173,8 +174,8 @@ func TestClientOptBasicAuth_DeprecatedEquivalentToAllHosts(t *testing.T) {
 	ctx := t.Context()
 
 	for _, host := range []string{"", "registry-1.docker.io", "anything.example.com"} {
-		wantCred, wantErr := allHosts.authorizer.Credential(ctx, host)
-		gotCred, gotErr := deprecated.authorizer.Credential(ctx, host)
+		wantCred, wantErr := allHosts.authorizer.CredentialFunc(ctx, properties.Resource{Registry: host})
+		gotCred, gotErr := deprecated.authorizer.CredentialFunc(ctx, properties.Resource{Registry: host})
 		assert.Equal(t, wantErr, gotErr, "host %q", host)
 		assert.Equal(t, wantCred, gotCred, "host %q", host)
 	}
@@ -218,4 +219,79 @@ func TestLogin_RejectsEmptyCredential(t *testing.T) {
 	err := c.Login("registry.example.com", LoginOptPlainText(true))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "no username/password credential set")
+}
+
+// The tests above cover the authorizer used with a custom HTTP client. The
+// tests below cover the default, config-driven path, where the ad-hoc
+// credential reaches the registry through applyOverrides.
+
+// TestApplyOverrides_ScopedCredential_MatchesOnlyNamedHost is the
+// config-driven counterpart of
+// TestNewClient_ScopedCredential_MatchesOnlyNamedHost: a registry named by a
+// chart dependency must not receive the scoped credential.
+func TestApplyOverrides_ScopedCredential_MatchesOnlyNamedHost(t *testing.T) {
+	t.Parallel()
+
+	c := newScopedTestClient(t, ClientOptBasicAuthForHost("trusted.example.com", "user", "pass"))
+	require.False(t, c.customHTTPClient)
+
+	props := properties.NewRegistryFromReference(properties.Reference{Registry: "trusted.example.com", Repository: "charts/app"})
+	c.applyOverrides(props)
+	assert.Equal(t, credentials.Credential{Username: "user", Password: "pass"}, props.Credential)
+
+	props = properties.NewRegistryFromReference(properties.Reference{Registry: "attacker.example.com", Repository: "charts/app"})
+	c.applyOverrides(props)
+	assert.Equal(t, credentials.EmptyCredential, props.Credential, "credential must not be offered to a host other than the one it was scoped to")
+}
+
+// TestApplyOverrides_ScopedCredential_PortAndDockerIO checks the config path
+// matches hosts the same way credentials.StaticCredentialFunc does.
+func TestApplyOverrides_ScopedCredential_PortAndDockerIO(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		scope    string
+		registry string
+		want     bool
+	}{
+		{"same port", "registry.example.com:5000", "registry.example.com:5000", true},
+		{"different port", "registry.example.com:5000", "registry.example.com:5001", false},
+		{"docker.io alias", "docker.io", "registry-1.docker.io", true},
+		{"docker.io scope and reference", "docker.io", "docker.io", true},
+		{"empty scope", "", "trusted.example.com", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			c := newScopedTestClient(t, ClientOptBasicAuthForHost(tt.scope, "user", "pass"))
+			props := properties.NewRegistryFromReference(properties.Reference{Registry: tt.registry, Repository: "app"})
+			c.applyOverrides(props)
+			assert.Equal(t, tt.want, props.Credential != credentials.EmptyCredential)
+		})
+	}
+}
+
+// TestApplyOverrides_ScopedCredential_RegistriesConfRewrite checks that a
+// credential scoped to the registry the operator named still applies after
+// registries.conf rewrites that registry to another location.
+func TestApplyOverrides_ScopedCredential_RegistriesConfRewrite(t *testing.T) {
+	t.Parallel()
+
+	c := newScopedTestClient(t, ClientOptBasicAuthForHost("alias.example.com", "user", "pass"))
+	props := properties.NewRegistryFromReference(properties.Reference{Registry: "real.example.com", Repository: "charts/app"})
+	props.Source = properties.Reference{Registry: "alias.example.com", Repository: "charts/app"}
+	c.applyOverrides(props)
+	assert.Equal(t, credentials.Credential{Username: "user", Password: "pass"}, props.Credential)
+}
+
+// TestApplyOverrides_AllHosts documents that unscoped credentials apply to
+// every registry on the config-driven path, as they do for the authorizer.
+func TestApplyOverrides_AllHosts(t *testing.T) {
+	t.Parallel()
+
+	c := newScopedTestClient(t, ClientOptBasicAuthAllHosts("user", "pass"))
+	props := properties.NewRegistryFromReference(properties.Reference{Registry: "anything.example.com", Repository: "app"})
+	c.applyOverrides(props)
+	assert.Equal(t, credentials.Credential{Username: "user", Password: "pass"}, props.Credential)
 }
