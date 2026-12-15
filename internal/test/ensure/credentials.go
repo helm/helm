@@ -18,6 +18,7 @@ package ensure
 
 import (
 	"os"
+	"path/filepath"
 )
 
 // IsolatedRegistryCredentials points the Docker and containers credential
@@ -38,8 +39,8 @@ func IsolatedRegistryCredentials() (restore func()) {
 	vars := map[string]string{
 		"HOME":            dir,
 		"USERPROFILE":     dir,
-		"DOCKER_CONFIG":   dir + string(os.PathSeparator) + ".docker",
-		"XDG_CONFIG_HOME": dir + string(os.PathSeparator) + ".config",
+		"DOCKER_CONFIG":   filepath.Join(dir, ".docker"),
+		"XDG_CONFIG_HOME": filepath.Join(dir, ".config"),
 		// containers auth.json lives under $XDG_RUNTIME_DIR on Linux.
 		"XDG_RUNTIME_DIR": "",
 	}
