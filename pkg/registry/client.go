@@ -166,8 +166,9 @@ func NewClient(options ...ClientOption) (*Client, error) {
 
 	// oras-go v3 falls back to the platform's native credential store (such
 	// as the macOS keychain) when a config file has no auth configured. Opt
-	// out, as oras-go v2 did by default, so Helm's credentials file and the
-	// Docker config fallback keep storing and reading where they always have.
+	// out, as oras-go v2 did by default, so credentials are only read from or
+	// written to a native store when a config file names one through
+	// credsStore or credHelpers.
 	storeOptions := credentials.StoreOptions{
 		AllowPlaintextPut:        true,
 		IgnoreDefaultNativeStore: true,
@@ -226,10 +227,7 @@ func NewClient(options ...ClientOption) (*Client, error) {
 		// Each store's namespace chain is resolved before the next store is
 		// tried, so a containers auth.json entry for a parent namespace cannot
 		// override a Helm login for the registry.
-		// The container ecosystem stores keep oras-go's default, matching the
-		// containers tools, which use the native store when auth.json
-		// configures none.
-		if configStore, err := configs.CredentialStore(credentials.StoreOptions{}); err == nil {
+		if configStore, err := configs.CredentialStore(storeOptions); err == nil {
 			credStore = sourceOrderGetter{helmStore, configStore}
 		}
 		client.containers.configs = configs
