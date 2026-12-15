@@ -48,6 +48,8 @@ Add it by its full OCI reference; the tag defaults to "latest":
 
     $ helm repo add platform oci://registry.example.com/platform/index
     $ helm repo add platform oci://localhost:5000/platform/index:v2 --plain-http
+
+'--plain-http' is stored with the repository and only applies to its registry host.
 `
 
 // Repositories that have been permanently deleted and no longer work

@@ -35,7 +35,9 @@ Upload a chart repository index file (index.yaml) to an OCI registry as a
 Helm repository index artifact.
 
 The destination is the full OCI reference of the index artifact,
-oci://<host>/<path>[:<tag>]; the tag defaults to "latest".
+'oci://HOST/PATH[:TAG]'; the tag defaults to "latest":
+
+    $ helm repo push index.yaml oci://registry.example.com/platform/index
 
 The file is uploaded as it is. Charts are not uploaded: push them with
 'helm push' before you generate the index with 'helm repo index'.

@@ -37,6 +37,11 @@ and write the result to 'index.yaml' in the current directory.
 This tool is used for creating an 'index.yaml' file for a chart repository. To
 set an absolute URL to the charts, use '--url' flag.
 
+When '--url' is an oci:// reference, chart URLs are written as OCI references
+'URL/NAME:VERSION' ('+' in versions becomes '_'). Use '--url oci://' to
+write relative references './NAME:VERSION', which resolve next to the index
+artifact and keep working when the registry project is mirrored.
+
 To merge the generated index with an existing index file, use the '--merge'
 flag. In this case, the charts found in the current directory will be merged
 into the index passed in with --merge, with local charts taking priority over

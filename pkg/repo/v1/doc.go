@@ -17,9 +17,9 @@ limitations under the License.
 /*
 Package repo implements the Helm Chart Repository.
 
-A chart repository is an HTTP server, or an OCI registry holding its index as an
-artifact, that provides information on charts. A local repository cache is an
-on-disk representation of a chart repository.
+A chart repository is an HTTP server, or an OCI registry holding an index
+artifact (HIP-9999), that provides information on charts. A local repository
+cache is an on-disk representation of a chart repository.
 
 There are two important file formats for chart repositories.
 
@@ -66,7 +66,9 @@ The first is the 'index.yaml' format, which is expressed like this:
 	generated: 2016-09-29T12:14:34.829721375-06:00
 
 An index.yaml file contains the necessary descriptive information about what
-charts are available in a repository, and how to get them.
+charts are available in a repository, and how to get them. For an OCI-hosted
+index, relative chart URLs such as ./mychart:1.2.3 resolve against the index
+artifact's parent namespace in the registry.
 
 The second file format is the repositories.yaml file format. This file is for
 facilitating local cached copies of one or more chart repositories.
@@ -86,7 +88,8 @@ The format of a repository.yaml file is:
 This file maps three bits of information about a repository:
 
   - The name the user uses to refer to it
-  - The fully qualified URL to the repository (index.yaml will be appended)
+  - The fully qualified URL to the repository (index.yaml will be appended for
+    HTTP(S) repositories; an oci:// URL names the index artifact directly)
   - The name of the local cachefile
 
 The format for both files was changed after Helm v2.0.0-Alpha.4. Helm is not

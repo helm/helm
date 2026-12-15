@@ -46,7 +46,10 @@ type Entry struct {
 	CAFile                string `json:"caFile"`
 	InsecureSkipTLSVerify bool   `json:"insecure_skip_tls_verify"`
 	PassCredentialsAll    bool   `json:"pass_credentials_all"`
-	PlainHTTP             bool   `json:"plain_http,omitempty"`
+	// PlainHTTP uses plain HTTP instead of HTTPS for an oci:// repository.
+	// It applies to the repository's own registry host only; charts listed
+	// in the index on another registry are not affected.
+	PlainHTTP bool `json:"plain_http,omitempty"`
 }
 
 // MaxIndexGetSize is the maximum size of a repository index.yaml that will be
@@ -193,7 +196,8 @@ func WithClientTLS(certFile, keyFile, caFile string) FindChartInRepoURLOption {
 	}
 }
 
-// WithPlainHTTP uses plain HTTP to reach an oci:// repository
+// WithPlainHTTP uses plain HTTP to reach an oci:// repository. It applies to
+// the repository's own registry host only.
 func WithPlainHTTP(plainHTTP bool) FindChartInRepoURLOption {
 	return func(options *findChartInRepoURLOptions) {
 		options.PlainHTTP = plainHTTP
@@ -215,7 +219,7 @@ func FindChartInRepoURL(repoURL, chartName string, getters getter.Providers, opt
 }
 
 // FindChartVersionInRepoURL is like FindChartInRepoURL, but also returns the
-// entry of the chart in the repository's index.
+// chart's entry from the repository's index, including its digest and metadata.
 func FindChartVersionInRepoURL(repoURL, chartName string, getters getter.Providers, options ...FindChartInRepoURLOption) (*ChartVersion, string, error) {
 	opts := findChartInRepoURLOptions{}
 	for _, option := range options {
@@ -287,10 +291,11 @@ func FindChartVersionInRepoURL(repoURL, chartName string, getters getter.Provide
 // ResolveReferenceURL resolves refURL relative to baseURL.
 // If refURL is absolute, it simply returns refURL.
 //
-// For an oci:// baseURL, the last path segment of the base is the index of the
-// repository and is replaced, as RFC 3986 resolves a relative reference. The
-// chart's tag or digest makes a relative refURL ambiguous unless it starts
-// with "./" or a directory, so those are the forms accepted.
+// For an oci:// baseURL (HIP-9999), relative references resolve against the
+// parent namespace of the index artifact: the last path segment (the index
+// name, tag, or digest) is replaced per RFC 3986, and any trailing "/" on
+// baseURL is ignored. A relative OCI chart reference must start with "./" or a
+// directory prefix because a bare "name:tag" parses as a URL scheme.
 func ResolveReferenceURL(baseURL, refURL string) (string, error) {
 	if registry.IsOCI(baseURL) {
 		return resolveOCIReferenceURL(baseURL, refURL)

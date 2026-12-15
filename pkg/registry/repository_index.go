@@ -277,11 +277,13 @@ type RepositoryIndexPullResult struct {
 // section 1) from a registry and returns its decompressed index.yaml. ref
 // names the artifact; see NormalizeRepositoryIndexReference.
 //
-// The manifest is checked to be a repository index artifact before any layer
-// is downloaded. Then one index.yaml layer is downloaded, within the size
-// limit, and its content is verified against its digest. Layers of other media
-// types are ignored. A manifest with no index.yaml layer, or more than one, is
-// an error, as is a manifest that is not an OCI image manifest.
+// The manifest is checked to be a repository index artifact (either by
+// artifactType, or by config.mediaType when artifactType is empty for
+// pre-OCI-1.1 compatibility) before any layer is downloaded. Then one
+// index.yaml layer is downloaded, within the size limit, and its content is
+// verified against its digest. Layers of other media types are ignored. A
+// manifest with no index.yaml layer, or more than one, is an error, as is a
+// manifest that is not an OCI image manifest.
 func (c *Client) PullRepositoryIndex(ref string, options ...RepositoryIndexPullOption) (*RepositoryIndexPullResult, error) {
 	operation := &repositoryIndexPullOperation{maxSize: defaultRepositoryIndexMaxSize}
 	for _, option := range options {
@@ -372,7 +374,7 @@ func (c *Client) PullRepositoryIndex(ref string, options ...RepositoryIndexPullO
 }
 
 // repositoryIndexRepository returns a new remote repository instance corresponding
-// // to an index reference, configured like the repositories chart operations use.
+// to an index reference, configured like the repositories chart operations use.
 func (c *Client) repositoryIndexRepository(ref repositoryIndexReference) (*remote.Repository, error) {
 	repo, err := remote.NewRepository(ref.name())
 	if err != nil {

@@ -134,8 +134,11 @@ func LoadIndexFile(path string) (*IndexFile, error) {
 // MustAdd adds a file to the index
 // This can leave the index in an unsorted state
 //
-// With an OCI base URL, the entry's URL names the chart's repository and tag
-// instead of the file.
+// When baseURL is an oci:// reference (HIP-9999), the entry's URL is formatted
+// as an OCI chart reference instead of a file URL, replacing "+" in the chart
+// version with "_" per Helm's OCI tag convention:
+//   - oci://host/path writes oci://host/path/<name>:<tag>
+//   - oci:// writes a relative reference ./<name>:<tag>
 func (i IndexFile) MustAdd(md *chart.Metadata, filename, baseURL, digest string) error {
 	u := filename
 	switch {
@@ -356,8 +359,11 @@ type ChartVersion struct {
 //
 // It indexes only charts that have been packaged (*.tgz).
 //
-// The index returned will be in an unsorted state. With an OCI base URL, a
-// chart in a sub-directory is named by a repository under that directory.
+// The index returned will be in an unsorted state. When baseURL is an oci://
+// reference (HIP-9999), chart URLs are formatted as OCI references with "+" in
+// versions replaced by "_": oci://host/path writes
+// oci://host/path[/<subdir>]/<name>:<tag>, and oci:// writes
+// ./[<subdir>/]<name>:<tag>.
 func IndexDirectory(dir, baseURL string) (*IndexFile, error) {
 	archives, err := filepath.Glob(filepath.Join(dir, "*.tgz"))
 	if err != nil {
