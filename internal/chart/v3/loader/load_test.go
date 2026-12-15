@@ -478,10 +478,16 @@ func TestLoadValuesDistinctKeys(t *testing.T) {
 	}{
 		{"float text and integer", "\"1.0\": a\n1: b\n", map[string]any{"1.0": "a", "1": "b"}},
 		{"tagged string and boolean", "!!str on: a\ntrue: b\n", map[string]any{"on": "a", "true": "b"}},
-		{"same key in sibling mappings", "a:\n  x: 1\nb:\n  x: 2\n",
-			map[string]any{"a": map[string]any{"x": float64(1)}, "b": map[string]any{"x": float64(2)}}},
-		{"alias value", "base: &base {x: 1}\nother: *base\n",
-			map[string]any{"base": map[string]any{"x": float64(1)}, "other": map[string]any{"x": float64(1)}}},
+		{
+			name: "same key in sibling mappings",
+			data: "a:\n  x: 1\nb:\n  x: 2\n",
+			want: map[string]any{"a": map[string]any{"x": float64(1)}, "b": map[string]any{"x": float64(2)}},
+		},
+		{
+			name: "alias value",
+			data: "base: &base {x: 1}\nother: *base\n",
+			want: map[string]any{"base": map[string]any{"x": float64(1)}, "other": map[string]any{"x": float64(1)}},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			values, err := LoadValues(strings.NewReader(tc.data))

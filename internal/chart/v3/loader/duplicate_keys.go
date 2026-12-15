@@ -68,9 +68,12 @@ func checkNodeKeys(n *yamlv3.Node) error {
 				return err
 			}
 		}
+	case yamlv3.ScalarNode:
+		// Scalars have no keys to check.
+	case yamlv3.AliasNode:
+		// Aliases are not followed: the anchored node is checked where it is
+		// defined, and following aliases could expand a document exponentially.
 	}
-	// Alias nodes are not followed: the anchored node is checked where it is
-	// defined, and following aliases could expand a document exponentially.
 	return nil
 }
 
