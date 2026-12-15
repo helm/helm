@@ -28,7 +28,6 @@ import (
 	"slices"
 	"strings"
 
-	yamlv3 "go.yaml.in/yaml/v3"
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 	"sigs.k8s.io/yaml"
 
@@ -206,7 +205,8 @@ func loadFiles(files []*archive.BufferedFile, depth int, budget *archive.Budgete
 //
 // The reader is expected to contain one or more YAML documents, the values of which are merged.
 // And the values can be either a chart's default values or user-supplied values.
-// Duplicate keys within a document are rejected.
+// Duplicate keys within a document are rejected, including keys that differ
+// in YAML but become the same key once loaded, such as 1 and "1".
 func LoadValues(data io.Reader) (map[string]any, error) {
 	// Read fully first. YAMLReader/LineReader can drop a final unterminated
 	// line when its length is an exact multiple of bufio.Reader's default
@@ -231,10 +231,7 @@ func LoadValues(data io.Reader) (map[string]any, error) {
 			}
 			return nil, fmt.Errorf("error reading yaml document: %w", err)
 		}
-		// Reject duplicate keys while allowing YAML merge overrides.
-		// Decode below with Helm's existing YAML 1.1 scalar handling.
-		var document any
-		if err := yamlv3.Unmarshal(raw, &document); err != nil {
+		if err := checkDuplicateKeys(raw); err != nil {
 			return nil, fmt.Errorf("cannot unmarshal yaml document: %w", err)
 		}
 		if err := yaml.Unmarshal(raw, &currentMap); err != nil {

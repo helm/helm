@@ -33,6 +33,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	yamlv3 "go.yaml.in/yaml/v3"
 
 	chart "helm.sh/helm/v4/internal/chart/v3"
 	"helm.sh/helm/v4/pkg/chart/common"
@@ -441,6 +442,11 @@ func TestLoadValuesDuplicateKeys(t *testing.T) {
 		{"flow mapping", "image: {tag: stable, tag: latest}\n"},
 		{"JSON mapping", `{"replicas": 1, "replicas": 3}`},
 		{"later document", "valid: true\n---\nreplicas: 1\nreplicas: 3\n"},
+		{"integer and string", "1: a\n\"1\": b\n"},
+		{"YAML 1.1 boolean and string", "on: 1\n\"true\": 2\n"},
+		{"YAML 1.1 boolean spellings", "yes: 1\ntrue: 2\n"},
+		{"integer and float", "1.0: a\n1: b\n"},
+		{"hexadecimal and decimal", "0x1: a\n1: b\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			values, err := LoadValues(strings.NewReader(tc.data))
@@ -462,6 +468,53 @@ app:
 		"defaults": map[string]any{"replicas": float64(1)},
 		"app":      map[string]any{"replicas": float64(3)},
 	}, values)
+}
+
+func TestLoadValuesDistinctKeys(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		data string
+		want map[string]any
+	}{
+		{"float text and integer", "\"1.0\": a\n1: b\n", map[string]any{"1.0": "a", "1": "b"}},
+		{"tagged string and boolean", "!!str on: a\ntrue: b\n", map[string]any{"on": "a", "true": "b"}},
+		{"same key in sibling mappings", "a:\n  x: 1\nb:\n  x: 2\n",
+			map[string]any{"a": map[string]any{"x": float64(1)}, "b": map[string]any{"x": float64(2)}}},
+		{"alias value", "base: &base {x: 1}\nother: *base\n",
+			map[string]any{"base": map[string]any{"x": float64(1)}, "other": map[string]any{"x": float64(1)}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			values, err := LoadValues(strings.NewReader(tc.data))
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, values)
+		})
+	}
+}
+
+// TestJSONKeyMatchesLoadedKey checks that duplicate detection compares keys
+// exactly as LoadValues stores them.
+func TestJSONKeyMatchesLoadedKey(t *testing.T) {
+	for _, key := range []string{
+		"replicas", "replicaCount", "_private", "with-dash", "with.dot", "a b",
+		"on", "On", "OFF", "yes", "No", "y", "n", "true", "False", "onboard", "Yesterday",
+		"1", "01", "010", "0x1F", "0o17", "0b101", "1_000", "-1", "+1",
+		"1.0", "1e3", ".5", ".inf", "-.inf", ".nan", "2001-12-14", "1:30",
+		`"1"`, `'on'`, `!!str 1`, `!!int "1"`,
+	} {
+		t.Run(key, func(t *testing.T) {
+			var doc yamlv3.Node
+			require.NoError(t, yamlv3.Unmarshal([]byte(key+": 0\n"), &doc))
+			got, ok := jsonKey(doc.Content[0].Content[0])
+			require.True(t, ok)
+
+			values, err := LoadValues(strings.NewReader(key + ": 0\n"))
+			require.NoError(t, err)
+			require.Len(t, values, 1)
+			for want := range values {
+				assert.Equal(t, want, got)
+			}
+		})
+	}
 }
 
 func TestLoadValuesEOFBoundary(t *testing.T) {
