@@ -75,7 +75,9 @@ func newReference(raw string) (result reference, err error) {
 }
 
 func (r *reference) String() string {
-	if r.Tag == "" {
+	// oras-go v3 rejects an empty digest after "@", so a reference with
+	// neither a tag nor a digest is returned without the delimiter.
+	if r.Tag == "" && r.Digest != "" {
 		return r.orasReference.String() + "@" + r.Digest
 	}
 	return r.orasReference.String()
