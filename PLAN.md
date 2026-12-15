@@ -132,7 +132,7 @@ Status: **Done** (2026-12-11). Results are in `plan/baseline.md`.
 | §3 update/list/remove/search | 4 | `TestUpdateCmd_OCI`, `TestSearchRepo_OCIOffline`, … |
 | §3 `--repo oci://` | 5 | `TestTemplate_RepoOCI*`, `TestPull_RepoOCI*` |
 | §3 dependencies table | 6 | `TestGetRepoNames` OCI rows, `TestResolve` OCI rows, `TestDependencyUpdate_OCIIndex*` |
-| Backwards compatibility: side-by-side v3 caveats | 7 | docs only, as the HIP asks |
+| Backwards compatibility: side-by-side v3 caveats | 7 | registries.mdx, "Using Helm v3 and v4 side by side" |
 | Security: credential scoping | 2, 5 | `TestOCIGetter_Credentials*`, `TestOCIIndex_*CredsScoped` |
 | Security: size and decompression bounds | 1, 3 | `testPullRepositoryIndex/{oversize,bomb,boundary}`, `TestDownloadIndexFile_OCI_MaxIndex*` |
 | Security: plain HTTP opt-in | 3, 4, 5 | `TestRepoAdd_PlainHTTPRequiresOCI`, `TestInstall_OCIIndexPlainHTTPCrossHost` |

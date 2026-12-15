@@ -1,5 +1,7 @@
 # Phase 7: documentation
 
+Status: **Done** (2026-12-15). Results and deviations are under "Results" at the end of this file.
+
 This phase covers in-repo docs (help text and Go doc comments) and the `helm-www` pages. Doc work has no red/green tests, but every command the docs show must also run in a phase 4–6 or phase 8 test, so the docs can't drift from the code.
 
 Commits: the in-repo part is one `helm/helm` commit, `docs: document oci:// chart repositories (HIP-9999)`. The `helm-www` part is one commit in a local clone, in a new appropriate branch. Nothing is pushed and no PR is opened.
@@ -61,7 +63,50 @@ The paths below were checked with `gh api repos/helm/helm-www/contents/docs/...`
 
 ## Done when
 
-- [ ] Every new exported identifier has a Go doc comment. Lint won't catch a missing one, because `.golangci.yml` excludes the `comments` preset, so check by hand.
-- [ ] `helm repo add --help`, `helm repo index --help` and `helm repo push --help` show the new text.
-- [ ] `make test` is green, and the `helm/helm` docs commit is made.
-- [ ] The `helm-www` commit is made locally (its site build runs if available). Every command it shows appears in a test.
+- [x] Checked by hand: every identifier from phases 1–6 has one; this commit adds what the phase file asks (see Results).
+- [x] Verified on the built binary.
+- [x] Run 18 of `plan/baseline.md` is green; the commit is `a384b1cb7`.
+- [x] The commit is `a86bdda7` on branch `hip-9999-oci-index`. The site build did not run: `node_modules` is not installed (see Results). Commands shown are covered by phase 3–6 tests; the e2e run is phase 8.
+
+## Results (2026-12-15)
+
+### Outcome
+
+- The docs of `helm/helm` are one commit, `a384b1cb7`, `docs: document oci:// chart repositories (HIP-9999)`, comments and help text only, signed off.
+- The docs of `helm-www` are one commit, `a86bdda7`, `docs: OCI chart repository indexes (HIP-9999)`, on the branch `hip-9999-oci-index` of `../helm-www`, signed off. Nothing is pushed.
+- The `crit` review took 3 rounds on `helm-www` and 1 on `helm/helm`. `helm/helm` was approved with no comments in round 1. `helm-www` had 7 comments in round 1, 3 of them carried to round 2, and was approved in round 3.
+
+### 7.1 In `helm/helm`
+
+- Every new exported identifier of phases 1–6 was checked by hand: all had doc comments already. What this commit adds is what the phase file asks and what the review found:
+  - `PullRepositoryIndex` documents the pre-OCI-1.1 `config.mediaType` fallback, and a `// //` typo in an unexported comment is fixed.
+  - `pkg/repo/v1/doc.go` says a repository is an HTTP server or an OCI registry holding an index artifact, explains relative `./name:tag` URLs, and says an `oci://` URL in `repositories.yaml` names the artifact directly.
+  - `Entry.PlainHTTP` and `WithPlainHTTP` document the host scope; `FindChartVersionInRepoURL` documents the digest and metadata of the entry.
+  - `ResolveReferenceURL` documents parent-namespace resolution, the ignored trailing `/`, and why a bare `name:tag` is rejected.
+  - `MustAdd` and `IndexDirectory` document the exact D8 forms, including the `+` to `_` conversion.
+  - `repo add` help gains the stored `--plain-http` line, `repo index` gains the OCI `--url` paragraph, and `repo push` gains a usage example.
+- The identifiers listed in the phase file's 7.1 table were already documented by the phases that introduced them. `pkg/getter/getter.go` already lists `"repository-index"` on `WithArtifactType`, and `repoHelm` already lists `push`.
+
+### 7.2 In `helm-www`
+
+- The terminology fix keeps "OCI repository" (a path) and "Helm chart repository" (an index.yaml catalog) apart.
+- The new section "Chart repository indexes in OCI registries" covers the artifact, publishing, consuming, references and digest pinning, relative versus absolute URLs and mirroring, credentials with their scoping and `--pass-credentials-all`, `--plain-http` and its host scope, and digest verification.
+- The "Caveats" subsection has all seven items of the phase file: last-writer-wins, immutable tags, GC against digest pins, re-packaged charts, adding charts to an existing index through the update cache or `oras pull` and `--merge`, and pre-OCI-1.1 registries with the `oras push --image-spec v1.0` command.
+- "Using Helm v3 and v4 side by side" has the three caveats of the HIP's backwards-compatibility section and the separate `HELM_CONFIG_HOME`/`HELM_CACHE_HOME` workaround.
+- "Specifying dependencies" has the HIP section 3 table, the `@alias` recommendation, and the reason: a literal `oci://` dependency means "index" only on machines where that URL is configured.
+- "Migrating from chart repos" says publishing the index to the registry keeps `repo add`, `search repo` and `@alias` dependencies without an HTTP server.
+- `chart_repository.md` mentions OCI-hosted indexes in the definition, notes `oci://` and relative `./` URLs under "The index file", and gains an "OCI registry" subsection under "Hosting Chart Repositories".
+- The four CLI pages were generated by `bin/helm docs --type markdown --generate-headers` built from `a384b1cb7`, with the frontmatter, H2-title and `/helm/` link post-processing of `scripts/regenerate-cli-docs.mjs` applied.
+
+### Differences from the phase file
+
+- The manifest digest and size come from running the artifact-packing code of phase 1 (`gzip.BestCompression`, `oras.PackManifest`) on a real `helm repo index --url oci://` output, not from a phase 8 run. Phase 8 has not run. The `data: "e30="` field on the empty config descriptor, which the HIP example does not show, is in the real manifest and is kept.
+- The CLI prose uses `URL/NAME:VERSION` and `oci://HOST/PATH[:TAG]` instead of angle brackets, because Docusaurus parses `.md` as CommonMark and swallows un-escaped `<...>` as HTML. `helm repo index --help` shows `<host>` in its flag usage, which cobra emits inside backticks.
+- The regenerated CLI pages keep the boolean-flag formatting of the previous release (`--help` without `[=true|false]`) on unchanged flags, for a minimal diff. Current `helm/helm main` has `spf13/pflag` v1.1.0, which renders that suffix; it arrives with the next full regeneration of `docs/helm/`.
+- The phase file says `docs/helm/helm_repo.md` and friends, and the commands it shows must run in a phase 4–6 or 8 test. The `repo push` example in the help and the pages is covered by `TestRepoPushCmd*` (phase 4), the `repo add` examples by `TestRepoAdd_OCI*` (phase 4), and the `repo index` paragraph by `TestIndexDirectory_OCI` and `TestRepoIndexCmd_OCI` (phases 3–4).
+- The site build did not run: `node_modules` is not installed, and installing it needs an npm download that the sandbox has not done before. The pages pass the static checks that ran: no angle brackets or braces outside code fences and backticks, no whitespace errors, American spelling.
+
+### For the record
+
+- `helm/helm` was reviewed in one round, approved with no comments (`/tmp/crit-phase7-helm.log`). `helm-www` was reviewed in three rounds (`/tmp/crit-phase7-www-round{1,2,3}.log`), approved in round 3 with `approved: true` in the log.
+- Gates for the `helm/helm` part, run 18 of `plan/baseline.md`: `make format` clean, `make test-style` 0 issues, `make test` green with no failure and no race report, 257 s.
