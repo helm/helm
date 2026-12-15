@@ -46,6 +46,7 @@ import (
 	authv2 "oras.land/oras-go/v2/registry/remote/auth"
 	retryv2 "oras.land/oras-go/v2/registry/remote/retry"
 
+	"helm.sh/helm/v4/internal/nativecredstore"
 	"helm.sh/helm/v4/internal/version"
 	chart "helm.sh/helm/v4/pkg/chart/v2"
 	"helm.sh/helm/v4/pkg/helmpath"
@@ -165,13 +166,12 @@ func NewClient(options ...ClientOption) (*Client, error) {
 	}
 
 	// oras-go v3 falls back to the platform's native credential store (such
-	// as the macOS keychain) when a config file has no auth configured. Opt
-	// out, as oras-go v2 did by default, so credentials are only read from or
-	// written to a native store when a config file names one through
-	// credsStore or credHelpers.
+	// as the macOS keychain) when a config file has no auth configured, as
+	// Helm did with oras-go v2's DetectDefaultNativeStore. Tests turn this off
+	// so they never touch the developer's keychain.
 	storeOptions := credentials.StoreOptions{
 		AllowPlaintextPut:        true,
-		IgnoreDefaultNativeStore: true,
+		IgnoreDefaultNativeStore: nativecredstore.DetectionDisabled(),
 	}
 
 	// Primary credentials store (Helm's own file) — used for Login/Logout persistence.
@@ -353,7 +353,9 @@ func (c *Client) applyOverrides(props *properties.Registry) {
 		props.Transport.Key = c.tls.keyFile
 	}
 	if c.tls.caFile != "" {
-		props.Transport.CACerts = append(props.Transport.CACerts, c.tls.caFile)
+		// CACert replaces the system roots, as the CA file did with oras-go
+		// v2; certs.d CAs in CACerts are still trusted alongside it.
+		props.Transport.CACert = c.tls.caFile
 	}
 	if c.username != "" && c.password != "" && c.adHocCredentialApplies(props) {
 		props.Credential = credentials.Credential{Username: c.username, Password: c.password}

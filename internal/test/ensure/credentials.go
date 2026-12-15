@@ -19,13 +19,16 @@ package ensure
 import (
 	"os"
 	"path/filepath"
+
+	"helm.sh/helm/v4/internal/nativecredstore"
 )
 
 // IsolatedRegistryCredentials points the Docker and containers credential
 // configuration at an empty temporary home directory for the whole test
-// binary, so registry clients built by tests never read the developer's
-// ~/.docker/config.json or containers auth.json, nor the credential helpers
-// (such as the macOS keychain) those files name.
+// binary, and turns off the fallback to the platform's default native
+// credential store. Registry clients built by tests then never read the
+// developer's ~/.docker/config.json or containers auth.json, nor read from or
+// write to a credential helper such as the macOS keychain.
 //
 // Call it from TestMain before m.Run, and call the returned function after.
 // It changes process-wide environment variables, so it cannot be scoped to a
@@ -44,6 +47,8 @@ func IsolatedRegistryCredentials() (restore func()) {
 		// containers auth.json lives under $XDG_RUNTIME_DIR on Linux.
 		"XDG_RUNTIME_DIR": "",
 	}
+	restoreDetection := nativecredstore.DisableDetection()
+
 	saved := make(map[string]*string, len(vars))
 	for name, value := range vars {
 		if old, ok := os.LookupEnv(name); ok {
@@ -59,6 +64,7 @@ func IsolatedRegistryCredentials() (restore func()) {
 	}
 
 	return func() {
+		restoreDetection()
 		for name, old := range saved {
 			if old == nil {
 				_ = os.Unsetenv(name)
