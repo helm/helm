@@ -139,3 +139,47 @@ Status: **Done** (2026-12-11). Results are in `plan/baseline.md`.
 | Security: digest verification | 5, 6 | `Test*_OCIIndexDigestMismatch` (install, pull, `--repo`, dependency) |
 | How to teach this (workflow) | 8 | `TestOCIRepositoryIndexWorkflow` (e2e) |
 | Backwards compatibility (HIP-0004) | all | existing suites stay green, plus `TestResolveReferenceURL` HTTP rows and `TestGetRepoNames` unmanaged-OCI row |
+
+## Final results (2026-12-15)
+
+All eight phases are **Done**. The work lives on the branch `hip-9999-oci-index`, pushed to:
+
+- helm: <https://github.com/moio/helm/tree/hip-9999-oci-index> — 18 commits on top of `main` at `726597fae`
+- helm-www: <https://github.com/moio/helm-www/tree/hip-9999-oci-index> — 1 commit on top of `main` at `841095a8`
+
+Nothing is opened as a pull request; the HIP's "Reference implementation" section points at these branches.
+
+### What shipped
+
+- **Phase 1** — `pkg/registry`: the index artifact constants, `PushRepositoryIndex`, `PullRepositoryIndex` with the size, gzip and layer rules of HIP §1 and the security bounds. One test registry suite.
+- **Phase 2** — `pkg/getter`: `OCIGetter` fetches index artifacts, with ad-hoc credentials scoped per D6 and TLS SNI from the target host.
+- **Phase 3** — `pkg/repo/v1`: `Entry.PlainHTTP`, OCI-aware `DownloadIndexFile`, `ResolveReferenceURL` for `oci://` bases (D7), `FindChartVersionInRepoURL`, and the D8 URL forms from `IndexDirectory`/`MustAdd`.
+- **Phase 4** — `pkg/cmd`: `helm repo push`, `repo add` of `oci://` URLs with persisted `--plain-http`, `repo index --url oci://…`, and `update`/`list`/`remove`/`search` coverage.
+- **Phase 5** — install/upgrade/template/pull/show resolve `<repo>/<chart>` and `--repo oci://…` through the index, with digest verification per D14.
+- **Phase 6** — dependencies (`@alias`, `alias:`, matching `oci://` URLs) resolve through the cached index, digest-verified, in `internal/resolver` and `pkg/downloader`.
+- **Phase 7** — Go doc comments on every new exported identifier, the CLI help, and the helm-www pages (registries, chart repository, four CLI reference pages).
+- **Phase 8** — `TestOCIRepositoryIndexWorkflow` in `test/e2e`, six subtests running the HIP's "How to teach this" workflow against a real authenticated `registry:3`, green in the default, single-repository and ISOLATE modes, red on the base commit.
+
+The diff over `main`: 73 files, 8341 insertions, 203 deletions. The branch holds 18 code/doc commits plus the phase 0 memory-bank commit.
+
+### Gates at the end
+
+- `make format` clean and `make test-style` 0 issues at every phase; the only warning is the local golangci-lint version (2.15.0 against CI's 2.14.0), noted in `plan/baseline.md`.
+- `make test` green at every phase (runs 1–19 of `plan/baseline.md`, 0 failures and 0 races; the flaky list there tracks every environmental flake).
+- `make test-e2e` green against a real authenticated registry (phase 8).
+- Every commit is DCO-signed (`Signed-off-by: Silvio Moioli <silvio@moioli.net>`) and SSH-signed.
+- Every phase was reviewed in `crit` and approved before its commit; review fixes were folded into the phase's code commit.
+
+### Backwards compatibility
+
+- No exported identifier in `pkg/` was changed or removed; new fields are optional and `omitempty`.
+- `golang.org/x/mod` moved from indirect to direct dependencies (phase 8, for `semver.Compare` in one e2e test). No new module; `go.sum` is unchanged in what it pins.
+- HTTP repository behaviour is unchanged: `ResolveReferenceURL`, `DownloadIndexFile`, index loading and digest checking keep their semantics for non-`oci://` input, covered by the unchanged HTTP rows of the existing tests.
+- Behaviour changes are limited to `oci://` inputs that could not work before, plus the fixups listed in `plan/extras.md` where a HIP flow was blocked.
+
+### Known limitations and follow-ups
+
+- The backlog in [plan/extras.md](plan/extras.md) is untouched by design: pre-existing bugs found while implementing (digest-named `helm pull` archives, `--plain-http` dropped with TLS flags, `OCIGetter` option races, `newReference` digest handling, and the rest).
+- The manual interop matrix of `plan/phase-8-e2e.md` §8.3 was **not run**: zot, Harbor, ECR, ACR, GAR, Artifactory, the mirroring tools (`oras cp -r`, `skopeo copy --all`, Harbor replication, hauler) and the pre-OCI-1.1 `oras push --image-spec v1.0` shape are still to be exercised with a release-candidate binary. Results belong in `plan/interop.md`. This is the only open item of the plan.
+- The helm-www site build was not run (no `node_modules` in the sandbox); the changed pages pass the static checks recorded in `plan/phase-7-docs.md`.
+- After acceptance, the two media types should be registered with IANA per HIP-0017 (the HIP's "Open issues").
