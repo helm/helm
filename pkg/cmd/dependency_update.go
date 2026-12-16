@@ -62,8 +62,10 @@ func newDependencyUpdateCmd(_ *action.Configuration, out io.Writer) *cobra.Comma
 			if err != nil {
 				return err
 			}
+
+			warnDependencyCliCredentials(client.Username, client.Password, client.PassCredentialsAll)
 			registryClient, err := newRegistryClient(out, client.CertFile, client.KeyFile, client.CaFile,
-				client.InsecureSkipTLSVerify, client.PlainHTTP, client.Username, client.Password)
+				client.InsecureSkipTLSVerify, client.PlainHTTP, nil, client.PassCredentialsAll, client.Username, client.Password)
 			if err != nil {
 				return fmt.Errorf("missing registry client: %w", err)
 			}

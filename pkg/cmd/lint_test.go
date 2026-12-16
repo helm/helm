@@ -51,7 +51,7 @@ func TestLintCmdWithQuietFlag(t *testing.T) {
 		wantError: true,
 	}, {
 		name:   "lint chart with warning using --quiet flag",
-		cmd:    "lint --quiet testdata/testcharts/chart-with-only-crds",
+		cmd:    "lint --quiet --kube-version 1.22.0 testdata/testcharts/chart-with-deprecated-api",
 		golden: "output/lint-quiet-with-warning.txt",
 	}, {
 		name:      "lint non-existent chart using --quiet flag",

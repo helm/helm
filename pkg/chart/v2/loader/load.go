@@ -70,6 +70,29 @@ func Load(name string) (*chart.Chart, error) {
 
 // LoadFiles loads from in-memory files.
 func LoadFiles(files []*archive.BufferedFile) (*chart.Chart, error) {
+	return loadFiles(files, 0, archive.NewBudgetedReader(archive.MaxDecompressedChartSize, archive.MaxChartTarEntryCount))
+}
+
+// LoadFilesWithBudget behaves like LoadFiles but charges the bytes decompressed
+// from nested subchart archives against the supplied budget. Callers that have
+// already extracted the top-level archive with
+// archive.LoadArchiveFilesWithBudget should pass the same budget here, so that
+// MaxDecompressedChartSize applies across the whole chart tree rather than
+// being reset between the outer archive and its subcharts.
+func LoadFilesWithBudget(files []*archive.BufferedFile, budget *archive.BudgetedReader) (*chart.Chart, error) {
+	return loadFiles(files, 0, budget)
+}
+
+// loadFiles loads from in-memory files, tracking the subchart recursion depth
+// and a shared decompression budget. depth is the nesting level of the chart
+// being loaded (0 for the top-level chart); budget is decremented as nested
+// subchart archives are decompressed so the total is bounded across the whole
+// chart tree.
+func loadFiles(files []*archive.BufferedFile, depth int, budget *archive.BudgetedReader) (*chart.Chart, error) {
+	if depth > archive.MaxChartDependencyDepth {
+		return nil, fmt.Errorf("chart dependency depth exceeds the maximum of %d", archive.MaxChartDependencyDepth)
+	}
+
 	c := new(chart.Chart)
 	subcharts := make(map[string][]*archive.BufferedFile)
 
@@ -181,7 +204,7 @@ func LoadFiles(files []*archive.BufferedFile) (*chart.Chart, error) {
 				return c, fmt.Errorf("error unpacking subchart tar in %s: expected %s, got %s", c.Name(), n, file.Name)
 			}
 			// Untar the chart and add to c.Dependencies
-			sc, err = LoadArchive(bytes.NewBuffer(file.Data))
+			sc, err = loadArchive(bytes.NewBuffer(file.Data), depth+1, budget)
 		default:
 			// We have to trim the prefix off of every file, and ignore any file
 			// that is in charts/, but isn't actually a chart.
@@ -194,7 +217,7 @@ func LoadFiles(files []*archive.BufferedFile) (*chart.Chart, error) {
 				f.Name = parts[1]
 				buff = append(buff, f)
 			}
-			sc, err = LoadFiles(buff)
+			sc, err = loadFiles(buff, depth+1, budget)
 		}
 
 		if err != nil {
