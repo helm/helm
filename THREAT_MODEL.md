@@ -8,9 +8,9 @@
 
 ## 1. Purpose
 
-Helm's 2019 Cure53 review recorded that "Helm does not implement any sort of security model." In one sense that is still true. Helm hands authentication and authorization entirely to Kubernetes and has no access control of its own. But having no access control is not the same as having no security boundaries. Helm downloads, unpacks, verifies, renders and applies content it did not write and has no reason to trust. Until now the boundaries around that work have not been written down.
+Helm hands authentication and authorization entirely to Kubernetes and has no access control of its own. But having no access control is not the same as having no security boundaries. Helm downloads, unpacks, verifies, renders and applies content it did not write and has no reason to trust. This document writes those boundaries down.
 
-This document writes them down for two audiences.
+It is written for two audiences.
 
 - **Security analysts and Helm maintainers.** It should make in-scope and out-of-scope decisions reproducible. A reporter should be able to read it and predict whether a report will be accepted, and a maintainer should be able to cite it instead of re-arguing the point.
 - **Helm users:** chart operators, chart authors, SDK embedders and cluster operators (§3). It should tell them what Helm protects them from, and what they must protect themselves from.
@@ -36,8 +36,8 @@ The document spends most of its effort on the **fringes**. The centre is settled
 
 | Excluded | Rationale |
 |---|---|
-| Kubernetes itself: API server, RBAC enforcement, admission, etcd | Helm cannot strengthen the security of the system it runs against. Assurance Case, Caveat 1. |
-| What third-party charts deploy | Helm's *handling* of a chart is in scope. Whether a chart deploys something unwise is a matter for its author and the cluster. Assurance Case, Caveat 2. |
+| Kubernetes itself: API server, RBAC enforcement, admission, etcd | Helm cannot strengthen the security of the system it runs against. |
+| What third-party charts deploy | Helm's *handling* of a chart is in scope. Whether a chart deploys something unwise is a matter for its author and the cluster. |
 | Container images referenced by rendered manifests | Helm emits an image reference. It never fetches or runs the image. |
 | Chart repository and registry *server* implementations | Not Helm code. |
 | Plugins themselves, once installed | See §7.2. Plugin *acquisition* and *verification* remain in scope. |
@@ -45,7 +45,7 @@ The document spends most of its effort on the **fringes**. The centre is settled
 | Helm's own build and release pipeline | A separate supply-chain concern for the project. It is not a property of the software that users run. |
 | Test fixtures and example code | Not shipped. |
 
-**Adversary strength.** As in the 2020 Assurance Case, Helm claims to be adequate **against moderate threats**. It does not claim resistance to a well-resourced, state-level adversary, such as one that implants code in the toolchain or breaks cryptography. This limits the claim. It does not excuse ignoring ordinary attacks.
+**Adversary strength.** Helm claims to be adequate **against moderate threats**. It does not claim resistance to a well-resourced, state-level adversary, such as one that implants code in the toolchain or breaks cryptography. This limits the claim. It does not excuse ignoring ordinary attacks.
 
 ---
 
@@ -95,8 +95,6 @@ Operators often install charts from publishers they trust. Helm still treats the
 ## 4. System model
 
 ### 4.1 Trust zones
-
-These zones are carried forward from the 2020 Trail of Bits threat model.
 
 | Zone | Contains |
 |---|---|
@@ -183,31 +181,45 @@ Impact levels: **High** means cluster takeover, credential compromise or arbitra
 | **Helm and SDK-host process availability** | – | – | Medium (CLI) / High (SDK host) | Primary for parsing (§8.1). Best-effort for rendering (§8.2). |
 | **Cluster data readable via `lookup`** | High | – | – | Limited by the operator's RBAC, by design (§10.1). |
 | **Release records**: rendered manifests and values, often including secrets | High | High | Medium | Shared. Helm stores them. Kubernetes RBAC protects them (§10.5). |
-| **Chart and index cache** | – | Medium | – | Primary. A cache entry must not stand in for content it does not match. |
+| **Chart and index cache** | – | Medium | – | Primary. Cached content is reused by later operations. |
+| **Provenance signing key**: the OpenPGP private key used by `helm package --sign` | High | High | – | Operator-held. Helm reads it only when asked to sign. Protecting it at rest is the operator's job. |
+| **Verification keyring**: public keys passed with `--keyring` | – | High | – | Operator-held trust anchor. Whoever can change it decides which signatures verify (§7.1). |
 
 ---
 
 ## 6. What Helm defends against (in scope)
 
-A report in one of these classes is a vulnerability. Each class is stated as an undertaking, with public precedent where there is one.
+A report in one of these classes is a vulnerability. Each class is stated as an undertaking.
 
 ### 6.1 Untrusted content must not escape the chart *(B2)*
 
 Loading, unpacking or installing untrusted content (chart archives, plugin archives, dependency archives) must not read or write outside the intended directory by any means. That includes `../` traversal, absolute paths, Windows drive letters, symbolic or hard links, and metadata fields that are interpolated into a path.
 
-*Precedent:* CVE-2026-35206 (chart extraction root bounds), CVE-2026-35204 (path traversal in plugin metadata), CVE-2025-53547 (symlink-redirected write during dependency update), TOB-HELM-011 (dependency `alias` path traversal, now restricted to `^[a-zA-Z0-9_-]+$`).
+The undertaking covers every operation where Helm writes to disk at a path derived, in whole or in part, from untrusted content:
+
+| Operation | Writes |
+|---|---|
+| `helm pull --untar` | The chart's files under the destination directory |
+| `helm template --output-dir` | One file per rendered template under the output directory |
+| `helm dependency update` / `build` | Dependency archives under `charts/`, and `Chart.lock` |
+| `helm package` | The archive in the destination directory |
+| `helm plugin install` | The plugin's files under the plugins directory |
+| `helm repo add` / `update`, chart downloads | Index and chart files under the cache directory |
+
+The operator chooses the destination directory. Chart content must not choose a location outside it.
 
 *Current controls:*
 - Chart archives are loaded into memory as buffered files rather than extracted to disk.
 - Absolute paths, `..` prefixes and drive-letter paths are rejected.
 - Link entries in archives are never followed.
+- Chart names and dependency aliases are restricted to safe character sets.
 - Plugin names must match `^[A-Za-z0-9_-]+$`.
 
 This undertaking applies to content Helm received as **untrusted**. Directories the operator supplies are covered in §9.
 
 ### 6.2 Untrusted content must not reach the network, filesystem or environment by itself *(B2)*
 
-Chart content must not make Helm fetch a URL, read a local file, or read process state of the content's choosing. The operator decides what Helm fetches and reads. If a chart names an external reference and Helm follows it, that is a server-side request forgery or local-file-read primitive, not a feature. This applies to every place chart content is interpreted: templates, schemas, metadata and dependency declarations.
+Chart content must not make Helm fetch a URL, read a local file, or read process state of the content's choosing. The operator decides what Helm fetches and reads. If a chart names an external reference and Helm follows it, that is a server-side request forgery or local-file-read primitive, not a feature.
 
 *Current controls:*
 - `env` and `expandenv` are removed from the Sprig function map, so templates cannot read the environment.
@@ -223,35 +235,23 @@ Where Helm offers an integrity check (chart provenance, plugin signatures, diges
 
 The bar is *"the check did what it claimed"*, not *"the check exists"*. Missing provenance when none was requested is not a failure (§12).
 
-*Precedent:* CVE-2026-35205 (plugin verification failing open).
-
 *Current controls:*
 - `pkg/provenance`: OpenPGP signatures over a SHA-256 digest of the archive. This applies to HTTP and OCI charts.
 - `helm plugin install --verify` defaults to **true**.
 
-### 6.4 Cached content must match what it claims to be *(B1)*
+### 6.4 Credentials must reach only their configured origin *(B6)*
 
-A cache entry keyed by an identity, such as a digest, must contain content that matches that identity. Content from one source must not fill a cache slot that is later trusted on behalf of another source.
-
-### 6.5 Credentials must reach only their configured origin *(B6)*
-
-A credential the operator attached to one repository or registry must not be sent anywhere else. That includes redirect targets, other hosts, ports or schemes, and other registries that happen to share a client. The same applies to *transport* settings: a relaxation the operator scoped to one endpoint (plaintext HTTP, a custom CA, skipping TLS verification) must not quietly extend to another. Getter plugins receive the credentials configured for the URL they are handling, and no others.
-
-*Precedent:* CVE-2021-32690 (credentials passed to an unintended domain).
+A credential the operator attached to one repository or registry must not be sent anywhere else, including to redirect targets or to other hosts, ports or schemes.
 
 *Current controls:* `pkg/getter` attaches basic auth only when the scheme **and** host-with-port match the configured repository URL. The exception is when the operator sets `--pass-credentials`. Go's HTTP client strips `Authorization` on cross-host redirects.
 
-### 6.6 Parsing untrusted input must be bounded *(B1, B2, B7)*
+### 6.5 Parsing untrusted input must be bounded *(B1, B2, B7)*
 
 Parsing or decoding attacker-influenced input must not consume unbounded memory or crash the process unrecoverably. Attacker-influenced input includes archives, index files, `Chart.yaml`, values, schemas, `--set` strings and release records read back from the cluster. See §8.1 for how this is judged.
 
-*Precedent:* CVE-2022-23524, CVE-2022-23525, CVE-2022-23526, CVE-2022-36055, CVE-2025-32386, CVE-2025-32387, CVE-2025-55198, CVE-2025-55199.
-
-### 6.7 Untrusted metadata must not become structure
+### 6.6 Untrusted metadata must not become structure
 
 Fields in `Chart.yaml`, `index.yaml`, `plugin.yaml` and provenance files are data. Where such a field is interpolated into a path, a YAML document, a command line, a template, or terminal output, it must be validated or escaped first. Duplicate or conflicting entries must not be resolved silently in a way that lets one party shadow another.
-
-*Precedent:* TOB-HELM-004, TOB-HELM-011, TOB-HELM-012, CVE-2021-21303 (unescaped chart metadata in terminal output), CVE-2020-15184–15187 (plugin and metadata validation).
 
 ---
 
@@ -272,7 +272,7 @@ Shared CI runners and shared machines are a deployment choice. Isolating co-tena
 
 ### 7.2 A plugin running after the operator installed it
 
-Plugins run arbitrary code by design. `helm plugin install` is an explicit decision to run someone else's code with the operator's privileges. The 2020 Assurance Case says: *"As plugins are user-supplied, Helm does NOT make any assertions about their security."* That holds for every plugin type (CLI, getter, post-renderer) and both runtimes.
+Plugins run arbitrary code by design. `helm plugin install` is an explicit decision to run someone else's code with the operator's privileges. Helm makes no assertions about a plugin's behaviour once installed. That holds for every plugin type (CLI, getter, post-renderer) and both runtimes.
 
 This gives the sharpest test in the model:
 
@@ -286,7 +286,7 @@ A malicious plugin that exfiltrates `KUBECONFIG` is the documented consequence o
 
 ### 7.3 What a chart legitimately deploys
 
-A chart may create privileged workloads, `ClusterRole`s and bindings, admission webhooks, CRDs, hooks or Jobs. If the operator had the RBAC to create them, the boundary that allowed it belongs to Kubernetes. Helm is a client faithfully submitting the operator's request. Helm does not audit manifests for danger. Doing so would duplicate admission control and would be trivially bypassed with `kubectl`. Assurance Case Caveats 1 and 2.
+A chart may create privileged workloads, `ClusterRole`s and bindings, admission webhooks, CRDs, hooks or Jobs. If the operator had the RBAC to create them, the boundary that allowed it belongs to Kubernetes. Helm is a client faithfully submitting the operator's request. Helm does not audit manifests for danger. Doing so would duplicate admission control and would be trivially bypassed with `kubectl`.
 
 Operators who need policy on chart output should enforce it in the cluster (admission control) or in their pipeline (rendering with `helm template` and checking the output before applying it).
 
@@ -306,7 +306,7 @@ Helm hands whole protocols to dependencies: OCI distribution to `oras-go`, HTTP 
 
 ### 7.7 A precondition stronger than the impact
 
-Before treating a path as an attack vector, ask what position the attacker must already hold. A registry that can redirect Helm is a registry the operator authenticated to, and it can collect that credential simply by asking for it. The redirect adds reach, not access. Where the precondition already gives more than the outcome, there is no vector.
+Before treating a path as an attack vector, ask what position the attacker must already hold. Where that precondition already gives the attacker as much as, or more than, the reported outcome, there is no vector.
 
 ---
 
@@ -316,9 +316,7 @@ Resource exhaustion is the largest single category of incoming reports, and the 
 
 ### 8.1 Parsing and loading: bounded, and in scope
 
-Unbounded memory growth or unrecoverable crashes while *parsing* untrusted input are in scope (§6.6). This is not because a CLI crash matters much. It is because `pkg/` is used as an SDK by long-lived, multi-tenant processes, where an uncapped allocation is a denial of service against unrelated tenants (§11). The CVE-2022-23525 advisory frames the impact exactly this way: an SDK application "can suffer a Denial of Service when that input causes a panic that cannot be recovered from."
-
-This position **supersedes** the 2020 Trail of Bits assessment, which held that memory limits on Helm inputs were "not valid", and its "Denial of Service: Not Applicable" control rating. Since then the project has implemented limits and made them tunable rather than leaving them out.
+Unbounded memory growth or unrecoverable crashes while *parsing* untrusted input are in scope (§6.5). This is not because a CLI crash matters much. It is because `pkg/` is used as an SDK by long-lived, multi-tenant processes, where an uncapped allocation is a denial of service against unrelated tenants (§11).
 
 **The test is "is it bounded?", not "does it still crash?"**
 
@@ -331,8 +329,7 @@ Both halves apply:
 
 A fix normally takes the form of a **tunable limit with a deliberately large default**. `loader.MaxDecompressedChartSize` (100 MiB aggregate, exported) is the model. Where possible, prefer a fix that removes the cost entirely, such as streaming or charging the cost against an existing budget. Two further requirements:
 
-- **A bound must be legible.** A limit on input size is not a limit on the memory used to process that input. Where the two differ by a large factor, publishing the input limit alone does not meet the obligation.
-- **A bound must be enforced, not merely offered.** Check where the limit is enforced, not where it is configured.
+- **A bound must actually apply** at the point where the input is consumed.
 
 Existing bounds include:
 - `MaxDecompressedChartSize`: 100 MiB, covering archives and directory loads
@@ -354,7 +351,7 @@ The reasoning:
 It follows that:
 
 - **Existing guards are hardening, not boundaries.** `include` has a depth guard (1000 per template name), and parsing limits apply before rendering starts. They make accidental runaway charts fail sooner and more clearly. Gaps in them, or new constructs that avoid them, are welcome as ordinary public pull requests rather than security advisories.
-- **One exception is under discussion:** fatal runtime errors that `recover()` cannot catch, such as Go stack overflow. Unlike slow rendering, they terminate the whole host process instantly with no chance to clean up. CVE-2022-23524 treated this class as a vulnerability in value *parsing*. Whether it gets advisory treatment *during rendering* is open question 1 (§15).
+- **One exception is under discussion:** fatal runtime errors that `recover()` cannot catch, such as Go stack overflow. Unlike slow rendering, they terminate the whole host process instantly with no chance to clean up. During parsing this class is in scope (§8.1). Whether it gets advisory treatment *during rendering* is open question 1 (§15).
 - **Parsing does not become rendering by moving it into a template.** The §8.1 obligations still apply to Helm-owned code that templates call into. The position in §8.2 covers computation the *chart author wrote*, not unbounded behaviour inside a Helm parser that a template happens to invoke.
 
 **What this means for users:**
@@ -375,9 +372,9 @@ Helm treats the *form* of a chart as a trust signal.
 
 | How the chart reaches Helm | Trust | Consequence |
 |---|---|---|
-| **Archive** (`.tgz`) from a repository, registry or local file | Untrusted | §6.1 applies in full. Links are never followed. Only unpacked charts resolve dependencies. Commands that resolve dependencies refuse archives with `only unpacked charts can be updated`. |
-| **Directory the operator authored or adopted** (their own working tree, a git checkout, a directory copied in by hand) | Operator-supplied | The contents are files the operator already has. The directory loader follows symlinks (`internal/sympath`), including symlinks that leave the directory. `helm package` on a directory containing `ln -s /etc/passwd ./readme` includes a file the operator could have copied in by hand. This is not a vulnerability. Cure53 HLM-01-001. |
-| **Directory Helm wrote from untrusted content** (for example, Helm extracting downloaded content into a directory it manages) | Untrusted | Content that arrives over the network and is then written into a directory Helm manages is **not** operator-supplied. A link or reference that escapes at that point is in scope under §6.1. |
+| **Archive** (`.tgz`) from a repository, registry or local file | Untrusted | §6.1 applies in full. Links are never followed. |
+| **Directory the operator authored or adopted** (their own working tree, a git checkout, a directory copied in by hand) | Operator-supplied | The contents are files the operator already has. The directory loader follows symlinks (`internal/sympath`), including symlinks that leave the directory. `helm package` on a directory containing `ln -s /etc/passwd ./readme` includes a file the operator could have copied in by hand. This is not a vulnerability. |
+| **Directory Helm wrote from untrusted content** (for example, Helm extracting downloaded content into a directory it manages) | Untrusted | Content that arrives over the network and is then written into a directory Helm manages is **not** operator-supplied. A link that escapes at that point is in scope under §6.1. |
 
 The line is easy to get wrong. The question is not "is it a directory?" but **"did the operator, or untrusted content, decide what is in it?"** Helm cannot tell an operator-authored directory from one the operator cloned from a stranger. Once an operator runs Helm against a directory as their working tree, they have adopted its contents. Operators should review third-party chart sources before treating them as their own working tree, just as they would review any third-party code before building it.
 
@@ -389,7 +386,7 @@ Charts do not only create resources. They can read and affect what is already in
 
 ### 10.1 Charts can read existing cluster resources (`lookup`)
 
-`lookup` gives template code a dynamic client under the operator's credentials. A chart can read **any object the operator can read**, including Secrets in other namespaces. There is no allowlist and no prompt. This is by design (ToB TM07, accepted).
+`lookup` gives template code a dynamic client under the operator's credentials. A chart can read **any object the operator can read**, including Secrets in other namespaces. There is no allowlist and no prompt. This is by design.
 
 Whether `lookup` talks to the cluster depends on the mode:
 
@@ -432,7 +429,7 @@ CRDs in a chart's `crds/` directory are installed before other resources and onl
 Release records hold the rendered manifests and values for each revision. They are JSON, gzip-compressed and base64-encoded (encoding, **not** encryption) and stored in the release namespace by default.
 
 - **Confidentiality.** Anyone who can read Secrets (or ConfigMaps, depending on the driver) in the release namespace can read every past revision, including secret values passed through charts. This is delegated to Kubernetes RBAC.
-- **Integrity.** Anyone who can write those objects can change what Helm considers deployed. That influences later `upgrade` and `rollback` operations and anything that reads release history. *Proposed position:* write access to release storage is equivalent to control over the release, and is out of scope as an integrity attack. Kubernetes RBAC is the boundary. Decoding a release record is still **parsing** under §6.6, so a record that crashes or exhausts the reading process is in scope. This matters most for SDK hosts that list releases across namespaces.
+- **Integrity.** Anyone who can write those objects can change what Helm considers deployed. That influences later `upgrade` and `rollback` operations and anything that reads release history. *Proposed position:* write access to release storage is equivalent to control over the release, and is out of scope as an integrity attack. Kubernetes RBAC is the boundary. Decoding a release record is still **parsing** under §6.5, so a record that crashes or exhausts the reading process is in scope. This matters most for SDK hosts that list releases across namespaces.
 
 ---
 
@@ -460,25 +457,24 @@ Release records hold the rendered manifests and values for each revision. They a
 
 ## 12. Known non-guarantees
 
-These properties are **by design or long-standing**. They are listed here so they are not reported again as new findings. "Listed here" means "known and accepted", not "permanently refused". Changing them is a feature discussion, not a vulnerability report.
+These properties are **by design or long-standing**. They describe what Helm deliberately does not do. "Listed here" means "known and accepted", not "permanently refused". Changing them is a feature discussion, not a vulnerability report.
 
-| Property | Detail | Source |
-|---|---|---|
-| **Chart provenance is opt-in** | `--verify` defaults to **false** for `install`, `upgrade`, `pull`, `template` and dependency commands. This covers HTTP and OCI. Without `--verify`, a missing signature is not an error. Plugins differ deliberately: `helm plugin install --verify` defaults to **true**, because a plugin is code. Local-directory plugin installs are not verified. | ToB TM03 |
-| **`index.yaml` is not signed** | Indexes carry per-chart digests but no signature over the index. Whoever serves the index can point a chart download at a URL of their choice. Provenance still protects the chart *if* the operator verifies. | ToB TM01 |
-| **`Chart.lock` digests cover metadata, not content** | The lock digest is computed over the resolved dependency list (names, versions, repositories), not over the dependency archives. It detects drift in *what* was requested, not tampering with *what was downloaded*. | — |
-| **Transport security is the operator's choice** | Helm ships no default repositories. It uses plaintext HTTP if a repository URL says `http://`, uses plaintext OCI with `--plain-http`, and honours `--insecure-skip-tls-verify`. HTTP redirects follow Go's default policy, which allows cross-host redirects. Credentials are not forwarded across hosts (§6.5). | ToB TM02 |
-| **Index freshness is not checked** | A cached index can be arbitrarily old. Helm does not enforce a time-to-live. | ToB TM08 |
-| **Credentials at rest are protected by the OS** | `repositories.yaml` holds credentials in cleartext. The registry config is a Docker-style config file, which uses OS-native credential helpers when available and falls back to plaintext. Helm does not encrypt these files or check their permissions. | ToB TM04, TM05 |
-| **`lookup` is limited only by the operator's RBAC** | See §10.1. | ToB TM07 |
-| **Cluster responses are trusted as well-formed** | Helm parses what the API server returns without treating it as adversarial. Release records are the exception for parsing bounds (§10.5). | ToB TM10 |
-| **No repository allow or deny list** | Administrators cannot centrally restrict which repositories an operator may use. | ToB TM09 |
-| **No audit trail** | Helm does not durably record where a chart came from, its digest, or which subcharts were resolved. | ToB TM06 |
-| **Plugins are not sandboxed against their own author** | Subprocess plugins inherit the full environment, including `HELM_KUBETOKEN` and `KUBECONFIG`. Getter plugins also receive the repository credentials for the URL. Wasm plugins are limited in filesystem and network access but still receive the environment. See §7.2. | Assurance Case |
-| **Template rendering is not resource-bounded** | See §8.2. | — |
-| **Release records are encoded, not encrypted** | See §10.5. | — |
-| **CRDs are never upgraded or removed** | See §10.4. | — |
-| **DNS lookups from templates are opt-in** | `getHostByName` is disabled unless `--enable-dns` is passed. With it enabled, templates can make arbitrary DNS queries from the operator's network position. That is a deliberate operator choice. | CVE-2023-25165 |
+| Property | Detail |
+|---|---|
+| **Chart provenance is opt-in** | `--verify` defaults to **false** for `install`, `upgrade`, `pull`, `template` and dependency commands. This covers HTTP and OCI. Without `--verify`, a missing signature is not an error. Plugins differ deliberately: `helm plugin install --verify` defaults to **true**, because a plugin is code. Local-directory plugin installs are not verified. |
+| **`index.yaml` is not signed** | Indexes carry per-chart digests but no signature over the index. Whoever serves the index can point a chart download at a URL of their choice. Provenance still protects the chart *if* the operator verifies. |
+| **Transport security is the operator's choice** | Helm ships no default repositories. It uses plaintext HTTP if a repository URL says `http://`, uses plaintext OCI with `--plain-http`, and honours `--insecure-skip-tls-verify`. HTTP redirects follow Go's default policy, which allows cross-host redirects. Credentials are not forwarded across hosts (§6.4). |
+| **Index freshness is not checked** | A cached index can be arbitrarily old. Helm does not enforce a time-to-live. |
+| **Credentials at rest are protected by the OS** | `repositories.yaml` holds credentials in cleartext. The registry config is a Docker-style config file, which uses OS-native credential helpers when available and falls back to plaintext. Helm does not encrypt these files or check their permissions. |
+| **`lookup` is limited only by the operator's RBAC** | See §10.1. |
+| **Cluster responses are trusted as well-formed** | Helm parses what the API server returns without treating it as adversarial. Release records are the exception for parsing bounds (§10.5). |
+| **No repository allow or deny list** | Administrators cannot centrally restrict which repositories an operator may use. |
+| **No audit trail** | Helm does not durably record where a chart came from, its digest, or which subcharts were resolved. |
+| **Plugins are not sandboxed against their own author** | Subprocess plugins inherit the full environment, including `HELM_KUBETOKEN` and `KUBECONFIG`. Getter plugins also receive the repository credentials for the URL. Wasm plugins are limited in filesystem and network access but still receive the environment. See §7.2. |
+| **Template rendering is not resource-bounded** | See §8.2. |
+| **Release records are encoded, not encrypted** | See §10.5. |
+| **CRDs are never upgraded or removed** | See §10.4. |
+| **DNS lookups from templates are opt-in** | `getHostByName` is disabled unless `--enable-dns` is passed. With it enabled, templates can make arbitrary DNS queries from the operator's network position. That is a deliberate operator choice. |
 
 ---
 
@@ -496,19 +492,19 @@ A summary of where Helm's responsibility ends and the user's begins.
 
 ---
 
-## 14. Control families: change since 2020
+## 14. Control summary
 
-This updates the control analysis in the 2020 Trail of Bits threat model to the current position.
+How Helm addresses each security control family.
 
-| Control family | ToB 2020 | Now | Note |
-|---|---|---|---|
-| Access control / Authentication | Not applicable | Not applicable | Delegated to Kubernetes and to repositories and registries. |
-| Auditing and logging | Missing | Missing | No durable record of where a chart came from (§12). |
-| Configuration | Good | Good | Trust-widening flags (`--insecure-skip-tls-verify`, `--plain-http`, `--pass-credentials`) are explicit and off by default. |
-| Cryptography | Weak | Weak → Acceptable for plugins | Plugin signature verification is on by default. Chart provenance remains opt-in. Indexes remain unsigned. |
-| Data exposure | Good | Good | Release records encoded, not encrypted (§10.5). |
-| Data validation | Good | Good | Several path and metadata validation findings fixed (§6.1, §6.7). |
-| Denial of service | Not applicable | **In scope for parsing. Not bounded for rendering.** | Superseded. See §8. |
+| Control family | Position | Note |
+|---|---|---|
+| Access control / Authentication | Not applicable | Delegated to Kubernetes and to repositories and registries. |
+| Auditing and logging | Not provided | No durable record of where a chart came from (§12). |
+| Configuration | Provided | Trust-widening flags (`--insecure-skip-tls-verify`, `--plain-http`, `--pass-credentials`) are explicit and off by default. |
+| Cryptography | Partial | Plugin signature verification is on by default. Chart provenance remains opt-in. Indexes remain unsigned. |
+| Data exposure | Delegated | Release records encoded, not encrypted (§10.5). |
+| Data validation | Provided | Paths, names and metadata from untrusted content are validated (§6.1, §6.6). |
+| Denial of service | Partial | Bounded for parsing. Not bounded for rendering. See §8. |
 
 ---
 
@@ -517,13 +513,13 @@ This updates the control analysis in the 2020 Trail of Bits threat model to the 
 Decisions that would change triage outcomes and have not yet been made.
 
 1. **Uncatchable crashes during rendering.** §8.2 treats rendering resource use as out of scope. Should fatal runtime errors that cannot be recovered from, such as stack overflow reachable from chart templates, still be handled as vulnerabilities (and guarded at each recursive construct), given that no SDK caller can defend against them?
-2. **Ratify §8.2.** It moves rendering exhaustion out of scope, which partly reverses the direction the 2022 fuzzing work suggested (ADA-helm-22-03 fixed memory use in `engine.Render`).
+2. **Ratify §8.2.** It places rendering exhaustion out of scope.
 3. **Ownership check as a security control (§10.2).** Confirm that bypassing ownership checks without `--take-ownership` is a vulnerability.
 4. **Release storage integrity (§10.5).** Confirm that namespace write access is ceded to RBAC.
 5. **A coherent resource-limit story for the SDK.** Today each bound is a separate exported variable. A single documented, composable budget would help embedders.
-6. **Should chart `--verify` ever default to true?** The current default was inherited, not chosen. Low ecosystem signing rates are the obstacle.
-7. **Is `lookup` worth restricting?** Raised by ToB in 2020 and not revisited. An opt-out flag is cheap. An allowlist is not.
-8. **Signed indexes / Sigstore.** ToB TM01 is still open. Sigstore has changed the cost since 2020.
+6. **Should chart `--verify` ever default to true?** Most published charts are not signed, so a default of true would break most installs.
+7. **Is `lookup` worth restricting?** An opt-out flag is cheap. An allowlist is not.
+8. **Signed indexes / Sigstore.** Should Helm sign index files, or adopt Sigstore for charts?
 9. **Wasm plugin environment.** Should the Wasm runtime filter the environment, so that it can one day be documented as a boundary (§7.2)?
 
 ---
@@ -545,17 +541,15 @@ Severity, CVSS conventions and CWE selection belong to the security team's triag
 
 ---
 
-## 17. Prior art
+## 17. Related documents
 
-| Document | Date | Relationship to this model |
-|---|---|---|
-| [Cure53 Security Review (HLM-01)](https://github.com/helm/community/blob/main/security-audit/HLM-01-report.pdf) | Oct 2019 | Posture review of Helm 3. Source of the observation in §1. HLM-01-001 (symlink handling in `helm package`) is the basis for §9. |
-| [Helm Security Assurance Case v0.1.0](https://github.com/helm/community/blob/main/security-assurance-case/Helm%20Security%20Assurance%20Case%20v0.1.0.pdf) | Mar 2020 | Source of "adequate against moderate threats" (§2), Caveats 1 and 2 (§7.3, §7.4), and the plugin disclaimer (§7.2). |
-| [Trail of Bits Security Assessment](https://github.com/helm/community/blob/main/security-audit/Helm%20Final%20Report%202020.pdf) | Aug 2020 | Data-validation findings cited in §6. Its view that input memory limits are "not valid" is **superseded** by §8.1. |
-| [Trail of Bits Threat Model](https://github.com/helm/community/blob/main/security-audit/Helm%20Threat%20Model%202020.pdf) | Nov 2020 | Trust zones (§4.1). Findings TM01–TM10 form the backbone of §12. Control ratings updated in §14. |
-| [Ada Logics Fuzzing Audit](https://github.com/helm/community/blob/main/security-audit/FUZZING_AUDIT_2022.pdf) | 2022 | Fuzzers on OSS-Fuzz, several resource-exhaustion CVEs. Evidence base for §8.1. |
+Earlier security reviews of Helm, for background. This document stands on its own: it describes Helm's current behaviour and is not a record of past findings.
 
-Where this document contradicts a prior audit, the contradiction is deliberate and marked. Audits are point-in-time assessments, and the model should record where project practice has landed.
+- [Cure53 Security Review (HLM-01)](https://github.com/helm/community/blob/main/security-audit/HLM-01-report.pdf), 2019
+- [Helm Security Assurance Case v0.1.0](https://github.com/helm/community/blob/main/security-assurance-case/Helm%20Security%20Assurance%20Case%20v0.1.0.pdf), 2020
+- [Trail of Bits Security Assessment](https://github.com/helm/community/blob/main/security-audit/Helm%20Final%20Report%202020.pdf), 2020
+- [Trail of Bits Threat Model](https://github.com/helm/community/blob/main/security-audit/Helm%20Threat%20Model%202020.pdf), 2020
+- [Ada Logics Fuzzing Audit](https://github.com/helm/community/blob/main/security-audit/FUZZING_AUDIT_2022.pdf), 2022
 
 ---
 
@@ -576,9 +570,9 @@ Representative scenarios and how this model classifies them. **In scope** means 
 | A1 | Chart archive entry escapes the chart directory via `../`, an absolute path or a link | Chart author | B2 | **In scope** | §6.1 | — |
 | A2 | Plugin archive writes outside the plugin directory during install | Plugin author | B1/B2 | **In scope** | §6.1, §7.2 | — |
 | A3 | Requested `--verify` passes for an unsigned or tampered artifact | Repository operator / network | B1 | **In scope** | §6.3 | — |
-| A4 | Repository credentials sent to a different host after a redirect | Repository operator | B6 | **In scope** (unless `--pass-credentials`) | §6.5 | Avoid `--pass-credentials`. |
+| A4 | Repository credentials sent to a different host after a redirect | Repository operator | B6 | **In scope** (unless `--pass-credentials`) | §6.4 | Avoid `--pass-credentials`. |
 | A5 | Chart content makes Helm fetch a URL or read a local file | Chart author | B2 | **In scope** | §6.2 | — |
-| A6 | Crafted index, archive, schema or `--set` value exhausts memory or panics the parser | Chart author / repository operator | B1/B2 | **In scope** | §6.6, §8.1 | — |
+| A6 | Crafted index, archive, schema or `--set` value exhausts memory or panics the parser | Chart author / repository operator | B1/B2 | **In scope** | §6.5, §8.1 | — |
 | A7 | Crafted release record crashes a process that reads release history | Namespace writer | B7 | **In scope** (parsing) | §10.5 | Restrict write access to release storage. |
 | A8 | Chart template loops, recurses or builds huge output during rendering | Chart author | B2 | **Out of scope** (hardening); uncatchable crashes are an open question | §8.2 | Isolate renders. Set resource limits. |
 | A9 | Chart uses `lookup` to read Secrets and leaks them through rendered output | Chart author | B4 | **By design** | §10.1 | Scope credentials. Review rendered output. Enforce admission policy. |
@@ -593,8 +587,8 @@ Representative scenarios and how this model classifies them. **In scope** means 
 | A18 | Reader of the release namespace extracts secret values from release history | Namespace reader | B7 | **Out of scope** (Kubernetes RBAC) | §10.5 | Restrict Secret read access. Keep secrets out of values where possible. |
 | A19 | Writer of the release namespace alters a release record to change a later rollback | Namespace writer | B7 | **Out of scope** (proposed) | §10.5 | Restrict Secret write access. |
 | A20 | SDK host renders tenant A's chart with credentials that can reach tenant B | Embedder | — | **Out of scope** (embedder design) | §11 | Per-tenant credentials and render isolation. |
-| A21 | Chart metadata containing control characters reaches the terminal unescaped | Chart author | B2 | **In scope** | §6.7 | — |
-| A22 | Plugin name or command shadows a built-in Helm command | Plugin author | B5 | **In scope** | §6.7, §7.2 | — |
+| A21 | Chart metadata containing control characters reaches the terminal unescaped | Chart author | B2 | **In scope** | §6.6 | — |
+| A22 | Plugin name or command shadows a built-in Helm command | Plugin author | B5 | **In scope** | §6.6, §7.2 | — |
 | A23 | Template with `--enable-dns` sends DNS queries to exfiltrate data | Chart author | B2 | **By design** (operator opt-in) | §12 | Do not enable DNS for untrusted charts. |
 
 ## Appendix B: Entry points
