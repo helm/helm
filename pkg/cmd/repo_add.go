@@ -96,7 +96,9 @@ func newRepoAddCmd(out io.Writer) *cobra.Command {
 	f.StringVar(&o.caFile, "ca-file", "", "verify certificates of HTTPS-enabled servers using this CA bundle")
 	f.BoolVar(&o.insecureSkipTLSVerify, "insecure-skip-tls-verify", false, "skip tls certificate checks for the repository")
 	f.BoolVar(&o.allowDeprecatedRepos, "allow-deprecated-repos", false, "by default, this command will not allow adding official repos that have been permanently deleted. This disables that behavior")
-	f.BoolVar(&o.passCredentialsAll, "pass-credentials", false, "pass credentials to all domains")
+	f.BoolVar(&o.passCredentialsAll, "pass-credentials-all", false, "pass --username/--password credentials across all repositories")
+	f.BoolVar(&o.passCredentialsAll, "pass-credentials", false, "pass --username/--password credentials across all repositories")
+	f.MarkDeprecated("pass-credentials", "use --pass-credentials-all instead")
 	f.DurationVar(&o.timeout, "timeout", getter.DefaultHTTPTimeout*time.Second, "time to wait for the index file download to complete")
 
 	return cmd
