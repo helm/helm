@@ -96,6 +96,8 @@ Operators often install charts from publishers they trust. Helm still treats the
 
 ### 4.1 Trust zones
 
+These zones are carried forward from the 2020 Trail of Bits threat model.
+
 | Zone | Contains |
 |---|---|
 | **Z1: Content sources** | Chart repositories (HTTP), OCI registries, plugin sources (HTTP, OCI, VCS). |
@@ -318,6 +320,8 @@ Resource exhaustion is the largest single category of incoming reports, and the 
 
 Unbounded memory growth or unrecoverable crashes while *parsing* untrusted input are in scope (§6.5). This is not because a CLI crash matters much. It is because `pkg/` is used as an SDK by long-lived, multi-tenant processes, where an uncapped allocation is a denial of service against unrelated tenants (§11).
 
+This position **supersedes** the 2020 Trail of Bits assessment, which held that memory limits on Helm inputs were "not valid" because Helm releases and Kubernetes deployments vary so widely, and the 2020 threat model's "Denial of Service: Not Applicable" control rating. Since then the project has implemented limits and made them tunable rather than leaving them out.
+
 **The test is "is it bounded?", not "does it still crash?"**
 
 > The operator is responsible for providing a sufficiently resourced environment. Helm is responsible for preventing unconstrained resource usage.
@@ -386,7 +390,7 @@ Charts do not only create resources. They can read and affect what is already in
 
 ### 10.1 Charts can read existing cluster resources (`lookup`)
 
-`lookup` gives template code a dynamic client under the operator's credentials. A chart can read **any object the operator can read**, including Secrets in other namespaces. There is no allowlist and no prompt. This is by design.
+`lookup` gives template code a dynamic client under the operator's credentials. A chart can read **any object the operator can read**, including Secrets in other namespaces. There is no allowlist and no prompt. This is by design (ToB 2020 TM07, accepted).
 
 Whether `lookup` talks to the cluster depends on the mode:
 
@@ -459,22 +463,22 @@ Release records hold the rendered manifests and values for each revision. They a
 
 These properties are **by design or long-standing**. They describe what Helm deliberately does not do. "Listed here" means "known and accepted", not "permanently refused". Changing them is a feature discussion, not a vulnerability report.
 
-| Property | Detail |
-|---|---|
-| **Chart provenance is opt-in** | `--verify` defaults to **false** for `install`, `upgrade`, `pull`, `template` and dependency commands. This covers HTTP and OCI. Without `--verify`, a missing signature is not an error. Plugins differ deliberately: `helm plugin install --verify` defaults to **true**, because a plugin is code. Local-directory plugin installs are not verified. |
-| **`index.yaml` is not signed** | Indexes carry per-chart digests but no signature over the index. Whoever serves the index can point a chart download at a URL of their choice. Provenance still protects the chart *if* the operator verifies. |
-| **Transport security is the operator's choice** | Helm ships no default repositories. It uses plaintext HTTP if a repository URL says `http://`, uses plaintext OCI with `--plain-http`, and honours `--insecure-skip-tls-verify`. HTTP redirects follow Go's default policy, which allows cross-host redirects. Credentials are not forwarded across hosts (§6.4). |
-| **Index freshness is not checked** | A cached index can be arbitrarily old. Helm does not enforce a time-to-live. |
-| **Credentials at rest are protected by the OS** | `repositories.yaml` holds credentials in cleartext. The registry config is a Docker-style config file, which uses OS-native credential helpers when available and falls back to plaintext. Helm does not encrypt these files or check their permissions. |
-| **`lookup` is limited only by the operator's RBAC** | See §10.1. |
-| **Cluster responses are trusted as well-formed** | Helm parses what the API server returns without treating it as adversarial. Release records are the exception for parsing bounds (§10.5). |
-| **No repository allow or deny list** | Administrators cannot centrally restrict which repositories an operator may use. |
-| **No audit trail** | Helm does not durably record where a chart came from, its digest, or which subcharts were resolved. |
-| **Plugins are not sandboxed against their own author** | Subprocess plugins inherit the full environment, including `HELM_KUBETOKEN` and `KUBECONFIG`. Getter plugins also receive the repository credentials for the URL. Wasm plugins are limited in filesystem and network access but still receive the environment. See §7.2. |
-| **Template rendering is not resource-bounded** | See §8.2. |
-| **Release records are encoded, not encrypted** | See §10.5. |
-| **CRDs are never upgraded or removed** | See §10.4. |
-| **DNS lookups from templates are opt-in** | `getHostByName` is disabled unless `--enable-dns` is passed. With it enabled, templates can make arbitrary DNS queries from the operator's network position. That is a deliberate operator choice. |
+| Property | Detail | ToB 2020 |
+|---|---|---|
+| **Chart provenance is opt-in** | `--verify` defaults to **false** for `install`, `upgrade`, `pull`, `template` and dependency commands. This covers HTTP and OCI. Without `--verify`, a missing signature is not an error. Plugins differ deliberately: `helm plugin install --verify` defaults to **true**, because a plugin is code. Local-directory plugin installs are not verified. | ToB TM03 |
+| **`index.yaml` is not signed** | Indexes carry per-chart digests but no signature over the index. Whoever serves the index can point a chart download at a URL of their choice. Provenance still protects the chart *if* the operator verifies. | ToB TM01 |
+| **Transport security is the operator's choice** | Helm ships no default repositories. It uses plaintext HTTP if a repository URL says `http://`, uses plaintext OCI with `--plain-http`, and honours `--insecure-skip-tls-verify`. HTTP redirects follow Go's default policy, which allows cross-host redirects. Credentials are not forwarded across hosts (§6.4). | ToB TM02 |
+| **Index freshness is not checked** | A cached index can be arbitrarily old. Helm does not enforce a time-to-live. | ToB TM08 |
+| **Credentials at rest are protected by the OS** | `repositories.yaml` holds credentials in cleartext. The registry config is a Docker-style config file, which uses OS-native credential helpers when available and falls back to plaintext. Helm does not encrypt these files or check their permissions. | ToB TM04, TM05 |
+| **`lookup` is limited only by the operator's RBAC** | See §10.1. | ToB TM07 |
+| **Cluster responses are trusted as well-formed** | Helm parses what the API server returns without treating it as adversarial. Release records are the exception for parsing bounds (§10.5). | ToB TM10 |
+| **No repository allow or deny list** | Administrators cannot centrally restrict which repositories an operator may use. | ToB TM09 |
+| **No audit trail** | Helm does not durably record where a chart came from, its digest, or which subcharts were resolved. | ToB TM06 |
+| **Plugins are not sandboxed against their own author** | Subprocess plugins inherit the full environment, including `HELM_KUBETOKEN` and `KUBECONFIG`. Getter plugins also receive the repository credentials for the URL. Wasm plugins are limited in filesystem and network access but still receive the environment. See §7.2. | — |
+| **Template rendering is not resource-bounded** | See §8.2. | — |
+| **Release records are encoded, not encrypted** | See §10.5. | — |
+| **CRDs are never upgraded or removed** | See §10.4. | — |
+| **DNS lookups from templates are opt-in** | `getHostByName` is disabled unless `--enable-dns` is passed. With it enabled, templates can make arbitrary DNS queries from the operator's network position. That is a deliberate operator choice. | — |
 
 ---
 
@@ -494,17 +498,17 @@ A summary of where Helm's responsibility ends and the user's begins.
 
 ## 14. Control summary
 
-How Helm addresses each security control family.
+How Helm addresses each security control family, compared with the ratings in the 2020 Trail of Bits threat model.
 
-| Control family | Position | Note |
-|---|---|---|
-| Access control / Authentication | Not applicable | Delegated to Kubernetes and to repositories and registries. |
-| Auditing and logging | Not provided | No durable record of where a chart came from (§12). |
-| Configuration | Provided | Trust-widening flags (`--insecure-skip-tls-verify`, `--plain-http`, `--pass-credentials`) are explicit and off by default. |
-| Cryptography | Partial | Plugin signature verification is on by default. Chart provenance remains opt-in. Indexes remain unsigned. |
-| Data exposure | Delegated | Release records encoded, not encrypted (§10.5). |
-| Data validation | Provided | Paths, names and metadata from untrusted content are validated (§6.1, §6.6). |
-| Denial of service | Partial | Bounded for parsing. Not bounded for rendering. See §8. |
+| Control family | ToB 2020 | Now | Note |
+|---|---|---|---|
+| Access control / Authentication | Not applicable | Not applicable | Delegated to Kubernetes and to repositories and registries. |
+| Auditing and logging | Missing | Not provided | No durable record of where a chart came from (§12). |
+| Configuration | Good | Provided | Trust-widening flags (`--insecure-skip-tls-verify`, `--plain-http`, `--pass-credentials`) are explicit and off by default. |
+| Cryptography | Weak | Partial | Plugin signature verification is on by default. Chart provenance remains opt-in. Indexes remain unsigned. |
+| Data exposure | Good | Delegated | Release records encoded, not encrypted (§10.5). |
+| Data validation | Good | Provided | Paths, names and metadata from untrusted content are validated (§6.1, §6.6). |
+| Denial of service | Not applicable | Partial | Bounded for parsing. Not bounded for rendering. Supersedes the 2020 rating; see §8.1. |
 
 ---
 
@@ -518,8 +522,8 @@ Decisions that would change triage outcomes and have not yet been made.
 4. **Release storage integrity (§10.5).** Confirm that namespace write access is ceded to RBAC.
 5. **A coherent resource-limit story for the SDK.** Today each bound is a separate exported variable. A single documented, composable budget would help embedders.
 6. **Should chart `--verify` ever default to true?** Most published charts are not signed, so a default of true would break most installs.
-7. **Is `lookup` worth restricting?** An opt-out flag is cheap. An allowlist is not.
-8. **Signed indexes / Sigstore.** Should Helm sign index files, or adopt Sigstore for charts?
+7. **Is `lookup` worth restricting?** Raised as ToB 2020 TM07 and not revisited since. An opt-out flag is cheap. An allowlist is not.
+8. **Signed indexes / Sigstore.** Should Helm sign index files, or adopt Sigstore for charts? ToB 2020 TM01 remains open, and Sigstore has changed the cost since then.
 9. **Wasm plugin environment.** Should the Wasm runtime filter the environment, so that it can one day be documented as a boundary (§7.2)?
 
 ---
@@ -547,8 +551,8 @@ Earlier security reviews of Helm, for background. This document stands on its ow
 
 - [Cure53 Security Review (HLM-01)](https://github.com/helm/community/blob/main/security-audit/HLM-01-report.pdf), 2019
 - [Helm Security Assurance Case v0.1.0](https://github.com/helm/community/blob/main/security-assurance-case/Helm%20Security%20Assurance%20Case%20v0.1.0.pdf), 2020
-- [Trail of Bits Security Assessment](https://github.com/helm/community/blob/main/security-audit/Helm%20Final%20Report%202020.pdf), 2020
-- [Trail of Bits Threat Model](https://github.com/helm/community/blob/main/security-audit/Helm%20Threat%20Model%202020.pdf), 2020
+- [Trail of Bits Security Assessment](https://github.com/helm/community/blob/main/security-audit/Helm%20Final%20Report%202020.pdf), 2020. Its view that input memory limits are "not valid" is superseded by §8.1.
+- [Trail of Bits Threat Model](https://github.com/helm/community/blob/main/security-audit/Helm%20Threat%20Model%202020.pdf), 2020. Source of the trust zones (§4.1). Its findings TM01–TM10 are mapped in §12, and its control ratings are compared in §14.
 - [Ada Logics Fuzzing Audit](https://github.com/helm/community/blob/main/security-audit/FUZZING_AUDIT_2022.pdf), 2022
 
 ---
