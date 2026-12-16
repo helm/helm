@@ -53,6 +53,7 @@ type Package struct {
 	KeyFile               string
 	CaFile                string
 	InsecureSkipTLSverify bool
+	PassCredentialsAll    bool // --pass-credentials-all
 }
 
 // NewPackage creates a new Package object with the given configuration.

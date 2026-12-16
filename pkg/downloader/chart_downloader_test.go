@@ -18,6 +18,7 @@ package downloader
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"helm.sh/helm/v3/internal/test/ensure"
@@ -312,6 +313,47 @@ func TestDownloadTo_VerifyLater(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dest, cname+".prov")); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestDownloadTo_VerifyAlways_MissingProv(t *testing.T) {
+	ensure.HelmHome(t)
+
+	srv, err := repotest.NewTempServerWithCleanup(t, "testdata/local-subchart-0.1.0.tgz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Stop()
+	if err := srv.CreateIndex(); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.LinkIndices(); err != nil {
+		t.Fatal(err)
+	}
+
+	dest := t.TempDir()
+
+	repoFile := filepath.Join(srv.Root(), "repositories.yaml")
+	repoCache := srv.Root()
+
+	c := ChartDownloader{
+		Out:              os.Stderr,
+		Verify:           VerifyAlways,
+		Keyring:          "testdata/helm-test-key.pub",
+		RepositoryConfig: repoFile,
+		RepositoryCache:  repoCache,
+		Getters: getter.All(&cli.EnvSettings{
+			RepositoryConfig: repoFile,
+			RepositoryCache:  repoCache,
+		}),
+	}
+
+	_, _, err = c.DownloadTo("test/local-subchart", "0.1.0", dest)
+	if err == nil {
+		t.Fatal("expected error when provenance file is missing, got nil")
+	}
+	if got := err.Error(); !strings.Contains(got, "failed to fetch provenance") {
+		t.Fatalf("expected error to contain 'failed to fetch provenance', got: %s", got)
 	}
 }
 

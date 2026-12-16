@@ -50,6 +50,19 @@ type Entry struct {
 	PassCredentialsAll    bool   `json:"pass_credentials_all"`
 }
 
+// MaxIndexGetSize is the maximum size of a repository index.yaml that will be
+// downloaded. Guarding the index parse path against a malicious or
+// misbehaving remote repository.
+//
+// Parsing an index allocates substantially more memory than the document
+// occupies on the wire: on the order of 30-40x for YAML
+//
+// The default is chosen to provide an upper bound that is practically unreachable by legitimate repositories.
+// It is not intended to fit a particular memory budget for a given index.
+//
+// Also see MaxIndexEntries for the limit on the number of entries in the index.
+var MaxIndexGetSize uint64 = 100 * 1024 * 1024 // 100 MiB
+
 // ChartRepository represents a chart repository
 type ChartRepository struct {
 	Config     *Entry
@@ -126,6 +139,7 @@ func (r *ChartRepository) DownloadIndexFile() (string, error) {
 		getter.WithTLSClientConfig(r.Config.CertFile, r.Config.KeyFile, r.Config.CAFile),
 		getter.WithBasicAuth(r.Config.Username, r.Config.Password),
 		getter.WithPassCredentialsAll(r.Config.PassCredentialsAll),
+		getter.WithMaxResponseBodySize(MaxIndexGetSize),
 	)
 	if err != nil {
 		return "", err

@@ -133,4 +133,41 @@ func addDependencySubcommandFlags(f *pflag.FlagSet, client *action.Dependency) {
 	f.BoolVar(&client.InsecureSkipTLSverify, "insecure-skip-tls-verify", false, "skip tls certificate checks for the chart download")
 	f.BoolVar(&client.PlainHTTP, "plain-http", false, "use insecure HTTP connections for the chart download")
 	f.StringVar(&client.CaFile, "ca-file", "", "verify certificates of HTTPS-enabled servers using this CA bundle")
+	f.BoolVar(&client.PassCredentialsAll, "pass-credentials-all", false, "pass --username/--password credentials across all registries")
+}
+
+// Warnings shared by the commands that resolve chart dependencies from chart metadata
+// (`helm dependency update|build`, `helm package --dependency-update`). The registries
+// those dependencies name are chosen by the chart, which may be untrusted, so
+// --username/--password are not offered to them unless --pass-credentials-all is given.
+const (
+	warnCliCredentialsIgnored = "--username/--password are ignored for chart dependencies. " +
+		"In order to prevent credential disclosure to chart supplied registies. " +
+		"Authenticate to specific registries with `helm registry login <host>`. " +
+		"--pass-credentials-all overrides this behavior (use with caution; unsafe with untrusted charts)."
+
+	warnCliCredentialsPassAll = "--pass-credentials-all sends --username/--password credentials to every registry named by the chart's dependencies. " +
+		"Only use --pass-credentials-all with trusted charts: a malicious chart may direct credentials to an attacker controlled registry. " +
+		"Prefer authenticating to registries via configuration (`helm registry login <host>`, `helm repo add <name> <url>`)."
+)
+
+// warnCliCredentials logs the warning for --username/--password used while resolving chart
+// dependencies, as modified by --pass-credentials-all:
+//
+//   - false: the credentials are ignored for dependency registries
+//   - true: the user has overridden Helm's scoping, so the credentials go to every dependency registry
+func warnCliCredentials(passCredentialsAll bool) {
+	if passCredentialsAll {
+		warning("%s", warnCliCredentialsPassAll)
+		return
+	}
+	warning("%s", warnCliCredentialsIgnored)
+}
+
+// warnDependencyCliCredentials warns about --username/--password on `helm dependency update|build`.
+func warnDependencyCliCredentials(username, password string, passCredentialsAll bool) {
+	if username == "" && password == "" {
+		return
+	}
+	warnCliCredentials(passCredentialsAll)
 }

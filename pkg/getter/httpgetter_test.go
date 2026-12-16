@@ -16,6 +16,7 @@ limitations under the License.
 package getter
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"net/http"
@@ -536,6 +537,91 @@ func TestHTTPGetterTarDownload(t *testing.T) {
 	if mimeType != expectedMimeType {
 		t.Fatalf("Expected response with MIME type %s, but got %s", expectedMimeType, mimeType)
 	}
+}
+
+func TestHTTPGetterMaxResponseBodySize(t *testing.T) {
+	body := bytes.Repeat([]byte("A"), 1024)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Write(body)
+	}))
+	defer srv.Close()
+
+	t.Run("body over limit is rejected", func(t *testing.T) {
+		g, err := NewHTTPGetter(WithURL(srv.URL), WithMaxResponseBodySize(512))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		_, err = g.Get(srv.URL)
+		if err == nil || !strings.Contains(err.Error(), "exceeds maximum allowed size") {
+			t.Fatalf("expected a maximum size error, got %v", err)
+		}
+	})
+
+	t.Run("body at limit succeeds with contents intact", func(t *testing.T) {
+		g, err := NewHTTPGetter(WithURL(srv.URL), WithMaxResponseBodySize(uint64(len(body))))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		data, err := g.Get(srv.URL)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !bytes.Equal(body, data.Bytes()) {
+			t.Error("response body was altered")
+		}
+	})
+
+	t.Run("zero limit disables the cap", func(t *testing.T) {
+		g, err := NewHTTPGetter(WithURL(srv.URL), WithMaxResponseBodySize(0))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		data, err := g.Get(srv.URL)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !bytes.Equal(body, data.Bytes()) {
+			t.Error("response body was altered")
+		}
+	})
+
+	t.Run("default limit is applied via Getters/All", func(t *testing.T) {
+		g, err := All(cli.New()).ByScheme("http")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := g.(*HTTPGetter).opts.maxResponseSize; got != DefaultMaxHTTPResponseSize {
+			t.Fatalf("default limit not applied: got %d, want %d", got, DefaultMaxHTTPResponseSize)
+		}
+
+		// Override the inherited default with a small per-call limit to avoid
+		// allocating gigabytes; the override must win over the default.
+		_, err = g.Get(srv.URL, WithURL(srv.URL), WithMaxResponseBodySize(512))
+		if err == nil || !strings.Contains(err.Error(), "exceeds maximum allowed size") {
+			t.Fatalf("expected a maximum size error, got %v", err)
+		}
+	})
+
+	// The default must be read when a getter is constructed, not captured when
+	// the package initialises, or changing it would have no effect.
+	t.Run("changing DefaultMaxHTTPResponseSize takes effect", func(t *testing.T) {
+		orig := DefaultMaxHTTPResponseSize
+		DefaultMaxHTTPResponseSize = 512
+		t.Cleanup(func() { DefaultMaxHTTPResponseSize = orig })
+
+		g, err := All(cli.New()).ByScheme("http")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		_, err = g.Get(srv.URL, WithURL(srv.URL))
+		if err == nil || !strings.Contains(err.Error(), "exceeds maximum allowed size") {
+			t.Fatalf("expected a maximum size error, got %v", err)
+		}
+	})
 }
 
 func TestHttpClientInsecureSkipVerify(t *testing.T) {
