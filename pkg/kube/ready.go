@@ -24,14 +24,15 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
-	apiextv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
-	apiextv1beta1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1beta1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/cli-runtime/pkg/resource"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/scheme"
+
+	v1 "k8s.io/apiextensions-api/pkg/apis/apiextensions/v1"
+	"k8s.io/apiextensions-api/pkg/apis/apiextensions/v1beta1"
 
 	deploymentutil "helm.sh/helm/v4/internal/third_party/k8s.io/kubernetes/deployment/util"
 )
@@ -139,22 +140,22 @@ func (c *ReadyChecker) IsReady(ctx context.Context, v *resource.Info) (bool, err
 		if !c.daemonSetReady(ds) {
 			return false, nil
 		}
-	case *apiextv1beta1.CustomResourceDefinition:
+	case *v1beta1.CustomResourceDefinition:
 		if err := v.Get(); err != nil {
 			return false, err
 		}
-		crd := &apiextv1beta1.CustomResourceDefinition{}
+		crd := &v1beta1.CustomResourceDefinition{}
 		if err := scheme.Scheme.Convert(v.Object, crd, nil); err != nil {
 			return false, err
 		}
 		if !c.crdBetaReady(*crd) {
 			return false, nil
 		}
-	case *apiextv1.CustomResourceDefinition:
+	case *v1.CustomResourceDefinition:
 		if err := v.Get(); err != nil {
 			return false, err
 		}
-		crd := &apiextv1.CustomResourceDefinition{}
+		crd := &v1.CustomResourceDefinition{}
 		if err := scheme.Scheme.Convert(v.Object, crd, nil); err != nil {
 			return false, err
 		}
@@ -339,15 +340,15 @@ func (c *ReadyChecker) daemonSetReady(ds *appsv1.DaemonSet) bool {
 // Because the v1 extensions API is not available on all supported k8s versions
 // yet and because Go doesn't support generics, we need to have a duplicate
 // function to support the v1beta1 types
-func (c *ReadyChecker) crdBetaReady(crd apiextv1beta1.CustomResourceDefinition) bool {
+func (c *ReadyChecker) crdBetaReady(crd v1beta1.CustomResourceDefinition) bool {
 	for _, cond := range crd.Status.Conditions {
 		switch cond.Type {
-		case apiextv1beta1.Established:
-			if cond.Status == apiextv1beta1.ConditionTrue {
+		case v1beta1.Established:
+			if cond.Status == v1beta1.ConditionTrue {
 				return true
 			}
-		case apiextv1beta1.NamesAccepted:
-			if cond.Status == apiextv1beta1.ConditionFalse {
+		case v1beta1.NamesAccepted:
+			if cond.Status == v1beta1.ConditionFalse {
 				// This indicates a naming conflict, but it's probably not the
 				// job of this function to fail because of that. Instead,
 				// we treat it as a success, since the process should be able to
@@ -361,15 +362,15 @@ func (c *ReadyChecker) crdBetaReady(crd apiextv1beta1.CustomResourceDefinition) 
 	return false
 }
 
-func (c *ReadyChecker) crdReady(crd apiextv1.CustomResourceDefinition) bool {
+func (c *ReadyChecker) crdReady(crd v1.CustomResourceDefinition) bool {
 	for _, cond := range crd.Status.Conditions {
 		switch cond.Type {
-		case apiextv1.Established:
-			if cond.Status == apiextv1.ConditionTrue {
+		case v1.Established:
+			if cond.Status == v1.ConditionTrue {
 				return true
 			}
-		case apiextv1.NamesAccepted:
-			if cond.Status == apiextv1.ConditionFalse {
+		case v1.NamesAccepted:
+			if cond.Status == v1.ConditionFalse {
 				// This indicates a naming conflict, but it's probably not the
 				// job of this function to fail because of that. Instead,
 				// we treat it as a success, since the process should be able to
