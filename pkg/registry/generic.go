@@ -38,8 +38,6 @@ type GenericClient struct {
 	debug              bool
 	enableCache        bool
 	credentialsFile    string
-	username           string
-	password           string
 	out                io.Writer
 	authorizer         *auth.Client
 	registryAuthorizer RemoteClient
@@ -72,8 +70,6 @@ func NewGenericClient(client *Client) *GenericClient {
 		debug:              client.debug,
 		enableCache:        client.enableCache,
 		credentialsFile:    client.credentialsFile,
-		username:           client.username,
-		password:           client.password,
 		out:                client.out,
 		authorizer:         client.authorizer,
 		registryAuthorizer: client.registryAuthorizer,
