@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 	"unicode/utf8"
 
@@ -104,12 +105,31 @@ func (r *Rollback) Run(name string) error {
 
 	r.cfg.Logger().Debug("performing rollback", "name", name)
 	if _, err := r.performRollback(currentRelease, targetRelease, serverSideApply); err != nil {
+		// Some failure paths return before recording a final status. Mark the
+		// release failed so it does not stay pending and block later operations.
+		if !isDryRun(r.DryRunStrategy) && targetRelease.Info.Status.IsPending() {
+			r.cfg.Logger().Warn(
+				"rollback failed",
+				slog.String("name", targetRelease.Name),
+				slog.Int("revision", targetRelease.Version),
+				slog.Any("error", err),
+			)
+			targetRelease.SetStatus(common.StatusFailed, fmt.Sprintf("Rollback %q failed: %s", targetRelease.Name, err))
+			r.cfg.recordRelease(targetRelease)
+		}
 		return err
 	}
 
 	if !isDryRun(r.DryRunStrategy) {
 		r.cfg.Logger().Debug("updating status for rolled back release", "name", name)
 		if err := r.cfg.Releases.Update(targetRelease); err != nil {
+			r.cfg.Logger().Error(
+				"failed to record the release",
+				slog.String("name", targetRelease.Name),
+				slog.Int("revision", targetRelease.Version),
+				slog.String("status", targetRelease.Info.Status.String()),
+				slog.Any("error", err),
+			)
 			return err
 		}
 	}

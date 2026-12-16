@@ -19,6 +19,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -101,8 +102,17 @@ func (g *HTTPGetter) get(href string, opts getterOptions) (*bytes.Buffer, error)
 	}
 
 	buf := bytes.NewBuffer(nil)
-	_, err = io.Copy(buf, resp.Body)
-	return buf, err
+	body := resp.Body
+	if opts.maxResponseSize > 0 {
+		body = newMaxResponseBytesReader(resp.Body, opts.maxResponseSize)
+	}
+	if _, err = io.Copy(buf, body); err != nil {
+		if _, ok := errors.AsType[*maxResponseBytesError](err); ok {
+			return nil, fmt.Errorf("response body from %s exceeds maximum allowed size of %d bytes", href, opts.maxResponseSize)
+		}
+		return nil, err
+	}
+	return buf, nil
 }
 
 // NewHTTPGetter constructs a valid http/https client as a Getter
