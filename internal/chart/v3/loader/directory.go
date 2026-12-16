@@ -43,10 +43,10 @@ func (l DirLoader) Load() (*chart.Chart, error) {
 //
 // This loads charts only from directories.
 func LoadDir(dir string) (*chart.Chart, error) {
-	return loadDir(dir, archive.MaxDecompressedChartSize)
+	return loadDir(dir, archive.MaxDecompressedChartSize, archive.MaxChartTarEntryCount)
 }
 
-func loadDir(dir string, budget int64) (*chart.Chart, error) {
+func loadDir(dir string, budgetSize int64, budgetEntries int) (*chart.Chart, error) {
 	topdir, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, err
@@ -68,7 +68,7 @@ func loadDir(dir string, budget int64) (*chart.Chart, error) {
 
 	files := []*archive.BufferedFile{}
 	topdir += string(filepath.Separator)
-	budgetReader := archive.NewBudgetedReader(budget)
+	budgetReader := archive.NewBudgetedReader(budgetSize, budgetEntries)
 
 	walk := func(name string, fi os.FileInfo, err error) error {
 		n := strings.TrimPrefix(name, topdir)
@@ -119,5 +119,8 @@ func loadDir(dir string, budget int64) (*chart.Chart, error) {
 		return c, err
 	}
 
-	return LoadFiles(files)
+	// Hand the same budget to the subchart archives under charts/, so
+	// MaxDecompressedChartSize covers the directory and its subcharts together
+	// rather than restarting at the charts/ boundary.
+	return loadFiles(files, 0, budgetReader)
 }
