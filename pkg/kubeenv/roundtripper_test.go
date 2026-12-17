@@ -19,8 +19,10 @@ package kubeenv
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -158,4 +160,77 @@ func (e *errReader) Read(_ []byte) (int, error) {
 
 func (e *errReader) Close() error {
 	return nil
+}
+
+func TestRetryingRoundTripper_ReplaysRequestBody(t *testing.T) {
+	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
+		for _, message := range []string{"etcdserver: leader changed", "raft proposal dropped"} {
+			t.Run(method+"/"+message, func(t *testing.T) {
+				const payload = `{"metadata":{"name":"example"}}`
+				bodies := make(chan string, 2)
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					body, err := io.ReadAll(r.Body)
+					assert.NoError(t, err)
+					bodies <- string(body)
+					w.Header().Set("Content-Type", "application/json")
+					if len(bodies) == 1 {
+						w.Header().Set("Connection", "close")
+						w.WriteHeader(http.StatusInternalServerError)
+						assert.NoError(t, json.NewEncoder(w).Encode(kubernetesError{Code: 500, Message: message}))
+						return
+					}
+					w.WriteHeader(http.StatusOK)
+				}))
+				defer server.Close()
+
+				client := server.Client()
+				client.Transport = &RetryingRoundTripper{Wrapped: client.Transport}
+				req, err := http.NewRequestWithContext(t.Context(), method, server.URL, strings.NewReader(payload))
+				require.NoError(t, err)
+
+				resp, err := client.Do(req)
+				require.NoError(t, err)
+				defer resp.Body.Close()
+				assert.Equal(t, http.StatusOK, resp.StatusCode)
+				require.Len(t, bodies, 2)
+				assert.JSONEq(t, payload, <-bodies)
+				assert.JSONEq(t, payload, <-bodies)
+			})
+		}
+	}
+}
+
+func TestRetryingRoundTripper_UnreplayableBody(t *testing.T) {
+	for _, failGetBody := range []bool{false, true} {
+		t.Run(fmt.Sprintf("GetBody error=%t", failGetBody), func(t *testing.T) {
+			const responseBody = `{"message":"etcdserver: leader changed","code":500}`
+			wrapped := &fakeRoundTripper{
+				resp: newRespWithBody(http.StatusInternalServerError, "application/json", responseBody),
+			}
+			rt := &RetryingRoundTripper{Wrapped: wrapped}
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://example.com", io.NopCloser(strings.NewReader("payload")))
+			require.NoError(t, err)
+			getBodyErr := errors.New("cannot reopen body")
+			if failGetBody {
+				req.GetBody = func() (io.ReadCloser, error) {
+					return nil, getBodyErr
+				}
+			}
+
+			resp, err := rt.RoundTrip(req)
+			assert.Equal(t, 1, wrapped.calls)
+			if failGetBody {
+				require.ErrorIs(t, err, getBodyErr)
+				assert.Nil(t, resp)
+				return
+			}
+			require.NoError(t, err)
+			require.NotNil(t, resp)
+			defer resp.Body.Close()
+			assert.Equal(t, http.StatusInternalServerError, resp.StatusCode)
+			body, err := io.ReadAll(resp.Body)
+			require.NoError(t, err)
+			assert.JSONEq(t, responseBody, string(body))
+		})
+	}
 }
