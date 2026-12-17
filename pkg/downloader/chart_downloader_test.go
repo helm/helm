@@ -18,6 +18,7 @@ package downloader
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -524,6 +525,55 @@ func TestDownloadToCacheContentDigest(t *testing.T) {
 			got, err := os.ReadFile(pth)
 			require.NoError(t, err)
 			assert.Equal(t, tc.wantCached, got)
+		})
+	}
+}
+
+// The digest in an OCI reference names the manifest, not the chart archive
+// that ends up in the content cache.
+func TestDownloadToCacheOCIDigest(t *testing.T) {
+	dir := t.TempDir()
+	chartData, err := os.ReadFile("../cmd/testdata/testcharts/oci-dependent-chart-0.1.0.tgz")
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "oci-dependent-chart-0.1.0.tgz"), chartData, 0o644))
+
+	ociSrv, err := repotest.NewOCIServer(t, dir)
+	require.NoError(t, err)
+	pushed := ociSrv.RunWithReturn(t).PushedChart
+	repo := fmt.Sprintf("oci://%s/u/ocitestuser/oci-dependent-chart", ociSrv.RegistryURL)
+	// A valid digest that doesn't name the pushed manifest.
+	wrongDigest := pushed.Chart.Digest
+
+	tests := []struct {
+		name    string
+		ref     string
+		wantErr string
+	}{
+		{name: "tag and digest", ref: repo + ":0.1.0@" + pushed.Manifest.Digest},
+		{name: "digest only", ref: repo + "@" + pushed.Manifest.Digest},
+		{name: "tag and wrong digest", ref: repo + ":0.1.0@" + wrongDigest, wantErr: "digest mismatch"},
+		{name: "wrong digest only", ref: repo + "@" + wrongDigest, wantErr: "not found"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := ChartDownloader{
+				Out:            os.Stderr,
+				Getters:        getter.All(cli.New()),
+				Options:        []getter.Option{getter.WithRegistryClient(ociSrv.Client)},
+				RegistryClient: ociSrv.Client,
+				Cache:          &DiskCache{Root: t.TempDir()},
+			}
+
+			pth, _, err := c.DownloadToCache(tt.ref, "")
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+
+			got, err := os.ReadFile(pth)
+			require.NoError(t, err)
+			assert.Equal(t, pushed.Chart.Digest, fmt.Sprintf("sha256:%x", sha256.Sum256(got)))
 		})
 	}
 }
