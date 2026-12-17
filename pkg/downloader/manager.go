@@ -661,13 +661,14 @@ func (m *Manager) UpdateRepositories() error {
 	return nil
 }
 
-// Filter out duplicate repos by URL, including those with trailing slashes.
+// Filter out duplicate updates for the same repository cache and URL.
 func dedupeRepos(repos []*repo.Entry) []*repo.Entry {
-	seen := make(map[string]*repo.Entry)
+	type repoKey struct{ name, url string }
+	seen := make(map[repoKey]*repo.Entry)
 	for _, r := range repos {
-		// Normalize URL by removing trailing slashes.
-		seenURL := strings.TrimSuffix(r.URL, "/")
-		seen[seenURL] = r
+		// Each repository name has its own cached index.
+		key := repoKey{name: r.Name, url: strings.TrimSuffix(r.URL, "/")}
+		seen[key] = r
 	}
 	var unique []*repo.Entry
 	for _, r := range seen {
@@ -678,6 +679,7 @@ func dedupeRepos(repos []*repo.Entry) []*repo.Entry {
 
 func (m *Manager) parallelRepoUpdate(repos []*repo.Entry) error {
 	var wg sync.WaitGroup
+	var writeMutex sync.Mutex
 
 	localRepos := dedupeRepos(repos)
 
@@ -689,7 +691,11 @@ func (m *Manager) parallelRepoUpdate(repos []*repo.Entry) error {
 		r.CachePath = m.RepositoryCache
 		wg.Add(1)
 		go func(r *repo.ChartRepository) {
-			if _, err := r.DownloadIndexFile(); err != nil {
+			defer wg.Done()
+			_, err := r.DownloadIndexFile()
+			writeMutex.Lock()
+			defer writeMutex.Unlock()
+			if err != nil {
 				// For those dependencies that are not known to helm and using a
 				// generated key name we display the repo url.
 				if strings.HasPrefix(r.Config.Name, managerKeyPrefix) {
@@ -706,7 +712,6 @@ func (m *Manager) parallelRepoUpdate(repos []*repo.Entry) error {
 					fmt.Fprintf(m.Out, "...Successfully got an update from the %q chart repository\n", r.Config.Name)
 				}
 			}
-			wg.Done()
 		}(r)
 	}
 	wg.Wait()
