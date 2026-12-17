@@ -681,15 +681,25 @@ func (m *Manager) parallelRepoUpdate(repos []*repo.Entry) error {
 
 	localRepos := dedupeRepos(repos)
 
+	chartRepos := make([]*repo.ChartRepository, 0, len(localRepos))
 	for _, c := range localRepos {
 		r, err := repo.NewChartRepository(c, m.Getters)
 		if err != nil {
 			return err
 		}
 		r.CachePath = m.RepositoryCache
+		chartRepos = append(chartRepos, r)
+	}
+
+	// Guard writes to the shared output writer: Manager.Out is an
+	// io.Writer that is guaranteed to be safe for
+	// concurrent use (e.g. bytes.Buffer)
+	writeMutex := sync.Mutex{}
+	for _, r := range chartRepos {
 		wg.Add(1)
 		go func(r *repo.ChartRepository) {
 			if _, err := r.DownloadIndexFile(); err != nil {
+				writeMutex.Lock()
 				// For those dependencies that are not known to helm and using a
 				// generated key name we display the repo url.
 				if strings.HasPrefix(r.Config.Name, managerKeyPrefix) {
@@ -697,7 +707,9 @@ func (m *Manager) parallelRepoUpdate(repos []*repo.Entry) error {
 				} else {
 					fmt.Fprintf(m.Out, "...Unable to get an update from the %q chart repository (%s):\n\t%s\n", r.Config.Name, r.Config.URL, err)
 				}
+				writeMutex.Unlock()
 			} else {
+				writeMutex.Lock()
 				// For those dependencies that are not known to helm and using a
 				// generated key name we display the repo url.
 				if strings.HasPrefix(r.Config.Name, managerKeyPrefix) {
@@ -705,6 +717,7 @@ func (m *Manager) parallelRepoUpdate(repos []*repo.Entry) error {
 				} else {
 					fmt.Fprintf(m.Out, "...Successfully got an update from the %q chart repository\n", r.Config.Name)
 				}
+				writeMutex.Unlock()
 			}
 			wg.Done()
 		}(r)
