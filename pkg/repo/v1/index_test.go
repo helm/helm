@@ -219,6 +219,37 @@ func TestMerge(t *testing.T) {
 	assert.Equalf(t, "0.2.0", v.Version, "Expected %q version to be 0.2.0, got %s", v.Name, v.Version)
 }
 
+func TestMergeDistinctBuildMetadataVersions(t *testing.T) {
+	tests := []struct {
+		name       string
+		version    string
+		wantLength int
+	}{
+		{name: "distinct build metadata", version: "1.0.0+build2", wantLength: 2},
+		{name: "identical version", version: "1.0.0+build1", wantLength: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			const originalVersion = "1.0.0+build1"
+			index := NewIndexFile()
+			require.NoError(t, index.MustAdd(&chart.Metadata{APIVersion: "v2", Name: "app", Version: originalVersion}, "app-"+originalVersion+".tgz", "", "aaaa"))
+			other := NewIndexFile()
+			require.NoError(t, other.MustAdd(&chart.Metadata{APIVersion: "v2", Name: "app", Version: tt.version}, "app-"+tt.version+".tgz", "", "bbbb"))
+
+			index.Merge(other)
+
+			entries := index.Entries["app"]
+			require.Len(t, entries, tt.wantLength)
+			assert.Equal(t, originalVersion, entries[0].Version)
+			assert.Equal(t, "aaaa", entries[0].Digest)
+			if tt.wantLength == 2 {
+				assert.Equal(t, tt.version, entries[1].Version)
+				assert.Equal(t, "bbbb", entries[1].Digest)
+			}
+		})
+	}
+}
+
 func TestDownloadIndexFile(t *testing.T) {
 	t.Run("should  download index file", func(t *testing.T) {
 		srv, err := startLocalServerForTests(nil)
