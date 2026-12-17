@@ -692,7 +692,7 @@ func (m *Manager) parallelRepoUpdate(repos []*repo.Entry) error {
 	}
 
 	// Guard writes to the shared output writer: Manager.Out is an
-	// io.Writer that is guaranteed to be safe for
+	// io.Writer that is not guaranteed to be safe for
 	// concurrent use (e.g. bytes.Buffer)
 	writeMutex := sync.Mutex{}
 	for _, r := range chartRepos {
