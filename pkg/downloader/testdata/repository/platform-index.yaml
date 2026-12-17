@@ -1,0 +1,19 @@
+apiVersion: v1
+entries:
+  mychart:
+    - name: mychart
+      version: 1.2.3
+      digest: 0e6661f193211d7a5206918d42f5c2a9470b737d7dd4f82c1aa12f0c4d4c8b0a1
+      urls:
+        - ./mychart:1.2.3
+  abschart:
+    - name: abschart
+      version: 1.2.3
+      digest: 0e6661f193211d7a5206918d42f5c2a9470b737d7dd4f82c1aa12f0c4d4c8b0a1
+      urls:
+        - oci://other.io/x/abschart:1.2.3
+  notag:
+    - name: notag
+      version: 1.2.3
+      urls:
+        - ./notag

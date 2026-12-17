@@ -191,3 +191,22 @@ func TestRepoRemoveFileCompletion(t *testing.T) {
 	checkFileCompletion(t, "repo remove", false)
 	checkFileCompletion(t, "repo remove repo1", false)
 }
+
+func TestRepoRemove_OCI(t *testing.T) {
+	defer resetEnv()()
+
+	_, _, dir := addOCIRepository(t)
+	repoFile := filepath.Join(dir, "repositories.yaml")
+	cacheIndexFile := filepath.Join(dir, helmpath.CacheIndexFile("platform"))
+	cacheChartsFile := filepath.Join(dir, helmpath.CacheChartsFile("platform"))
+	require.FileExists(t, cacheIndexFile)
+	require.FileExists(t, cacheChartsFile)
+
+	_, out, err := executeActionCommandC(storageFixture(), "repo remove platform --repository-config "+repoFile+" --repository-cache "+dir)
+	require.NoError(t, err, "output: %s", out)
+
+	testCacheFiles(t, cacheIndexFile, cacheChartsFile, "platform")
+	f, err := repo.LoadFile(repoFile)
+	require.NoError(t, err)
+	assert.Empty(t, f.Repositories)
+}

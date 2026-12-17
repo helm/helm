@@ -50,6 +50,7 @@ type getterOptions struct {
 	transport             *http.Transport
 	artifactType          string
 	maxResponseSize       uint64
+	registryConfig        string
 }
 
 // Option allows specifying various settings configurable by the user for overriding the defaults
@@ -146,7 +147,7 @@ func WithTransport(transport *http.Transport) Option {
 	}
 }
 
-// WithArtifactType sets the type of OCI artifact ("chart" or "plugin")
+// WithArtifactType sets the type of OCI artifact ("chart", "plugin" or "repository-index")
 func WithArtifactType(artifactType string) Option {
 	return func(opts *getterOptions) {
 		opts.artifactType = artifactType
@@ -154,10 +155,19 @@ func WithArtifactType(artifactType string) Option {
 }
 
 // WithMaxResponseBodySize caps the number of bytes read from an HTTP response
-// body. A value <= 0 disables the limit.
+// body. A value <= 0 disables the limit. For a repository index artifact,
+// the limit applies to its decompressed index.yaml.
 func WithMaxResponseBodySize(size uint64) Option {
 	return func(opts *getterOptions) {
 		opts.maxResponseSize = size
+	}
+}
+
+// withRegistryConfig sets the registry credentials file the OCI getter uses
+// for the clients it builds itself. Without it, the default path is used.
+func withRegistryConfig(path string) Option {
+	return func(opts *getterOptions) {
+		opts.registryConfig = path
 	}
 }
 
@@ -246,6 +256,9 @@ func Getters(extraOpts ...Option) Providers {
 // Currently, the built-in getters and the discovered plugins with downloader
 // notations are collected.
 func All(settings *cli.EnvSettings, opts ...Option) Providers {
+	if settings != nil && settings.RegistryConfig != "" {
+		opts = append([]Option{withRegistryConfig(settings.RegistryConfig)}, opts...)
+	}
 	result := Getters(opts...)
 	pluginDownloaders, _ := collectGetterPlugins(settings)
 	result = append(result, pluginDownloaders...)

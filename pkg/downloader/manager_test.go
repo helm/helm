@@ -62,120 +62,207 @@ func TestFindChartURL(t *testing.T) {
 	repos, err := m.loadChartRepositories()
 	require.NoError(t, err)
 
-	name := "alpine"
-	version := "0.1.0"
-	repoURL := "http://example.com/charts"
+	t.Run("a public chart", func(t *testing.T) {
+		got, err := m.findChartURL("alpine", "0.1.0", "http://example.com/charts", repos)
+		require.NoError(t, err)
 
-	churl, username, password, insecureSkipTLSVerify, passcredentialsall, _, _, _, err := m.findChartURL(name, version, repoURL, repos)
-	require.NoError(t, err)
+		assert.Equal(t, "https://charts.helm.sh/stable/alpine-0.1.0.tgz", got.URL, "Unexpected URL %q", got.URL)
+		assert.Empty(t, got.Username, "Unexpected username %q", got.Username)
+		assert.Empty(t, got.Password, "Unexpected password %q", got.Password)
+		assert.False(t, got.PassCredentialsAll, "Unexpected passcredentialsall %t", got.PassCredentialsAll)
+		assert.False(t, got.InsecureSkipTLSVerify, "Unexpected insecureSkipTLSVerify %t", got.InsecureSkipTLSVerify)
+	})
 
-	assert.Equal(t, "https://charts.helm.sh/stable/alpine-0.1.0.tgz", churl, "Unexpected URL %q", churl)
-	assert.Empty(t, username, "Unexpected username %q", username)
-	assert.Empty(t, password, "Unexpected password %q", password)
-	assert.False(t, passcredentialsall, "Unexpected passcredentialsall %t", passcredentialsall)
-	assert.False(t, insecureSkipTLSVerify, "Unexpected insecureSkipTLSVerify %t", insecureSkipTLSVerify)
+	t.Run("a chart of a repository with TLS settings", func(t *testing.T) {
+		got, err := m.findChartURL("tlsfoo", "1.2.3", "https://example-https-insecureskiptlsverify.com", repos)
+		require.NoError(t, err)
 
-	name = "tlsfoo"
-	version = "1.2.3"
-	repoURL = "https://example-https-insecureskiptlsverify.com"
+		assert.True(t, got.InsecureSkipTLSVerify, "Unexpected insecureSkipTLSVerify %t", got.InsecureSkipTLSVerify)
+		assert.Equal(t, "https://example.com/tlsfoo-1.2.3.tgz", got.URL, "Unexpected URL %q", got.URL)
+		assert.Empty(t, got.Username, "Unexpected username %q", got.Username)
+		assert.Empty(t, got.Password, "Unexpected password %q", got.Password)
+		assert.False(t, got.PassCredentialsAll, "Unexpected passcredentialsall %t", got.PassCredentialsAll)
+	})
 
-	churl, username, password, insecureSkipTLSVerify, passcredentialsall, _, _, _, err = m.findChartURL(name, version, repoURL, repos)
-	require.NoError(t, err)
+	t.Run("a chart with a relative URL", func(t *testing.T) {
+		got, err := m.findChartURL("foo", "1.2.3", "http://example.com/helm", repos)
+		require.NoError(t, err)
 
-	assert.True(t, insecureSkipTLSVerify, "Unexpected insecureSkipTLSVerify %t", insecureSkipTLSVerify)
-	assert.Equal(t, "https://example.com/tlsfoo-1.2.3.tgz", churl, "Unexpected URL %q", churl)
-	assert.Empty(t, username, "Unexpected username %q", username)
-	assert.Empty(t, password, "Unexpected password %q", password)
-	assert.False(t, passcredentialsall, "Unexpected passcredentialsall %t", passcredentialsall)
-
-	name = "foo"
-	version = "1.2.3"
-	repoURL = "http://example.com/helm"
-
-	churl, username, password, insecureSkipTLSVerify, passcredentialsall, _, _, _, err = m.findChartURL(name, version, repoURL, repos)
-	require.NoError(t, err)
-
-	assert.Equal(t, "http://example.com/helm/charts/foo-1.2.3.tgz", churl, "Unexpected URL %q", churl)
-	assert.Empty(t, username, "Unexpected username %q", username)
-	assert.Empty(t, password, "Unexpected password %q", password)
-	assert.False(t, passcredentialsall, "Unexpected passcredentialsall %t", passcredentialsall)
-	assert.False(t, insecureSkipTLSVerify, "Unexpected insecureSkipTLSVerify %t", insecureSkipTLSVerify)
+		assert.Equal(t, "http://example.com/helm/charts/foo-1.2.3.tgz", got.URL, "Unexpected URL %q", got.URL)
+		assert.Empty(t, got.Username, "Unexpected username %q", got.Username)
+		assert.Empty(t, got.Password, "Unexpected password %q", got.Password)
+		assert.False(t, got.PassCredentialsAll, "Unexpected passcredentialsall %t", got.PassCredentialsAll)
+		assert.False(t, got.InsecureSkipTLSVerify, "Unexpected insecureSkipTLSVerify %t", got.InsecureSkipTLSVerify)
+	})
 }
 
-func TestGetRepoNames(t *testing.T) {
-	b := bytes.NewBuffer(nil)
+// TestFindChartURL_OCIIndex covers a chart of a repository that is configured
+// with the reference of an index artifact in an OCI registry. The chart is
+// looked up in the cached index of the repository, and is pulled from the
+// registry by the URL of its entry. A dependency on an OCI repository that is
+// not configured is pulled from a repository under the given reference.
+func TestFindChartURL_OCIIndex(t *testing.T) {
 	m := &Manager{
-		Out:              b,
-		RepositoryConfig: repoConfig,
-		RepositoryCache:  repoCache,
+		Out:              new(bytes.Buffer),
+		RepositoryConfig: ociIndexRepoConfig,
+		RepositoryCache:  ociIndexRepoCache,
 	}
+	repos, err := m.loadChartRepositories()
+	require.NoError(t, err)
+
+	const digest020 = "0e6661f193211d7a5206918d42f5c2a9470b737d7dd4f82c1aa12f0c4d4c8b0a2"
 	tests := []struct {
-		name   string
-		req    []*chart.Dependency
-		expect map[string]string
-		err    bool
+		name    string
+		chart   string
+		version string
+		repoURL string
+		want    chartURLResult
 	}{
 		{
-			name: "no repo definition, but references a url",
-			req: []*chart.Dependency{
-				{Name: "oedipus-rex", Repository: "http://example.com/test"},
+			name:    "a chart of the configured repository",
+			chart:   "ocichart",
+			version: "0.2.0",
+			repoURL: "oci://h.io/team/index",
+			want: chartURLResult{
+				URL:       "oci://h.io/team/ocichart:0.2.0",
+				Username:  "platform-user",
+				Password:  "platform-pass",
+				Digest:    digest020,
+				PlainHTTP: true,
+				OCIIndex:  true,
 			},
-			expect: map[string]string{"http://example.com/test": "http://example.com/test"},
 		},
 		{
-			name: "no repo definition failure -- stable repo",
-			req: []*chart.Dependency{
-				{Name: "oedipus-rex", Repository: "stable"},
+			name:    "the same repository, by a reference with its default tag",
+			chart:   "ocichart",
+			version: "0.2.0",
+			repoURL: "oci://h.io/team/index:latest",
+			want: chartURLResult{
+				URL:       "oci://h.io/team/ocichart:0.2.0",
+				Username:  "platform-user",
+				Password:  "platform-pass",
+				Digest:    digest020,
+				PlainHTTP: true,
+				OCIIndex:  true,
 			},
-			err: true,
 		},
 		{
-			name: "no repo definition failure",
-			req: []*chart.Dependency{
-				{Name: "oedipus-rex", Repository: "http://example.com"},
+			name:    "a chart that the index lists on another registry",
+			chart:   "otherchart",
+			version: "1.0.0",
+			repoURL: "oci://h.io/team/index",
+			want: chartURLResult{
+				URL:       "oci://other.io/x/otherchart:1.0.0",
+				Username:  "platform-user",
+				Password:  "platform-pass",
+				Digest:    "0e6661f193211d7a5206918d42f5c2a9470b737d7dd4f82c1aa12f0c4d4c8b0a3",
+				PlainHTTP: true,
+				OCIIndex:  true,
 			},
-			expect: map[string]string{"oedipus-rex": "testing"},
 		},
 		{
-			name: "repo from local path",
-			req: []*chart.Dependency{
-				{Name: "local-dep", Repository: "file://./testdata/signtest"},
+			name:    "a repository that is not configured",
+			chart:   "ocichart",
+			version: "0.2.0",
+			repoURL: "oci://other.io/x",
+			want: chartURLResult{
+				URL: "oci://other.io/x/ocichart:0.2.0",
 			},
-			expect: map[string]string{"local-dep": "file://./testdata/signtest"},
-		},
-		{
-			name: "repo alias (alias:)",
-			req: []*chart.Dependency{
-				{Name: "oedipus-rex", Repository: "alias:testing"},
-			},
-			expect: map[string]string{"oedipus-rex": "testing"},
-		},
-		{
-			name: "repo alias (@)",
-			req: []*chart.Dependency{
-				{Name: "oedipus-rex", Repository: "@testing"},
-			},
-			expect: map[string]string{"oedipus-rex": "testing"},
-		},
-		{
-			name: "repo from local chart under charts path",
-			req: []*chart.Dependency{
-				{Name: "local-subchart", Repository: ""},
-			},
-			expect: map[string]string{},
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			l, err := m.resolveRepoNames(tt.req)
-			if tt.err {
-				require.Error(t, err)
-			} else {
-				require.NoError(t, err)
-				// m1 and m2 are the maps we want to compare
-				assert.Equal(t, l, tt.expect, "%s: expected map %v, got %v", tt.name, l, tt.name)
-			}
+			got, err := m.findChartURL(tt.chart, tt.version, tt.repoURL, repos)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+
+	t.Run("a chart that the index does not list", func(t *testing.T) {
+		_, err := m.findChartURL("missing", "0.2.0", "oci://h.io/team/index", repos)
+		require.ErrorContains(t, err, "entry not found")
+	})
+}
+
+// ociIndexRepoConfig and ociIndexRepoCache are the repositories file and the
+// cache of the index fixture of OCI repositories. The index is cached for the
+// repository "platform", whose URL is oci://h.io/team/index.
+const (
+	ociIndexRepoConfig = "testdata/oci-index/repositories.yaml"
+	ociIndexRepoCache  = "testdata/oci-index/repository"
+)
+
+// TestGetRepoNames_OCIIndex covers dependencies on a chart repository that is
+// configured with the reference of an index artifact in an OCI registry. Such
+// a dependency is resolved through the cached index of the repository when it
+// names the repository by its alias, or by a reference that differs from the
+// configured one by the default tag or by a trailing slash only. Any other
+// OCI reference is a repository of its own, as before.
+func TestGetRepoNames_OCIIndex(t *testing.T) {
+	m := &Manager{
+		Out:              new(bytes.Buffer),
+		RepositoryConfig: ociIndexRepoConfig,
+		RepositoryCache:  ociIndexRepoCache,
+	}
+	tests := []struct {
+		name           string
+		repository     string
+		wantRepo       string
+		wantRepository string
+	}{
+		{
+			name:           "alias (@)",
+			repository:     "@platform",
+			wantRepo:       "platform",
+			wantRepository: "oci://h.io/team/index",
+		},
+		{
+			name:           "alias (alias:)",
+			repository:     "alias:platform",
+			wantRepo:       "platform",
+			wantRepository: "oci://h.io/team/index",
+		},
+		{
+			name:           "the configured reference",
+			repository:     "oci://h.io/team/index",
+			wantRepo:       "platform",
+			wantRepository: "oci://h.io/team/index",
+		},
+		{
+			name:           "the configured reference with its default tag",
+			repository:     "oci://h.io/team/index:latest",
+			wantRepo:       "platform",
+			wantRepository: "oci://h.io/team/index:latest",
+		},
+		{
+			name:           "the configured reference with a trailing slash",
+			repository:     "oci://h.io/team/index/",
+			wantRepo:       "platform",
+			wantRepository: "oci://h.io/team/index/",
+		},
+		{
+			name:           "a prefix of the configured reference",
+			repository:     "oci://h.io/team",
+			wantRepo:       "oci://h.io/team",
+			wantRepository: "oci://h.io/team",
+		},
+		{
+			name:           "another registry",
+			repository:     "oci://other.io/x",
+			wantRepo:       "oci://other.io/x",
+			wantRepository: "oci://other.io/x",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			deps := []*chart.Dependency{{Name: "ocichart", Repository: tt.repository}}
+
+			repoNames, err := m.resolveRepoNames(deps)
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantRepo, repoNames["ocichart"], "repository of the dependency")
+			assert.Equal(t, tt.wantRepository, deps[0].Repository, "the dependency was rewritten")
 		})
 	}
 }

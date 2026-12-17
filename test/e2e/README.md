@@ -57,13 +57,18 @@ per fixture:
 <HELM_E2E_REGISTRY>/<HELM_E2E_REPO>/compressedchart
 <HELM_E2E_REGISTRY>/<HELM_E2E_REPO>/compressedchart-with-hyphens
 <HELM_E2E_REGISTRY>/<HELM_E2E_REPO>/unicode-chart
+<HELM_E2E_REGISTRY>/<HELM_E2E_REPO>/index
+<HELM_E2E_REGISTRY>/<HELM_E2E_REPO>/abs-index
 ```
 
-That set is stable by default. The fixtures are immutable, so re-running
-overwrites each tag with byte-identical content: concurrent runs do not
-interfere, a shared registry does not accumulate repositories over time, and
-registries that require a repository to exist before a push (ECR) can have
-these created ahead of time.
+The last two hold the chart repository index artifact and are pushed by the
+`TestOCIRepositoryIndexWorkflow` workflow. The whole set is stable by default.
+The fixtures are immutable, so re-running overwrites each tag with
+byte-identical content: concurrent runs do not interfere, a shared registry
+does not accumulate repositories over time, and registries that require a
+repository to exist before a push (ECR) can have these created ahead of time.
+The index is generated over the same fixtures and its timestamps are
+normalized, so it too is byte-identical on every run.
 
 Set `HELM_E2E_ISOLATE` to append a per-run suffix instead, which is useful when
 several people share one registry namespace and you want a run to stand alone.

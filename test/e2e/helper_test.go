@@ -96,6 +96,9 @@ type harness struct {
 	singleRepo string
 	// configPath is the registry credential file used for this run.
 	configPath string
+	// repoDir is the root of the repository configuration and cache that
+	// helmRepoFlags returns. Test code can use this to isolate commands.
+	repoDir string
 	// runID isolates the repositories written by a single test run so that
 	// concurrent or repeated runs do not collide.
 	runID string
@@ -219,11 +222,28 @@ func (h *harness) ref(repo, chart, version string) string {
 // such as `status` and `uninstall` against a plain HTTP registry.
 var plainHTTPCommands = map[string]bool{"push": true, "pull": true, "install": true, "upgrade": true}
 
+// needsPlainHTTP reports whether a command accepts --plain-http. Most
+// commands are keyed on args[0], while the repo subcommands need args[1].
+// repo update is not covered: it reads the plain_http flag stored with the
+// repository by repo add, which is what keeps that persistence honest.
+func needsPlainHTTP(args []string) bool {
+	if plainHTTPCommands[args[0]] {
+		return true
+	}
+	if args[0] == "repo" && len(args) > 1 {
+		switch args[1] {
+		case "add", "push":
+			return true
+		}
+	}
+	return false
+}
+
 // helm runs the helm binary with the given arguments and returns its combined
 // output. Arguments are logged, so callers must never pass a credential.
 func (h *harness) helm(t *testing.T, args ...string) (string, error) {
 	t.Helper()
-	if h.plainHTTP && len(args) > 0 && plainHTTPCommands[args[0]] {
+	if h.plainHTTP && len(args) > 0 && needsPlainHTTP(args) {
 		args = append(args, "--plain-http")
 	}
 	t.Logf("helm %s", strings.Join(args, " "))
@@ -252,6 +272,26 @@ func (h *harness) registryConfig(t *testing.T) string {
 		h.configPath = filepath.Join(t.TempDir(), "registry-config.json")
 	}
 	return h.configPath
+}
+
+// helmRepoFlags returns the flags that isolate the repository configuration
+// and cache of a command. Tests that configure a chart repository must pass
+// them to every helm call, or the command would read and write the
+// developer's own repositories.yaml.
+//
+// The flags are stable for the whole harness, so commands of one test share
+// the repositories.yaml and its cache. The files live under a per-test
+// temporary directory, which the testing package removes afterwards.
+func (h *harness) helmRepoFlags(t *testing.T) []string {
+	t.Helper()
+	if h.repoDir == "" {
+		h.repoDir = t.TempDir()
+	}
+	return []string{
+		"--repository-config", filepath.Join(h.repoDir, "repositories.yaml"),
+		"--repository-cache", filepath.Join(h.repoDir, "repository"),
+		"--content-cache", filepath.Join(h.repoDir, "content"),
+	}
 }
 
 // login authenticates to the configured registry. The password is written to

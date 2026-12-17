@@ -34,8 +34,23 @@ import (
 
 	"helm.sh/helm/v4/pkg/cmd/require"
 	"helm.sh/helm/v4/pkg/getter"
+	"helm.sh/helm/v4/pkg/registry"
 	"helm.sh/helm/v4/pkg/repo/v1"
 )
+
+const repoAddDesc = `
+Add a chart repository on the local file system or an HTTP server, or the index
+artifact of a chart repository hosted in an OCI registry, to the list of chart
+repositories.
+
+An OCI registry can host a chart repository index artifact (see 'helm repo push').
+Add it by its full OCI reference; the tag defaults to "latest":
+
+    $ helm repo add platform oci://registry.example.com/platform/index
+    $ helm repo add platform oci://localhost:5000/platform/index:v2 --plain-http
+
+'--plain-http' is stored with the repository and only applies to its registry host.
+`
 
 // Repositories that have been permanently deleted and no longer work
 var deprecatedRepos = map[string]string{
@@ -58,6 +73,7 @@ type repoAddOptions struct {
 	keyFile               string
 	caFile                string
 	insecureSkipTLSVerify bool
+	plainHTTP             bool
 
 	repoFile  string
 	repoCache string
@@ -69,6 +85,7 @@ func newRepoAddCmd(out io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "add [NAME] [URL]",
 		Short: "add a chart repository",
+		Long:  repoAddDesc,
 		Args:  require.ExactArgs(2),
 		ValidArgsFunction: func(_ *cobra.Command, args []string, _ string) ([]string, cobra.ShellCompDirective) {
 			if len(args) > 1 {
@@ -95,6 +112,7 @@ func newRepoAddCmd(out io.Writer) *cobra.Command {
 	f.StringVar(&o.keyFile, "key-file", "", "identify HTTPS client using this SSL key file")
 	f.StringVar(&o.caFile, "ca-file", "", "verify certificates of HTTPS-enabled servers using this CA bundle")
 	f.BoolVar(&o.insecureSkipTLSVerify, "insecure-skip-tls-verify", false, "skip tls certificate checks for the repository")
+	f.BoolVar(&o.plainHTTP, "plain-http", false, "use insecure HTTP connections for an oci:// repository")
 	f.BoolVar(&o.allowDeprecatedRepos, "allow-deprecated-repos", false, "by default, this command will not allow adding official repos that have been permanently deleted. This disables that behavior")
 	f.BoolVar(&o.passCredentialsAll, "pass-credentials-all", false, "pass --username/--password credentials across all repositories")
 	f.BoolVar(&o.passCredentialsAll, "pass-credentials", false, "pass --username/--password credentials across all repositories")
@@ -112,6 +130,16 @@ func (o *repoAddOptions) run(out io.Writer) error {
 				return fmt.Errorf("repo %q is no longer available; try %q instead", o.url, newURL)
 			}
 		}
+	}
+
+	// The reference of an OCI repository is checked before anything is read or
+	// reached, so that a wrong URL is reported and not a failed download.
+	if registry.IsOCI(o.url) {
+		if _, err := registry.NormalizeRepositoryIndexReference(o.url); err != nil {
+			return fmt.Errorf("invalid OCI repository %q: %w", o.url, err)
+		}
+	} else if o.plainHTTP {
+		return errors.New("--plain-http is only supported for oci:// repositories")
 	}
 
 	// Ensure the file directory exists as it is required for file locking
@@ -180,6 +208,7 @@ func (o *repoAddOptions) run(out io.Writer) error {
 		KeyFile:               o.keyFile,
 		CAFile:                o.caFile,
 		InsecureSkipTLSVerify: o.insecureSkipTLSVerify,
+		PlainHTTP:             o.plainHTTP,
 	}
 
 	// Check if the repo name is legal
@@ -212,7 +241,11 @@ func (o *repoAddOptions) run(out io.Writer) error {
 		r.CachePath = o.repoCache
 	}
 	if _, err := r.DownloadIndexFile(); err != nil {
-		return fmt.Errorf("looks like %q is not a valid chart repository or cannot be reached: %w", o.url, err)
+		err = fmt.Errorf("looks like %q is not a valid chart repository or cannot be reached: %w", o.url, err)
+		if registry.IsOCI(o.url) {
+			err = fmt.Errorf("%w (the URL must name the index artifact, e.g. oci://<host>/<path>/index)", err)
+		}
+		return err
 	}
 
 	f.Update(&c)

@@ -51,11 +51,22 @@ func (g *OCIGetter) get(href string) (*bytes.Buffer, error) {
 	// if the user has already provided a configured registry client, use it,
 	// this is particularly true when user has his own way of handling the client credentials.
 	if client == nil {
-		c, err := g.newRegistryClient()
+		c, err := g.newRegistryClient(href)
 		if err != nil {
 			return nil, err
 		}
 		client = c
+	}
+
+	// A repository index is pulled as a whole artifact, within the size limit.
+	// It has no use for a version: its reference carries a tag or a digest, or
+	// gets the default tag.
+	if g.opts.artifactType == "repository-index" {
+		result, err := client.PullRepositoryIndex(href, registry.PullRepositoryIndexOptMaxSize(g.opts.maxResponseSize))
+		if err != nil {
+			return nil, err
+		}
+		return bytes.NewBuffer(result.Data), nil
 	}
 
 	ref := strings.TrimPrefix(href, registry.OCIScheme+"://")
@@ -100,7 +111,10 @@ func NewOCIGetter(ops ...Option) (Getter, error) {
 	return &client, nil
 }
 
-func (g *OCIGetter) newRegistryClient() (*registry.Client, error) {
+// newRegistryClient builds a registry client for a pull of href. The TLS
+// server name is the host of href, not the host of the repository URL,
+// because a repository can point at artifacts on another host.
+func (g *OCIGetter) newRegistryClient(href string) (*registry.Client, error) {
 	if g.opts.transport != nil {
 		client, err := registry.NewClient(
 			registry.ClientOptHTTPClient(&http.Client{
@@ -147,9 +161,9 @@ func (g *OCIGetter) newRegistryClient() (*registry.Client, error) {
 			return nil, fmt.Errorf("can't create TLS config for client: %w", err)
 		}
 
-		sni, err := urlutil.ExtractHostname(g.opts.url)
+		sni, err := urlutil.ExtractHostname(registry.OCIScheme + "://" + strings.TrimPrefix(href, registry.OCIScheme+"://"))
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("invalid reference %q: %w", href, err)
 		}
 		tlsConf.ServerName = sni
 
@@ -162,6 +176,22 @@ func (g *OCIGetter) newRegistryClient() (*registry.Client, error) {
 	})}
 	if g.opts.plainHTTP {
 		opts = append(opts, registry.ClientOptPlainHTTP())
+	}
+	if g.opts.registryConfig != "" {
+		opts = append(opts, registry.ClientOptCredentialsFile(g.opts.registryConfig))
+	}
+	// Ad-hoc credentials are used for an OCI repository only. They are scoped to
+	// its registry, so they do not shadow a `helm registry login` credential
+	// for a registry that an HTTP repository's charts live in. With
+	// pass-credentials-all, they are offered to every registry.
+	if (g.opts.username != "" || g.opts.password != "") && registry.IsOCI(g.opts.url) {
+		if g.opts.passCredentialsAll {
+			opts = append(opts, registry.ClientOptBasicAuthAllHosts(g.opts.username, g.opts.password))
+		} else if host, err := registry.GetRegistryHost(g.opts.url); err == nil {
+			opts = append(opts, registry.ClientOptBasicAuthForHost(host, g.opts.username, g.opts.password))
+		} else {
+			return nil, fmt.Errorf("invalid repository URL %q: %w", g.opts.url, err)
+		}
 	}
 
 	client, err := registry.NewClient(opts...)

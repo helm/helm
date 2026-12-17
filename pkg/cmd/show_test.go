@@ -151,3 +151,25 @@ func TestShowValuesFileCompletion(t *testing.T) {
 func TestShowCRDsFileCompletion(t *testing.T) {
 	checkFileCompletion(t, "show crds", true)
 }
+
+func TestShowChart_OCIIndexRepoChart(t *testing.T) {
+	defer resetEnv()()
+
+	_, _, dir := addOCIRepository(t)
+
+	cmd := "show chart platform/oci-dependent-chart " + ociRepoFilesFlags(dir)
+	_, out, err := executeActionCommand(cmd)
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "name: oci-dependent-chart")
+}
+
+func TestShow_RepoOCI(t *testing.T) {
+	defer resetEnv()()
+
+	srv, indexRef, _, _ := ociIndexFixture(t)
+
+	cmd := "show chart oci-dependent-chart " + ociIndexRepoFlags(indexRef, srv)
+	_, out, err := executeActionCommand(cmd)
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "name: oci-dependent-chart")
+}

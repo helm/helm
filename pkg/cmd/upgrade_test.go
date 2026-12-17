@@ -587,3 +587,21 @@ func TestUpgradeInstallServerSideApply(t *testing.T) {
 		})
 	}
 }
+
+// TestUpgradeInstall_OCIIndexRepoChart upgrades a release with --install from
+// a chart that the index of a chart repository hosted in an OCI registry
+// lists.
+func TestUpgradeInstall_OCIIndexRepoChart(t *testing.T) {
+	defer resetEnv()()
+
+	_, _, dir := addOCIRepository(t)
+	store := storageFixture()
+
+	cmd := "upgrade --install demo platform/oci-dependent-chart " + ociRepoFilesFlags(dir)
+	_, out, err := executeActionCommandC(store, cmd)
+	require.NoError(t, err, out)
+
+	deployed, err := store.Deployed("demo")
+	require.NoError(t, err)
+	assert.Equal(t, "oci-dependent-chart", releaseChartName(t, deployed.(*release.Release)))
+}

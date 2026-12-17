@@ -1,0 +1,22 @@
+apiVersion: v1
+entries:
+  ocichart:
+    - name: ocichart
+      version: 0.3.0
+      description: An entry without a URL, which is not a chart that can be downloaded
+    - name: ocichart
+      version: 0.2.0
+      digest: 0e6661f193211d7a5206918d42f5c2a9470b737d7dd4f82c1aa12f0c4d4c8b0a2
+      urls:
+        - ./ocichart:0.2.0
+    - name: ocichart
+      version: 0.1.0
+      digest: 0e6661f193211d7a5206918d42f5c2a9470b737d7dd4f82c1aa12f0c4d4c8b0a1
+      urls:
+        - ./ocichart:0.1.0
+  otherchart:
+    - name: otherchart
+      version: 1.0.0
+      digest: 0e6661f193211d7a5206918d42f5c2a9470b737d7dd4f82c1aa12f0c4d4c8b0a3
+      urls:
+        - oci://other.io/x/otherchart:1.0.0

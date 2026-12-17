@@ -18,7 +18,9 @@ package registry
 
 import (
 	"bytes"
+	"compress/gzip"
 	"crypto/tls"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -38,6 +40,8 @@ import (
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/stretchr/testify/suite"
 	"golang.org/x/crypto/bcrypt"
+	"oras.land/oras-go/v2/content"
+	"oras.land/oras-go/v2/registry/remote"
 
 	"helm.sh/helm/v4/internal/tlsutil"
 )
@@ -586,4 +590,287 @@ func testTags(suite *TestRegistry) {
 	tags, err := suite.RegistryClient.Tags(ref)
 	suite.Require().NoError(err, "no error retrieving tags")
 	suite.Len(tags, 1)
+}
+
+// testArtifactBlob is a blob of an artifact that pushTestManifest pushes to
+// the test registry.
+type testArtifactBlob struct {
+	mediaType   string
+	data        []byte
+	annotations map[string]string
+}
+
+// testDescriptors returns the descriptors of blobs.
+func testDescriptors(blobs ...testArtifactBlob) []ocispec.Descriptor {
+	descriptors := make([]ocispec.Descriptor, 0, len(blobs))
+	for _, blob := range blobs {
+		descriptor := content.NewDescriptorFromBytes(blob.mediaType, blob.data)
+		descriptor.Annotations = blob.annotations
+		descriptors = append(descriptors, descriptor)
+	}
+	return descriptors
+}
+
+// testRepository returns the oras repository named by ref in the test registry,
+// with the requests of the suite's client. Tests may use oras directly; the
+// code they test may not expose it.
+func (suite *TestRegistry) testRepository(ref string) *remote.Repository {
+	suite.T().Helper()
+
+	parsed, err := newReference(ref)
+	suite.Require().NoError(err, "no error parsing the reference")
+	repository, err := remote.NewRepository(parsed.Registry + "/" + parsed.Repository)
+	suite.Require().NoError(err, "no error creating the repository client")
+	repository.PlainHTTP = suite.RegistryClient.plainHTTP
+	repository.Client = suite.RegistryClient.authorizer
+	return repository
+}
+
+// pushTestManifest pushes manifest, and the blobs it refers to, to the test
+// registry under ref, without going through the code under test.
+func (suite *TestRegistry) pushTestManifest(ref string, manifest ocispec.Manifest, blobs ...testArtifactBlob) {
+	suite.T().Helper()
+
+	ctx := suite.T().Context()
+	repository := suite.testRepository(ref)
+	for _, blob := range blobs {
+		descriptor := content.NewDescriptorFromBytes(blob.mediaType, blob.data)
+		descriptor.Annotations = blob.annotations
+		suite.Require().NoError(repository.Push(ctx, descriptor, bytes.NewReader(blob.data)), "no error pushing a blob")
+	}
+	// The config of every test manifest is the empty JSON blob.
+	suite.Require().NoError(repository.Push(ctx, manifest.Config, bytes.NewReader(ocispec.DescriptorEmptyJSON.Data)), "no error pushing the config blob")
+
+	manifestData, err := json.Marshal(manifest)
+	suite.Require().NoError(err, "no error marshalling the manifest")
+	descriptor := content.NewDescriptorFromBytes(ocispec.MediaTypeImageManifest, manifestData)
+	parsed, err := newReference(ref)
+	suite.Require().NoError(err, "no error parsing the reference")
+	suite.Require().NoError(repository.PushReference(ctx, descriptor, bytes.NewReader(manifestData), parsed.Tag), "no error pushing the manifest")
+}
+
+// fetchTestManifest fetches the raw manifest stored under ref in the test
+// registry, without going through the code under test.
+func (suite *TestRegistry) fetchTestManifest(ref string) (ocispec.Descriptor, ocispec.Manifest) {
+	suite.T().Helper()
+
+	ctx := suite.T().Context()
+	repository := suite.testRepository(ref)
+	parsed, err := newReference(ref)
+	suite.Require().NoError(err, "no error parsing the reference")
+	descriptor, reader, err := repository.FetchReference(ctx, parsed.Tag)
+	suite.Require().NoError(err, "no error fetching the manifest")
+	defer reader.Close()
+
+	manifestData, err := content.ReadAll(reader, descriptor)
+	suite.Require().NoError(err, "no error reading the manifest")
+	var manifest ocispec.Manifest
+	suite.Require().NoError(json.Unmarshal(manifestData, &manifest), "no error parsing the manifest")
+	return descriptor, manifest
+}
+
+// fetchTestBlob fetches the blob desc of the repository named by ref from the
+// test registry.
+func (suite *TestRegistry) fetchTestBlob(ref string, desc ocispec.Descriptor) []byte {
+	suite.T().Helper()
+
+	ctx := suite.T().Context()
+	repository := suite.testRepository(ref)
+	reader, err := repository.Fetch(ctx, desc)
+	suite.Require().NoError(err, "no error fetching the blob")
+	defer reader.Close()
+
+	blob, err := content.ReadAll(reader, desc)
+	suite.Require().NoError(err, "no error reading the blob")
+	return blob
+}
+
+func testPushRepositoryIndex(suite *TestRegistry) {
+	indexData, err := os.ReadFile("testdata/repository-index.yaml")
+	suite.Require().NoError(err, "no error loading the test index")
+	created := "2026-12-09T00:00:00Z"
+	host := suite.DockerRegistryHost
+	ref := host + "/testrepo/index:latest"
+
+	// A digest is fixed by the content, so it is not a push target.
+	_, err = suite.RegistryClient.PushRepositoryIndex(indexData, "oci://"+host+"/testrepo/index@"+testRepositoryIndexDigest)
+	suite.Require().ErrorContains(err, "cannot push a repository index to a digest reference")
+
+	result, err := suite.RegistryClient.PushRepositoryIndex(indexData, "oci://"+ref, PushRepositoryIndexOptCreationTime(created))
+	suite.Require().NoError(err, "no error pushing the repository index")
+	suite.Equal(ref, result.Ref)
+
+	// The manifest has the shape HIP-9999, section 1, asks for.
+	descriptor, manifest := suite.fetchTestManifest(ref)
+	suite.Equal(2, manifest.SchemaVersion)
+	suite.Equal(ocispec.MediaTypeImageManifest, manifest.MediaType)
+	suite.Equal(RepositoryIndexArtifactType, manifest.ArtifactType)
+	suite.Equal(ocispec.DescriptorEmptyJSON.MediaType, manifest.Config.MediaType)
+	suite.Equal(ocispec.DescriptorEmptyJSON.Digest, manifest.Config.Digest)
+	suite.Equal(ocispec.DescriptorEmptyJSON.Size, manifest.Config.Size)
+	suite.Require().Len(manifest.Layers, 1, "layers of the manifest")
+	layer := manifest.Layers[0]
+	suite.Equal(RepositoryIndexGzipLayerMediaType, layer.MediaType)
+	suite.Equal("index.yaml.gz", layer.Annotations[ocispec.AnnotationTitle])
+	suite.Equal(created, manifest.Annotations[ocispec.AnnotationCreated])
+	suite.Equal(descriptor.Digest.String(), result.ManifestDigest)
+
+	// The layer is the index, gzip-compressed.
+	blob := suite.fetchTestBlob(ref, layer)
+	suite.Len(blob, int(layer.Size))
+	reader, err := gzip.NewReader(bytes.NewReader(blob))
+	suite.Require().NoError(err, "no error opening the compressed index")
+	uncompressed, err := io.ReadAll(reader)
+	suite.Require().NoError(err, "no error decompressing the index")
+	suite.Equal(indexData, uncompressed)
+
+	// The same index, pushed again with the same creation time, has the same manifest digest.
+	again, err := suite.RegistryClient.PushRepositoryIndex(indexData, host+"/testrepo/index:again", PushRepositoryIndexOptCreationTime(created))
+	suite.Require().NoError(err, "no error pushing the repository index again")
+	suite.Equal(result.ManifestDigest, again.ManifestDigest)
+
+	// Without a tag, the index is pushed to latest.
+	untagged, err := suite.RegistryClient.PushRepositoryIndex(indexData, host+"/testrepo/index-untagged")
+	suite.Require().NoError(err, "no error pushing the repository index without a tag")
+	suite.Equal(host+"/testrepo/index-untagged:latest", untagged.Ref)
+
+	// Without a creation time, the manifest gets the current time.
+	_, untaggedManifest := suite.fetchTestManifest(untagged.Ref)
+	_, err = time.Parse(time.RFC3339, untaggedManifest.Annotations[ocispec.AnnotationCreated])
+	suite.Require().NoError(err, "the creation time of a manifest pushed without one")
+}
+
+func testPullRepositoryIndex(suite *TestRegistry) {
+	indexData, err := os.ReadFile("testdata/repository-index.yaml")
+	suite.Require().NoError(err, "no error loading the test index")
+	host := suite.DockerRegistryHost
+
+	gzipLayer := testArtifactBlob{mediaType: RepositoryIndexGzipLayerMediaType, data: gzipTestBytes(suite.T(), indexData)}
+	rawLayer := testArtifactBlob{mediaType: RepositoryIndexLayerMediaType, data: indexData}
+	otherLayer := testArtifactBlob{mediaType: "application/octet-stream", data: []byte("not an index")}
+	indexConfig := content.NewDescriptorFromBytes(RepositoryIndexArtifactType, []byte("{}"))
+	indexManifest := func(artifactType string, config ocispec.Descriptor, layers ...testArtifactBlob) ocispec.Manifest {
+		return ocispec.Manifest{
+			SchemaVersion: 2,
+			MediaType:     ocispec.MediaTypeImageManifest,
+			ArtifactType:  artifactType,
+			Config:        config,
+			Layers:        testDescriptors(layers...),
+		}
+	}
+
+	// An index pushed by Helm is pulled back unchanged.
+	pushed, err := suite.RegistryClient.PushRepositoryIndex(indexData, host+"/testrepo/index:latest")
+	suite.Require().NoError(err, "no error pushing the repository index")
+	ref := host + "/testrepo/index:latest"
+
+	// Manifests other tools may produce, each pushed under its own tag.
+	tests := []struct {
+		name     string
+		tag      string
+		manifest ocispec.Manifest
+		blobs    []testArtifactBlob
+		wantErr  string
+	}{
+		{
+			name:     "uncompressed index.yaml layer",
+			tag:      "raw",
+			manifest: indexManifest(RepositoryIndexArtifactType, ocispec.DescriptorEmptyJSON, rawLayer),
+			blobs:    []testArtifactBlob{rawLayer},
+		},
+		{
+			name:     "manifest without artifactType",
+			tag:      "legacy",
+			manifest: indexManifest("", indexConfig, gzipLayer),
+			blobs:    []testArtifactBlob{gzipLayer},
+		},
+		{
+			name:     "layer of another media type is ignored",
+			tag:      "extra-layer",
+			manifest: indexManifest(RepositoryIndexArtifactType, ocispec.DescriptorEmptyJSON, gzipLayer, otherLayer),
+			blobs:    []testArtifactBlob{gzipLayer, otherLayer},
+		},
+		{
+			name:     "no index.yaml layer",
+			tag:      "no-layer",
+			manifest: indexManifest(RepositoryIndexArtifactType, ocispec.DescriptorEmptyJSON, otherLayer),
+			blobs:    []testArtifactBlob{otherLayer},
+			wantErr:  "no repository index layer",
+		},
+		{
+			name:     "two index.yaml layers",
+			tag:      "two-layers",
+			manifest: indexManifest(RepositoryIndexArtifactType, ocispec.DescriptorEmptyJSON, gzipLayer, rawLayer),
+			blobs:    []testArtifactBlob{gzipLayer, rawLayer},
+			wantErr:  "multiple repository index layers",
+		},
+		{
+			name:     "Helm plugin",
+			tag:      "plugin",
+			manifest: indexManifest(PluginArtifactType, ocispec.DescriptorEmptyJSON, otherLayer),
+			blobs:    []testArtifactBlob{otherLayer},
+			wantErr:  "unsupported artifact type",
+		},
+		{
+			name:     "another artifact type, with the index type as config media type",
+			tag:      "other-type",
+			manifest: indexManifest("application/vnd.example.custom.v1+json", indexConfig, gzipLayer),
+			blobs:    []testArtifactBlob{gzipLayer},
+			wantErr:  "unsupported artifact type",
+		},
+	}
+	for _, tt := range tests {
+		ref := host + "/testrepo/index:" + tt.tag
+		suite.pushTestManifest(ref, tt.manifest, tt.blobs...)
+
+		result, err := suite.RegistryClient.PullRepositoryIndex("oci://" + ref)
+		if tt.wantErr != "" {
+			suite.Require().ErrorContains(err, tt.wantErr, tt.name)
+			suite.Nil(result, tt.name)
+			continue
+		}
+		suite.Require().NoError(err, "%s: no error pulling the repository index", tt.name)
+		suite.Equal(indexData, result.Data, tt.name)
+		suite.Equal(ref, result.Ref, tt.name)
+	}
+
+	// The index Helm pushed is pulled back unchanged.
+	result, err := suite.RegistryClient.PullRepositoryIndex(ref)
+	suite.Require().NoError(err, "no error pulling the repository index")
+	suite.Equal(indexData, result.Data)
+	suite.Equal(ref, result.Ref)
+	suite.Equal(pushed.ManifestDigest, result.ManifestDigest)
+
+	// A digest pins the manifest, whatever tag is given with it.
+	wantRef := host + "/testrepo/index@" + pushed.ManifestDigest
+	for _, ref := range []string{
+		wantRef,
+		host + "/testrepo/index:wrongtag@" + pushed.ManifestDigest,
+	} {
+		result, err := suite.RegistryClient.PullRepositoryIndex("oci://" + ref)
+		suite.Require().NoError(err, "no error pulling the repository index %s", ref)
+		suite.Equal(wantRef, result.Ref)
+		suite.Equal(indexData, result.Data)
+	}
+
+	// A chart is not an index.
+	chartData, err := os.ReadFile("../downloader/testdata/local-subchart-0.1.0.tgz")
+	suite.Require().NoError(err, "no error loading the test chart")
+	meta, err := extractChartMeta(chartData)
+	suite.Require().NoError(err, "no error extracting the chart metadata")
+	chartRef := fmt.Sprintf("%s/testrepo/%s:%s", host, meta.Name, meta.Version)
+	_, err = suite.RegistryClient.Push(chartData, chartRef)
+	suite.Require().NoError(err, "no error pushing the test chart")
+	_, err = suite.RegistryClient.PullRepositoryIndex(chartRef)
+	suite.Require().ErrorContains(err, "is a Helm chart, not a repository index")
+
+	// An OCI image index is not an image manifest. The fake registry that
+	// serves one speaks plain HTTP, whatever transport the suite's registry uses.
+	fakeClient, err := NewClient(
+		ClientOptPlainHTTP(),
+		ClientOptCredentialsFile(filepath.Join(suite.WorkspaceDir, "fake-registry-credentials")),
+	)
+	suite.Require().NoError(err, "no error creating a client for the fake registry")
+	_, err = fakeClient.PullRepositoryIndex(suite.FakeRegistryHost + "/testrepo/image-index:0.1.0")
+	suite.Require().ErrorContains(err, "expected an OCI image manifest")
 }

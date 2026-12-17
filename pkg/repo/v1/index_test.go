@@ -440,6 +440,63 @@ func TestIndexAdd(t *testing.T) {
 	require.Error(t, i.MustAdd(&chart.Metadata{}, "error-0.1.0.tgz", "", ""), "expected error adding to index")
 }
 
+// With an oci:// base, a chart is named by its repository and tag instead of
+// by a file name.
+func TestIndexDirectory_OCI(t *testing.T) {
+	for _, tt := range []struct {
+		baseURL, frobnitzURL, zarthalURL string
+	}{
+		{"oci://example.com/charts", "oci://example.com/charts/frobnitz:1.2.3", "oci://example.com/charts/universe/zarthal:1.0.0"},
+		{"oci://", "./frobnitz:1.2.3", "./universe/zarthal:1.0.0"},
+	} {
+		index, err := IndexDirectory("testdata/repository", tt.baseURL)
+		require.NoErrorf(t, err, "unexpected error indexing with base %q", tt.baseURL)
+		require.Len(t, index.Entries, 3)
+
+		frobnitz := index.Entries["frobnitz"][0]
+		assert.Equalf(t, tt.frobnitzURL, frobnitz.URLs[0], "the URL of frobnitz with base %q", tt.baseURL)
+		assert.NotEmpty(t, frobnitz.Digest)
+
+		zarthal := index.Entries["zarthal"][0]
+		assert.Equalf(t, tt.zarthalURL, zarthal.URLs[0], "the URL of zarthal with base %q", tt.baseURL)
+		assert.NotEmpty(t, zarthal.Digest)
+	}
+}
+
+// Every relative URL that IndexDirectory writes for an oci:// repository
+// resolves back to the chart, wherever the repository's index lives.
+func TestIndexDirectory_OCIRelativeResolves(t *testing.T) {
+	index, err := IndexDirectory("testdata/repository", "oci://")
+	require.NoError(t, err)
+
+	for name, versions := range index.Entries {
+		for _, cv := range versions {
+			resolved, err := ResolveReferenceURL("oci://h/team/index", cv.URLs[0])
+			require.NoErrorf(t, err, "unexpected error resolving %q", cv.URLs[0])
+
+			want := "oci://h/team/" + name + ":" + cv.Version
+			if name == "zarthal" {
+				want = "oci://h/team/universe/zarthal:" + cv.Version
+			}
+			assert.Equalf(t, want, resolved, "the URL of %s resolved against oci://h/team/index", name)
+		}
+	}
+}
+
+func TestIndexAdd_OCI(t *testing.T) {
+	for _, tt := range []struct {
+		baseURL, chartURL string
+	}{
+		{"oci://example.com/charts", "oci://example.com/charts/alpine:1.0.0_build.1"},
+		{"oci://", "./alpine:1.0.0_build.1"},
+	} {
+		i := NewIndexFile()
+		md := &chart.Metadata{APIVersion: "v2", Name: "alpine", Version: "1.0.0+build.1"}
+		require.NoErrorf(t, i.MustAdd(md, "/x/alpine-1.0.0+build.1.tgz", tt.baseURL, "sha256:1234567890"), "unexpected error adding to index with base %q", tt.baseURL)
+		assert.Equalf(t, tt.chartURL, i.Entries["alpine"][0].URLs[0], "the URL of alpine with base %q", tt.baseURL)
+	}
+}
+
 func TestIndexWrite(t *testing.T) {
 	i := NewIndexFile()
 	require.NoError(t, i.MustAdd(&chart.Metadata{APIVersion: "v2", Name: "clipper", Version: "0.1.0"}, "clipper-0.1.0.tgz", "http://example.com/charts", "sha256:1234567890"))

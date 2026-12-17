@@ -19,7 +19,11 @@ package cmd
 import (
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestRepoListOutputCompletion(t *testing.T) {
@@ -57,4 +61,24 @@ func TestRepoList(t *testing.T) {
 	}
 
 	runTestCmd(t, tests)
+}
+
+func TestRepoListCmd_OCI(t *testing.T) {
+	defer resetEnv()()
+
+	srv, _, dir := addOCIRepository(t)
+	indexRef := "oci://" + srv.RegistryURL + "/" + ociIndexRef + ":latest"
+
+	_, out, err := executeActionCommandC(storageFixture(), fmt.Sprintf(
+		"repo list --repository-config %s --repository-cache %s", filepath.Join(dir, "repositories.yaml"), dir))
+	require.NoError(t, err, "output: %s", out)
+
+	var listed bool
+	for line := range strings.SplitSeq(out, "\n") {
+		if strings.HasSuffix(line, indexRef) {
+			listed = true
+			assert.True(t, strings.HasPrefix(line, "platform"), "the repository is not listed with its name: %q", line)
+		}
+	}
+	assert.True(t, listed, "%s is not listed in:\n%s", indexRef, out)
 }

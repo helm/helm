@@ -81,7 +81,7 @@ func TestOCIGetter(t *testing.T) {
 func TestOCIHTTPTransportReuse(t *testing.T) {
 	g := OCIGetter{}
 
-	_, err := g.newRegistryClient()
+	_, err := g.newRegistryClient("oci://example.com/repo")
 
 	require.NoError(t, err)
 
@@ -89,7 +89,7 @@ func TestOCIHTTPTransportReuse(t *testing.T) {
 
 	transport1 := g.transport
 
-	_, err = g.newRegistryClient()
+	_, err = g.newRegistryClient("oci://example.com/repo")
 
 	require.NoError(t, err)
 

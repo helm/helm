@@ -91,12 +91,6 @@ func (p *Pull) Run(chartRef string) (string, error) {
 		ContentCache:     p.Settings.ContentCache,
 	}
 
-	if registry.IsOCI(chartRef) {
-		c.Options = append(c.Options,
-			getter.WithRegistryClient(p.cfg.RegistryClient))
-		c.RegistryClient = p.cfg.RegistryClient
-	}
-
 	if p.Verify {
 		c.Verify = downloader.VerifyAlways
 	} else if p.VerifyLater {
@@ -116,8 +110,12 @@ func (p *Pull) Run(chartRef string) (string, error) {
 	}
 
 	downloadSourceRef := chartRef
+	version := p.Version
+	var cv *repo.ChartVersion
 	if p.RepoURL != "" {
-		chartURL, err := repo.FindChartInRepoURL(
+		var chartURL string
+		var err error
+		cv, chartURL, err = repo.FindChartVersionInRepoURL(
 			p.RepoURL,
 			chartRef,
 			getter.All(p.Settings),
@@ -125,16 +123,38 @@ func (p *Pull) Run(chartRef string) (string, error) {
 			repo.WithClientTLS(p.CertFile, p.KeyFile, p.CaFile),
 			repo.WithUsernamePassword(p.Username, p.Password),
 			repo.WithInsecureSkipTLSVerify(p.InsecureSkipTLSVerify),
+			repo.WithPlainHTTP(p.PlainHTTP),
 			repo.WithPassCredentialsAll(p.PassCredentialsAll),
 		)
 		if err != nil {
 			return out.String(), err
 		}
 		downloadSourceRef = chartURL
+		if registry.IsOCI(chartURL) {
+			// The index picked the version, and the URL names it: by a tag
+			// or by a digest. A version given on the command line, a range
+			// in particular, was resolved from the index and does not apply
+			// to the URL.
+			version = ""
+		}
 	}
 
-	saved, v, err := c.DownloadTo(downloadSourceRef, p.Version, dest)
+	if registry.IsOCI(downloadSourceRef) {
+		// A chart in an OCI registry is pulled through the client of the
+		// command line. It has the credentials, plain HTTP and TLS settings
+		// given for the repository. A chart on another registry gets the
+		// credentials of the credential store only.
+		c.Options = append(c.Options, getter.WithRegistryClient(p.cfg.RegistryClient))
+		c.RegistryClient = p.cfg.RegistryClient
+	}
+
+	saved, v, err := c.DownloadTo(downloadSourceRef, version, dest)
 	if err != nil {
+		return out.String(), err
+	}
+	if err := verifyOCIIndexDigest(saved, chartRef, p.RepoURL, cv); err != nil {
+		os.Remove(saved)
+		os.Remove(saved + ".prov")
 		return out.String(), err
 	}
 

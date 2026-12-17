@@ -19,8 +19,10 @@ package cmd
 import (
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -224,4 +226,77 @@ func TestTemplateFileCompletion(t *testing.T) {
 	checkFileCompletion(t, "template --generate-name", true)
 	checkFileCompletion(t, "template myname", true)
 	checkFileCompletion(t, "template myname mychart", false)
+}
+
+// TestTemplate_OCIIndexRepoChart renders a chart that the index of a chart
+// repository hosted in an OCI registry lists. The chart is the one of the
+// test data, which the test renders from its archive for the comparison.
+func TestTemplate_OCIIndexRepoChart(t *testing.T) {
+	defer resetEnv()()
+
+	_, _, dir := addOCIRepository(t)
+
+	_, expected, err := executeActionCommand("template demo " + ociChartArchive)
+	require.NoError(t, err, expected)
+
+	_, out, err := executeActionCommand("template demo platform/oci-dependent-chart " + ociRepoFilesFlags(dir))
+	require.NoError(t, err, out)
+	assert.Equal(t, expected, out, "the chart of the repository does not render like the chart of the test data")
+}
+
+func TestTemplate_RepoOCI(t *testing.T) {
+	defer resetEnv()()
+
+	srv, indexRef, _, _ := ociIndexFixture(t)
+	// Without a tag, the index artifact has the default tag, "latest".
+	indexRef = strings.TrimSuffix(indexRef, ":latest")
+
+	_, expected, err := executeActionCommand("template demo " + ociChartArchive)
+	require.NoError(t, err, expected)
+
+	cmd := "template demo oci-dependent-chart " + ociIndexRepoFlags(indexRef, srv)
+	_, out, err := executeActionCommand(cmd)
+	require.NoError(t, err, out)
+
+	// The registry client reports the pull, as it does for a chart given by
+	// an oci:// reference. What follows is the rendered chart.
+	report, rendered, ok := strings.Cut(out, "\n---\n")
+	require.True(t, ok, "output: %s", out)
+	assert.Regexp(t, `(?m)^Pulled: \S+/u/ocitestuser/oci-dependent-chart:0\.1\.0\nDigest: sha256:[0-9a-f]{64}$`, report)
+	assert.Equal(t, expected, "---\n"+rendered, "the chart of the repository does not render like the chart of the test data")
+}
+
+func TestTemplate_RepoOCI_VersionRange(t *testing.T) {
+	defer resetEnv()()
+
+	srv, indexRef, _, _ := ociIndexFixture(t)
+
+	cmd := "template demo oci-dependent-chart " + ociIndexRepoFlags(indexRef, srv, "--version '^0.1'")
+	_, out, err := executeActionCommand(cmd)
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "kind: Deployment")
+}
+
+func TestTemplate_RepoOCI_RegistryLogin(t *testing.T) {
+	defer resetEnv()()
+
+	_, indexRef, registryConfig, _ := ociIndexFixture(t)
+
+	cmd := fmt.Sprintf("template demo oci-dependent-chart --repo %s --plain-http --registry-config %s", indexRef, registryConfig)
+	_, out, err := executeActionCommand(cmd)
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "kind: Deployment")
+}
+
+func TestTemplate_RepoOCI_DigestMismatch(t *testing.T) {
+	defer resetEnv()()
+
+	srv, indexRef, _, indexData := ociIndexFixture(t)
+	index := parseOCIIndex(t, indexData)
+	ociChartVersion(t, index).Digest = "0000000000000000000000000000000000000000000000000000000000000000"
+	pushOCIIndex(t, srv, index)
+
+	cmd := "template demo oci-dependent-chart " + ociIndexRepoFlags(indexRef, srv)
+	_, _, err := executeActionCommand(cmd)
+	require.ErrorContains(t, err, "downloaded content digest mismatched")
 }

@@ -51,6 +51,7 @@ import (
 	"helm.sh/helm/v4/pkg/kube"
 	kubefake "helm.sh/helm/v4/pkg/kube/fake"
 	"helm.sh/helm/v4/pkg/postrenderer"
+	"helm.sh/helm/v4/pkg/provenance"
 	"helm.sh/helm/v4/pkg/registry"
 	ri "helm.sh/helm/v4/pkg/release"
 	rcommon "helm.sh/helm/v4/pkg/release/common"
@@ -882,6 +883,31 @@ func urlEqual(u1, u2 *url.URL) bool {
 	return u1.Scheme == u2.Scheme && u1.Hostname() == u2.Hostname() && portOrDefault(u1) == portOrDefault(u2)
 }
 
+// verifyOCIIndexDigest checks that the chart archive at path has the digest
+// that the index at repoURL lists for the chart, when that index is an
+// artifact in an OCI registry and lists a digest.
+//
+// A chart in an OCI registry is pulled by a tag, which can be moved. The
+// digest in the index is what tells that the right chart was pulled.
+//
+// An index on an HTTP server is not checked here. The downloader checks its
+// digests for every chart that it caches, and "helm pull", which does not
+// cache, does not check them.
+func verifyOCIIndexDigest(path, chart, repoURL string, cv *repo.ChartVersion) error {
+	if cv == nil || cv.Digest == "" || !registry.IsOCI(repoURL) {
+		return nil
+	}
+	actual, err := provenance.DigestFile(path)
+	if err != nil {
+		return fmt.Errorf("failed to check the digest of chart %q: %w", chart, err)
+	}
+	expected := strings.TrimPrefix(cv.Digest, "sha256:")
+	if !strings.EqualFold(expected, actual) {
+		return fmt.Errorf("chart %q downloaded content digest mismatched: expected sha256:%s, got sha256:%s", chart, expected, actual)
+	}
+	return nil
+}
+
 // LocateChart looks for a chart directory in known places, and returns either the full path or an error.
 //
 // This does not ensure that the chart is well-formed; only that the requested filename exists.
@@ -935,15 +961,17 @@ func (c *ChartPathOptions) LocateChart(name string, settings *cli.EnvSettings) (
 		RegistryClient:   c.registryClient,
 	}
 
-	if registry.IsOCI(name) {
-		dl.Options = append(dl.Options, getter.WithRegistryClient(c.registryClient))
-	}
-
 	if c.Verify {
 		dl.Verify = downloader.VerifyAlways
 	}
+	// The entry of the chart in the index of --repo, when the chart comes
+	// from there. It lists the digest that the chart is checked against.
+	var cv *repo.ChartVersion
+	chartRef := name
 	if c.RepoURL != "" {
-		chartURL, err := repo.FindChartInRepoURL(
+		var chartURL string
+		var err error
+		cv, chartURL, err = repo.FindChartVersionInRepoURL(
 			c.RepoURL,
 			name,
 			getter.All(settings),
@@ -951,6 +979,7 @@ func (c *ChartPathOptions) LocateChart(name string, settings *cli.EnvSettings) (
 			repo.WithClientTLS(c.CertFile, c.KeyFile, c.CaFile),
 			repo.WithUsernamePassword(c.Username, c.Password),
 			repo.WithInsecureSkipTLSVerify(c.InsecureSkipTLSVerify),
+			repo.WithPlainHTTP(c.PlainHTTP),
 			repo.WithPassCredentialsAll(c.PassCredentialsAll),
 		)
 		if err != nil {
@@ -977,8 +1006,24 @@ func (c *ChartPathOptions) LocateChart(name string, settings *cli.EnvSettings) (
 		} else {
 			dl.Options = append(dl.Options, getter.WithBasicAuth("", ""))
 		}
+
+		if registry.IsOCI(chartURL) {
+			// The index picked the version, and the URL names it: by a tag
+			// or by a digest. A version given on the command line, a range
+			// in particular, was resolved from the index and does not apply
+			// to the URL.
+			version = ""
+		}
 	} else {
 		dl.Options = append(dl.Options, getter.WithBasicAuth(c.Username, c.Password))
+	}
+
+	if registry.IsOCI(name) {
+		// A chart in an OCI registry is pulled through the client of the
+		// command line. It has the credentials, plain HTTP and TLS settings
+		// given for the repository. A chart on another registry gets the
+		// credentials of the credential store only.
+		dl.Options = append(dl.Options, getter.WithRegistryClient(c.registryClient))
 	}
 
 	if err := os.MkdirAll(settings.RepositoryCache, 0o755); err != nil {
@@ -987,6 +1032,9 @@ func (c *ChartPathOptions) LocateChart(name string, settings *cli.EnvSettings) (
 
 	filename, _, err := dl.DownloadToCache(name, version)
 	if err != nil {
+		return "", err
+	}
+	if err := verifyOCIIndexDigest(filename, chartRef, c.RepoURL, cv); err != nil {
 		return "", err
 	}
 

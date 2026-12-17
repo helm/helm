@@ -32,6 +32,7 @@ import (
 	"helm.sh/helm/v4/internal/fileutil"
 	"helm.sh/helm/v4/pkg/getter"
 	"helm.sh/helm/v4/pkg/helmpath"
+	"helm.sh/helm/v4/pkg/registry"
 )
 
 // Entry represents a collection of parameters for chart repository
@@ -45,6 +46,10 @@ type Entry struct {
 	CAFile                string `json:"caFile"`
 	InsecureSkipTLSVerify bool   `json:"insecure_skip_tls_verify"`
 	PassCredentialsAll    bool   `json:"pass_credentials_all"`
+	// PlainHTTP uses plain HTTP instead of HTTPS for an oci:// repository.
+	// It applies to the repository's own registry host only; charts listed
+	// in the index on another registry are not affected.
+	PlainHTTP bool `json:"plain_http,omitempty"`
 }
 
 // MaxIndexGetSize is the maximum size of a repository index.yaml that will be
@@ -90,19 +95,31 @@ func NewChartRepository(cfg *Entry, getters getter.Providers) (*ChartRepository,
 
 // DownloadIndexFile fetches the index from a repository.
 func (r *ChartRepository) DownloadIndexFile() (string, error) {
-	indexURL, err := ResolveReferenceURL(r.Config.URL, "index.yaml")
-	if err != nil {
-		return "", err
-	}
-
-	resp, err := r.Client.Get(indexURL,
+	opts := []getter.Option{
 		getter.WithURL(r.Config.URL),
 		getter.WithInsecureSkipVerifyTLS(r.Config.InsecureSkipTLSVerify),
 		getter.WithTLSClientConfig(r.Config.CertFile, r.Config.KeyFile, r.Config.CAFile),
 		getter.WithBasicAuth(r.Config.Username, r.Config.Password),
 		getter.WithPassCredentialsAll(r.Config.PassCredentialsAll),
 		getter.WithMaxResponseBodySize(MaxIndexGetSize),
-	)
+	}
+
+	// An OCI repository is an index artifact. Its URL is the reference of the
+	// artifact, tag or digest included; it has no index.yaml to resolve.
+	indexURL := r.Config.URL
+	if registry.IsOCI(r.Config.URL) {
+		opts = append(opts,
+			getter.WithArtifactType("repository-index"),
+			getter.WithPlainHTTP(r.Config.PlainHTTP),
+		)
+	} else {
+		var err error
+		if indexURL, err = ResolveReferenceURL(r.Config.URL, "index.yaml"); err != nil {
+			return "", err
+		}
+	}
+
+	resp, err := r.Client.Get(indexURL, opts...)
 	if err != nil {
 		return "", err
 	}
@@ -143,6 +160,7 @@ type findChartInRepoURLOptions struct {
 	KeyFile               string
 	CAFile                string
 	ChartVersion          string
+	PlainHTTP             bool
 }
 
 type FindChartInRepoURLOption func(*findChartInRepoURLOptions)
@@ -178,6 +196,14 @@ func WithClientTLS(certFile, keyFile, caFile string) FindChartInRepoURLOption {
 	}
 }
 
+// WithPlainHTTP uses plain HTTP to reach an oci:// repository. It applies to
+// the repository's own registry host only.
+func WithPlainHTTP(plainHTTP bool) FindChartInRepoURLOption {
+	return func(options *findChartInRepoURLOptions) {
+		options.PlainHTTP = plainHTTP
+	}
+}
+
 // WithInsecureSkipTLSVerify skips TLS verification for repository communication
 func WithInsecureSkipTLSVerify(insecureSkipTLSVerify bool) FindChartInRepoURLOption {
 	return func(options *findChartInRepoURLOptions) {
@@ -188,6 +214,13 @@ func WithInsecureSkipTLSVerify(insecureSkipTLSVerify bool) FindChartInRepoURLOpt
 // FindChartInRepoURL finds chart in chart repository pointed by repoURL
 // without adding repo to repositories
 func FindChartInRepoURL(repoURL, chartName string, getters getter.Providers, options ...FindChartInRepoURLOption) (string, error) {
+	_, chartURL, err := FindChartVersionInRepoURL(repoURL, chartName, getters, options...)
+	return chartURL, err
+}
+
+// FindChartVersionInRepoURL is like FindChartInRepoURL, but also returns the
+// chart's entry from the repository's index, including its digest and metadata.
+func FindChartVersionInRepoURL(repoURL, chartName string, getters getter.Providers, options ...FindChartInRepoURLOption) (*ChartVersion, string, error) {
 	opts := findChartInRepoURLOptions{}
 	for _, option := range options {
 		option(&opts)
@@ -208,14 +241,15 @@ func FindChartInRepoURL(repoURL, chartName string, getters getter.Providers, opt
 		CAFile:                opts.CAFile,
 		Name:                  name,
 		InsecureSkipTLSVerify: opts.InsecureSkipTLSVerify,
+		PlainHTTP:             opts.PlainHTTP,
 	}
 	r, err := NewChartRepository(&c, getters)
 	if err != nil {
-		return "", err
+		return nil, "", err
 	}
 	idx, err := r.DownloadIndexFile()
 	if err != nil {
-		return "", fmt.Errorf("looks like %q is not a valid chart repository or cannot be reached: %w", repoURL, err)
+		return nil, "", fmt.Errorf("looks like %q is not a valid chart repository or cannot be reached: %w", repoURL, err)
 	}
 	defer func() {
 		os.RemoveAll(filepath.Join(r.CachePath, helmpath.CacheChartsFile(r.Config.Name)))
@@ -225,7 +259,7 @@ func FindChartInRepoURL(repoURL, chartName string, getters getter.Providers, opt
 	// Read the index file for the repository to get chart information and return chart URL
 	repoIndex, err := LoadIndexFile(idx)
 	if err != nil {
-		return "", err
+		return nil, "", err
 	}
 
 	errMsg := fmt.Sprintf("chart %q", chartName)
@@ -234,29 +268,39 @@ func FindChartInRepoURL(repoURL, chartName string, getters getter.Providers, opt
 	}
 	cv, err := repoIndex.Get(chartName, opts.ChartVersion)
 	if err != nil {
-		return "", ChartNotFoundError{
+		return nil, "", ChartNotFoundError{
 			Chart:   errMsg,
 			RepoURL: repoURL,
 		}
 	}
 
 	if len(cv.URLs) == 0 {
-		return "", fmt.Errorf("%s has no downloadable URLs", errMsg)
+		return nil, "", fmt.Errorf("%s has no downloadable URLs", errMsg)
 	}
 
 	chartURL := cv.URLs[0]
 
 	absoluteChartURL, err := ResolveReferenceURL(repoURL, chartURL)
 	if err != nil {
-		return "", fmt.Errorf("failed to make chart URL absolute: %w", err)
+		return nil, "", fmt.Errorf("failed to make chart URL absolute: %w", err)
 	}
 
-	return absoluteChartURL, nil
+	return cv, absoluteChartURL, nil
 }
 
 // ResolveReferenceURL resolves refURL relative to baseURL.
 // If refURL is absolute, it simply returns refURL.
+//
+// For an oci:// baseURL (HIP-9999), relative references resolve against the
+// parent namespace of the index artifact: the last path segment (the index
+// name, tag, or digest) is replaced per RFC 3986, and any trailing "/" on
+// baseURL is ignored. A relative OCI chart reference must start with "./" or a
+// directory prefix because a bare "name:tag" parses as a URL scheme.
 func ResolveReferenceURL(baseURL, refURL string) (string, error) {
+	if registry.IsOCI(baseURL) {
+		return resolveOCIReferenceURL(baseURL, refURL)
+	}
+
 	parsedRefURL, err := url.Parse(refURL)
 	if err != nil {
 		return "", fmt.Errorf("failed to parse %s as URL: %w", refURL, err)
@@ -278,6 +322,32 @@ func ResolveReferenceURL(baseURL, refURL string) (string, error) {
 	resolvedURL := parsedBaseURL.ResolveReference(parsedRefURL)
 	resolvedURL.RawQuery = parsedBaseURL.RawQuery
 	return resolvedURL.String(), nil
+}
+
+func resolveOCIReferenceURL(baseURL, refURL string) (string, error) {
+	const relative = "relative OCI chart references must start with \"./\""
+
+	ref, err := url.Parse(refURL)
+	if err != nil {
+		return "", fmt.Errorf("invalid chart URL %q (%s): %w", refURL, relative, err)
+	}
+	if ref.IsAbs() {
+		// A tag or digest without "./" parses as a scheme.
+		if ref.Host == "" {
+			return "", fmt.Errorf("invalid chart URL %q: %s", refURL, relative)
+		}
+		return refURL, nil
+	}
+
+	base, err := url.Parse(baseURL)
+	if err != nil {
+		return "", fmt.Errorf("failed to parse %s as URL: %w", baseURL, err)
+	}
+	// ResolveReference treats the last segment as a file whatever follows the
+	// final slash, so a trailing one is removed first.
+	base.Path = strings.TrimSuffix(base.Path, "/")
+	base.RawPath = strings.TrimSuffix(base.RawPath, "/")
+	return base.ResolveReference(ref).String(), nil
 }
 
 func (e *Entry) String() string {

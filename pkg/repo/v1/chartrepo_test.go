@@ -262,6 +262,39 @@ func TestResolveReferenceURL(t *testing.T) {
 	}
 }
 
+// Relative chart URLs of an oci:// repository resolve against it by RFC 3986
+// rules: its last path segment, the index with its tag or digest, is replaced.
+func TestResolveReferenceURL_OCI(t *testing.T) {
+	for _, tt := range []struct {
+		baseURL, refURL, chartURL string
+		wantErr                   string
+	}{
+		{"oci://h/team/index:latest", "./mychart:1.2.3", "oci://h/team/mychart:1.2.3", ""},
+		{"oci://h/team/index", "./mychart:1.2.3", "oci://h/team/mychart:1.2.3", ""},
+		{"oci://h/team/index/", "./mychart:1.2.3", "oci://h/team/mychart:1.2.3", ""},
+		{"oci://h/team/index@sha256:abcd", "./mychart:1.2.3", "oci://h/team/mychart:1.2.3", ""},
+		{"oci://h/team/index:v1@sha256:abcd", "./mychart:1.2.3", "oci://h/team/mychart:1.2.3", ""},
+		{"oci://localhost:5000/index", "./mychart:1.2.3", "oci://localhost:5000/mychart:1.2.3", ""},
+		{"oci://h/team/index", "sub/mychart:1.2.3", "oci://h/team/sub/mychart:1.2.3", ""},
+		{"oci://h/team/index", "../x/mychart:1.2.3", "oci://h/x/mychart:1.2.3", ""},
+		{"oci://h/team/index", "./mychart@sha256:ff", "oci://h/team/mychart@sha256:ff", ""},
+		{"oci://h/team/index", "oci://other/c:1.0.0", "oci://other/c:1.0.0", ""},
+		{"oci://h/team/index", "https://cdn/c-1.0.0.tgz", "https://cdn/c-1.0.0.tgz", ""},
+
+		// Without "./" or a directory, a tag reads as a scheme.
+		{"oci://h/team/index", "mychart:1.2.3", "", `must start with "./"`},
+		{"oci://h/team/index", "mychart@sha256:ff", "", `must start with "./"`},
+	} {
+		chartURL, err := ResolveReferenceURL(tt.baseURL, tt.refURL)
+		if tt.wantErr != "" {
+			require.ErrorContainsf(t, err, tt.wantErr, "expected an error from ResolveReferenceURL(%q, %q)", tt.baseURL, tt.refURL)
+			continue
+		}
+		require.NoErrorf(t, err, "unexpected error in ResolveReferenceURL(%q, %q)", tt.baseURL, tt.refURL)
+		assert.Equalf(t, chartURL, tt.chartURL, "expected ResolveReferenceURL(%q, %q) to equal %q, got %q", tt.baseURL, tt.refURL, tt.chartURL, chartURL)
+	}
+}
+
 func TestDownloadIndexFileMaxIndexEntries(t *testing.T) {
 	orig := MaxIndexEntries
 	MaxIndexEntries = 2
