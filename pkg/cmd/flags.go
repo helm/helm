@@ -29,6 +29,8 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
+	metav1validation "k8s.io/apimachinery/pkg/apis/meta/v1/validation"
+	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/klog/v2"
 
 	"helm.sh/helm/v4/pkg/action"
@@ -45,7 +47,37 @@ const (
 	outputFlag         = "output"
 	postRenderFlag     = "post-renderer"
 	postRenderArgsFlag = "post-renderer-args"
+	fieldManagerFlag   = "field-manager"
 )
+
+// bindFieldManagerFlag binds the --field-manager flag, which overrides the name
+// Helm records as the manager of Kubernetes managedFields.
+func bindFieldManagerFlag(cmd *cobra.Command, target *string) {
+	cmd.Flags().StringVar(target, fieldManagerFlag, "", "name of the manager used to track field ownership in Kubernetes managedFields (defaults to \"helm\")")
+}
+
+// applyFieldManager returns the Kubernetes client a single command run must
+// use to record name as the manager of Kubernetes managedFields.
+//
+// The client held by cfg is never modified: a derived client is returned
+// instead, and the command runs its action with that client. An empty name
+// keeps the client from cfg.
+func applyFieldManager(cfg *action.Configuration, name string) (kube.Interface, error) {
+	if name == "" {
+		return cfg.KubeClient, nil
+	}
+
+	if errs := metav1validation.ValidateFieldManager(name, field.NewPath(fieldManagerFlag)); len(errs) > 0 {
+		return nil, fmt.Errorf("invalid --%s value: %w", fieldManagerFlag, errs.ToAggregate())
+	}
+
+	client, ok := cfg.KubeClient.(kube.FieldManagerClient)
+	if !ok {
+		return nil, fmt.Errorf("--%s is not supported by the configured Kubernetes client", fieldManagerFlag)
+	}
+
+	return client.WithFieldManager(name), nil
+}
 
 func addValueOptionsFlags(f *pflag.FlagSet, v *values.Options) {
 	f.StringSliceVarP(&v.ValueFiles, "values", "f", []string{}, "specify values in a YAML file or a URL (can specify multiple)")

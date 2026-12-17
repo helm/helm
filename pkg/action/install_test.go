@@ -1100,7 +1100,7 @@ func TestInstallCRDs(t *testing.T) {
 
 	require.Len(t, crdsToInstall, 1)
 	assert.Equal(t, crdsToInstall[0].File.Data, mockFile.Data)
-	require.NoError(t, instAction.installCRDs(crdsToInstall))
+	require.NoError(t, instAction.installCRDs(instAction.cfg, crdsToInstall))
 }
 
 func TestInstallCRDs_AlreadyExist(t *testing.T) {
@@ -1123,7 +1123,7 @@ func TestInstallCRDs_AlreadyExist(t *testing.T) {
 	mockChart := buildChart(withFile(mockFile))
 	crdsToInstall := mockChart.CRDObjects()
 
-	assert.NoError(t, instAction.installCRDs(crdsToInstall))
+	assert.NoError(t, instAction.installCRDs(instAction.cfg, crdsToInstall))
 }
 
 func TestInstallCRDs_KubeClient_BuildError(t *testing.T) {
@@ -1140,7 +1140,7 @@ func TestInstallCRDs_KubeClient_BuildError(t *testing.T) {
 	mockChart := buildChart(withFile(mockFile))
 	crdsToInstall := mockChart.CRDObjects()
 
-	require.Error(t, instAction.installCRDs(crdsToInstall), "failed to install CRD")
+	require.Error(t, instAction.installCRDs(instAction.cfg, crdsToInstall), "failed to install CRD")
 }
 
 func TestInstallCRDs_KubeClient_CreateError(t *testing.T) {
@@ -1157,7 +1157,7 @@ func TestInstallCRDs_KubeClient_CreateError(t *testing.T) {
 	mockChart := buildChart(withFile(mockFile))
 	crdsToInstall := mockChart.CRDObjects()
 
-	require.Error(t, instAction.installCRDs(crdsToInstall), "failed to install CRD")
+	require.Error(t, instAction.installCRDs(instAction.cfg, crdsToInstall), "failed to install CRD")
 }
 
 func TestInstallCRDs_WaiterError(t *testing.T) {
@@ -1175,7 +1175,7 @@ func TestInstallCRDs_WaiterError(t *testing.T) {
 	mockChart := buildChart(withFile(mockFile))
 	crdsToInstall := mockChart.CRDObjects()
 
-	require.Error(t, instAction.installCRDs(crdsToInstall), "wait error")
+	require.Error(t, instAction.installCRDs(instAction.cfg, crdsToInstall), "wait error")
 }
 
 // TestInstallCRDs_HookOnlyStrategyStillWaitsForEstablishment guards against
@@ -1196,7 +1196,7 @@ func TestInstallCRDs_HookOnlyStrategyStillWaitsForEstablishment(t *testing.T) {
 	mockChart := buildChart(withFile(mockFile))
 	crdsToInstall := mockChart.CRDObjects()
 
-	require.NoError(t, instAction.installCRDs(crdsToInstall))
+	require.NoError(t, instAction.installCRDs(instAction.cfg, crdsToInstall))
 	assert.Equal(t, []kube.WaitStrategy{kube.StatusWatcherStrategy}, failingKubeClient.RecordedWaitStrategies)
 }
 
@@ -1244,7 +1244,7 @@ func TestInstallCRDs_CheckNilErrors(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			instAction := installAction(t)
-			assert.Error(t, instAction.installCRDs(tt.input), "got nil expected err")
+			assert.Error(t, instAction.installCRDs(instAction.cfg, tt.input), "got nil expected err")
 		})
 	}
 }

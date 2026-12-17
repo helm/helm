@@ -109,4 +109,14 @@ type InterfaceWaitOptions interface {
 	GetWaiterWithOptions(ws WaitStrategy, opts ...WaitOption) (Waiter, error)
 }
 
+// FieldManagerClient is implemented by clients that can derive a copy of
+// themselves which records a different name as the manager of Kubernetes
+// managedFields.
+type FieldManagerClient interface {
+	// WithFieldManager returns a client that records name as the manager of
+	// Kubernetes managedFields. The receiver is not modified. An empty name
+	// selects the package level default.
+	WithFieldManager(name string) Interface
+}
+
 var _ InterfaceWaitOptions = (*Client)(nil)
