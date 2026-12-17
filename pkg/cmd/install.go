@@ -152,7 +152,7 @@ func newInstallCmd(cfg *action.Configuration, out io.Writer) *cobra.Command {
 
 			rel, err := runInstall(args, client, valueOpts, out, out)
 			if err != nil {
-				return fmt.Errorf("INSTALLATION FAILED: %w", err)
+				return withApplyConflictHint(fmt.Errorf("INSTALLATION FAILED: %w", err))
 			}
 
 			return outfmt.Write(out, &statusPrinter{
