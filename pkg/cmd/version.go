@@ -33,13 +33,14 @@ Show the version for Helm.
 This will print a representation of the version of Helm.
 The output will look something like this:
 
-version.BuildInfo{Version:"v3.2.1", GitCommit:"fe51cd1e31e6a202cba7dead9552a6d418ded79a", GitTreeState:"clean", GoVersion:"go1.13.10"}
+version.BuildInfo{Version:"v4.3.3", GitCommit:"cd79a8946f4c14b5c153fe988f14d0b2fe32f11c", GitTreeState:"clean", GoVersion:"go1.27.4", KubeClientVersion:"v1.37"}
 
 - Version is the semantic version of the release.
 - GitCommit is the SHA for the commit that this version was built from.
 - GitTreeState is "clean" if there are no local code changes when this binary was
   built, and "dirty" if the binary was built from locally modified code.
 - GoVersion is the version of Go that was used to compile Helm.
+- KubeClientVersion is the Kubernetes client version Helm was built with.
 
 When using the --template flag the following properties are available to use in
 the template:
@@ -48,8 +49,9 @@ the template:
 - .GitCommit is the git commit
 - .GitTreeState is the state of the git tree when Helm was built
 - .GoVersion contains the version of Go that Helm was compiled with
+- .KubeClientVersion contains the Kubernetes client version Helm was built with
 
-For example, --template='Version: {{.Version}}' outputs 'Version: v3.2.1'.
+For example, --template='Version: {{.Version}}' outputs 'Version: v4.3.3'.
 `
 
 type versionOptions struct {
