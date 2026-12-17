@@ -110,6 +110,11 @@ func setup(suite *TestRegistry, tlsEnabled, insecure bool, auth string) {
 		httpClient := &http.Client{
 			Transport: &http.Transport{
 				TLSClientConfig: tlsConf,
+				// Test_1_Login swaps in a TLS config that must fail verification,
+				// but net/http returns connections to the idle pool asynchronously
+				// after the body closes; disabling keep-alives prevents a trusted
+				// connection from Test_0_Login landing after CloseIdleConnections.
+				DisableKeepAlives: true,
 			},
 		}
 		suite.Require().NoError(err, "no error loading tls config")
