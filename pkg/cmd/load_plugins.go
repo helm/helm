@@ -170,9 +170,10 @@ func processParent(cmd *cobra.Command, args []string) ([]string, error) {
 func manuallyProcessArgs(args []string) ([]string, []string) {
 	known := []string{}
 	unknown := []string{}
-	kvargs := []string{"--kube-context", "--namespace", "-n", "--kubeconfig", "--kube-apiserver", "--kube-token", "--kube-as-user", "--kube-as-group", "--kube-ca-file", "--registry-config", "--repository-cache", "--repository-config", "--kube-insecure-skip-tls-verify", "--kube-tls-server-name"}
-	knownArg := func(a string) bool {
-		for _, pre := range kvargs {
+	boolArgs := []string{"--debug", "--kube-insecure-skip-tls-verify"}
+	kvargs := []string{"--kube-context", "--namespace", "-n", "--kubeconfig", "--kube-apiserver", "--kube-token", "--kube-as-user", "--kube-as-group", "--kube-ca-file", "--registry-config", "--repository-cache", "--repository-config", "--kube-tls-server-name"}
+	hasPrefix := func(a string, prefixes []string) bool {
+		for _, pre := range prefixes {
 			if strings.HasPrefix(a, pre+"=") {
 				return true
 			}
@@ -180,28 +181,18 @@ func manuallyProcessArgs(args []string) ([]string, []string) {
 		return false
 	}
 
-	isKnown := func(v string) string {
-		if slices.Contains(kvargs, v) {
-			return v
-		}
-		return ""
-	}
-
 	for i := 0; i < len(args); i++ {
-		switch a := args[i]; a {
-		case "--debug":
+		a := args[i]
+		switch {
+		case slices.Contains(boolArgs, a) || hasPrefix(a, boolArgs) || hasPrefix(a, kvargs):
 			known = append(known, a)
-		case isKnown(a):
+		case slices.Contains(kvargs, a):
 			known = append(known, a)
 			i++
 			if i < len(args) {
 				known = append(known, args[i])
 			}
 		default:
-			if knownArg(a) {
-				known = append(known, a)
-				continue
-			}
 			unknown = append(unknown, a)
 		}
 	}

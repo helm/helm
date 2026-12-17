@@ -28,6 +28,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"helm.sh/helm/v4/pkg/cli"
 	release "helm.sh/helm/v4/pkg/release/v1"
 )
 
@@ -76,6 +77,98 @@ func TestManuallyProcessArgs(t *testing.T) {
 	}
 	for i, k := range unknown {
 		assert.Equal(t, expectUnknown[i], k, "expected unknown flag %d to be %q, got %q", i, expectUnknown[i], k)
+	}
+}
+
+func TestManuallyProcessArgsBooleanFlags(t *testing.T) {
+	tests := []struct {
+		name          string
+		input         []string
+		expectKnown   []string
+		expectUnknown []string
+	}{
+		{
+			name:          "bare kube-insecure-skip-tls-verify before plugin flag",
+			input:         []string{"--kube-insecure-skip-tls-verify", "--version", "1.0.3"},
+			expectKnown:   []string{"--kube-insecure-skip-tls-verify"},
+			expectUnknown: []string{"--version", "1.0.3"},
+		},
+		{
+			name:          "kube-insecure-skip-tls-verify=true before plugin flag",
+			input:         []string{"--kube-insecure-skip-tls-verify=true", "--version", "1.0.3"},
+			expectKnown:   []string{"--kube-insecure-skip-tls-verify=true"},
+			expectUnknown: []string{"--version", "1.0.3"},
+		},
+		{
+			name:          "kube-insecure-skip-tls-verify=false before plugin flag",
+			input:         []string{"--kube-insecure-skip-tls-verify=false", "--version", "1.0.3"},
+			expectKnown:   []string{"--kube-insecure-skip-tls-verify=false"},
+			expectUnknown: []string{"--version", "1.0.3"},
+		},
+		{
+			name:          "debug=true and debug=false",
+			input:         []string{"--debug=true", "--debug=false", "--version", "1.0.3"},
+			expectKnown:   []string{"--debug=true", "--debug=false"},
+			expectUnknown: []string{"--version", "1.0.3"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			known, unknown := manuallyProcessArgs(tt.input)
+			assert.Equal(t, tt.expectKnown, known)
+			assert.Equal(t, tt.expectUnknown, unknown)
+		})
+	}
+}
+
+func TestProcessParentBooleanFlags(t *testing.T) {
+	tests := []struct {
+		name             string
+		args             []string
+		expectSkipTLSVer bool
+		expectPluginArgs []string
+		expectDebug      bool
+	}{
+		{
+			name:             "bare kube-insecure-skip-tls-verify preserves following plugin flags",
+			args:             []string{"--kube-insecure-skip-tls-verify", "--version", "1.0.3"},
+			expectSkipTLSVer: true,
+			expectPluginArgs: []string{"--version", "1.0.3"},
+		},
+		{
+			name:             "kube-insecure-skip-tls-verify=false preserves following plugin flags",
+			args:             []string{"--kube-insecure-skip-tls-verify=false", "--version", "1.0.3"},
+			expectSkipTLSVer: false,
+			expectPluginArgs: []string{"--version", "1.0.3"},
+		},
+		{
+			name:             "debug=true preserves following plugin flags",
+			args:             []string{"--debug=true", "--version", "1.0.3"},
+			expectDebug:      true,
+			expectPluginArgs: []string{"--version", "1.0.3"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("HELM_KUBEINSECURE_SKIP_TLS_VERIFY", "")
+			t.Setenv("HELM_DEBUG", "")
+			env := cli.New()
+			root := &cobra.Command{Use: "helm"}
+			env.AddFlags(root.PersistentFlags())
+			pluginCmd := &cobra.Command{
+				Use:                "arg-demo",
+				DisableFlagParsing: true,
+			}
+			root.AddCommand(pluginCmd)
+
+			unknown, err := processParent(pluginCmd, tt.args)
+			require.NoError(t, err)
+			assert.Equal(t, tt.expectSkipTLSVer, env.KubeInsecureSkipTLSVerify)
+			assert.Equal(t, tt.expectDebug, env.Debug)
+			assert.Equal(t, tt.expectPluginArgs, unknown)
+		})
 	}
 }
 
