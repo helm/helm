@@ -17,7 +17,11 @@ package downloader
 
 import (
 	"bytes"
+	"fmt"
 	"io/fs"
+	"math/rand"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -30,6 +34,7 @@ import (
 	chart "helm.sh/helm/v4/pkg/chart/v2"
 	"helm.sh/helm/v4/pkg/chart/v2/loader"
 	chartutil "helm.sh/helm/v4/pkg/chart/v2/util"
+	"helm.sh/helm/v4/pkg/cli"
 	"helm.sh/helm/v4/pkg/getter"
 	"helm.sh/helm/v4/pkg/repo/v1"
 	"helm.sh/helm/v4/pkg/repo/v1/repotest"
@@ -654,4 +659,43 @@ func TestWriteLock(t *testing.T) {
 		require.NoError(t, os.WriteFile(filePath, []byte("file"), 0o644))
 		assert.Error(t, writeLock(filePath, lock, false))
 	})
+}
+
+// TestParallelRepoUpdateConcurrentOutput is a regression test for #33110
+// (writes to the shared Manager.Out must be synchronized as it might not
+// be a thread-safe implementation)
+func TestParallelRepoUpdateConcurrentOutput(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		// Jitter so goroutines finish at slightly different, overlapping times.
+		time.Sleep(time.Duration(rand.Intn(10)) * time.Millisecond)
+		fmt.Fprint(w, "apiVersion: v1\nentries: {}\n")
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	var entries []*repo.Entry
+	for i := range 4 {
+		entries = append(entries, &repo.Entry{
+			Name: fmt.Sprintf("concurrent-output-%d", i),
+			URL:  fmt.Sprintf("%s/repo-%d", srv.URL, i),
+		})
+	}
+	repoConfig := filepath.Join(dir, "repositories.yaml")
+	b, err := yaml.Marshal(&repo.File{Repositories: entries})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(repoConfig, b, 0o644))
+
+	// A bytes.Buffer is not safe for concurrent use, exactly like the shared
+	// command output writer this test feeds.
+	var out bytes.Buffer
+	m := &Manager{
+		Out:              &out,
+		RepositoryConfig: repoConfig,
+		RepositoryCache:  filepath.Join(dir, "repository"),
+		Getters:          getter.All(&cli.EnvSettings{}),
+	}
+	require.NoError(t, m.UpdateRepositories())
+	for i := range 4 {
+		assert.Contains(t, out.String(), fmt.Sprintf("...Successfully got an update from the %q chart repository", fmt.Sprintf("concurrent-output-%d", i)))
+	}
 }
