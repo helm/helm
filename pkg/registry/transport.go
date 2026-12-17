@@ -29,7 +29,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"oras.land/oras-go/v2/registry/remote/retry"
+	"github.com/oras-project/oras-go/v3/registry/remote/retry"
+	retryv2 "oras.land/oras-go/v2/registry/remote/retry"
 )
 
 var (
@@ -54,13 +55,29 @@ type LoggingTransport struct {
 }
 
 // NewTransport creates and returns a new instance of LoggingTransport
-func NewTransport(debug bool) *retry.Transport {
+//
+// Deprecated: NewTransport returns the oras-go v2 retry transport, which the
+// registry client no longer uses; it builds its own oras-go v3 transport. It
+// is kept only for source compatibility. To supply a custom transport, pass an
+// http.Client with any http.RoundTripper to ClientOptHTTPClient.
+func NewTransport(debug bool) *retryv2.Transport {
+	return retryv2.NewTransport(baseRoundTripper(debug))
+}
+
+// newTransport returns the oras-go v3 retry transport the registry client
+// starts from.
+func newTransport(debug bool) *retry.Transport {
+	return retry.NewTransport(baseRoundTripper(debug))
+}
+
+// baseRoundTripper returns the transport a retry transport wraps, with request
+// logging when debug is set.
+func baseRoundTripper(debug bool) http.RoundTripper {
 	transport := defaultTransport()
 	if debug {
 		transport = &LoggingTransport{RoundTripper: transport}
 	}
-
-	return retry.NewTransport(transport)
+	return transport
 }
 
 // defaultTransport returns the transport a registry client starts from. It is
