@@ -17,6 +17,7 @@ package getter
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -558,4 +559,62 @@ func TestHTTPTransportOption(t *testing.T) {
 	g.opts.transport = transport
 	usedTransport := verifyInsecureSkipVerify(t, &g, "HTTPGetter with 2 way ssl", false)
 	require.Nil(t, usedTransport.TLSClientConfig, "transport.TLSClientConfig should not be set")
+}
+
+func TestHTTPGetterContext(t *testing.T) {
+	// The server sends the headers and then stalls until the client goes away.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+
+	tests := []struct {
+		name    string
+		ctx     func() (context.Context, context.CancelFunc)
+		wantErr error
+	}{
+		{
+			name: "cancelled before the request",
+			ctx: func() (context.Context, context.CancelFunc) {
+				ctx, cancel := context.WithCancel(t.Context())
+				cancel()
+				return ctx, cancel
+			},
+			wantErr: context.Canceled,
+		},
+		{
+			name: "cancelled while reading the body",
+			ctx: func() (context.Context, context.CancelFunc) {
+				ctx, cancel := context.WithCancel(t.Context())
+				time.AfterFunc(100*time.Millisecond, cancel)
+				return ctx, cancel
+			},
+			wantErr: context.Canceled,
+		},
+		{
+			name: "deadline passes while reading the body",
+			ctx: func() (context.Context, context.CancelFunc) {
+				return context.WithTimeout(t.Context(), 100*time.Millisecond)
+			},
+			wantErr: context.DeadlineExceeded,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g, err := NewHTTPGetter(WithURL(srv.URL), WithTimeout(10*time.Second))
+			require.NoError(t, err)
+
+			ctx, cancel := tt.ctx()
+			defer cancel()
+
+			start := time.Now()
+			_, err = g.Get(srv.URL+"/index.yaml", WithContext(ctx))
+			require.ErrorIs(t, err, tt.wantErr)
+			// Well below the client timeout: the context, not the timeout, ended the request.
+			assert.Less(t, time.Since(start), 5*time.Second)
+		})
+	}
 }
