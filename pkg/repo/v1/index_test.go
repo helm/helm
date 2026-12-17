@@ -17,8 +17,10 @@ limitations under the License.
 package repo
 
 import (
+	"archive/tar"
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -692,4 +694,65 @@ func TestLoadIndexMaxEntries(t *testing.T) {
 		assert.Equal(t, "0.1.0", versions[0].Version,
 			"entries were sorted despite the index exceeding MaxIndexEntries")
 	})
+}
+
+func TestLoadIndexKeepsV3EntryAndDropsUnknownAPIVersion(t *testing.T) {
+	data := `
+apiVersion: v1
+entries:
+  future:
+    - urls:
+        - https://example.com/future-1.0.0.tgz
+      name: future
+      apiVersion: v3
+      version: 1.0.0
+  bogus:
+    - urls:
+        - https://example.com/bogus-1.0.0.tgz
+      name: bogus
+      apiVersion: v100
+      version: 1.0.0
+`
+	idx, err := loadIndex([]byte(data), "test")
+	require.NoError(t, err)
+	require.Len(t, idx.Entries["future"], 1, "v3 entry should be kept")
+	assert.Equal(t, "v3", idx.Entries["future"][0].APIVersion)
+	assert.Empty(t, idx.Entries["bogus"], "unknown apiVersion entry should be dropped")
+}
+
+func TestIndexAddV3Metadata(t *testing.T) {
+	i := NewIndexFile()
+	require.NoError(t, i.MustAdd(&chart.Metadata{APIVersion: "v3", Name: "future", Version: "1.0.0"}, "future-1.0.0.tgz", "http://example.com/charts", "sha256:1234567890"))
+	require.Len(t, i.Entries["future"], 1)
+	assert.Equal(t, "v3", i.Entries["future"][0].APIVersion)
+
+	err := i.MustAdd(&chart.Metadata{APIVersion: "v100", Name: "bogus", Version: "1.0.0"}, "bogus-1.0.0.tgz", "http://example.com/charts", "sha256:1234567890")
+	require.Error(t, err, "unknown apiVersion should still be rejected")
+}
+
+func TestIndexDirectoryV3Chart(t *testing.T) {
+	dir := t.TempDir()
+	writeChartArchive(t, filepath.Join(dir, "future-1.0.0.tgz"), "future", "apiVersion: v3\nname: future\nversion: 1.0.0\n")
+	writeChartArchive(t, filepath.Join(dir, "bogus-1.0.0.tgz"), "bogus", "apiVersion: v100\nname: bogus\nversion: 1.0.0\n")
+
+	index, err := IndexDirectory(dir, "http://localhost:8080")
+	require.NoError(t, err)
+	require.Len(t, index.Entries["future"], 1, "v3 chart should be indexed, not silently skipped")
+	assert.Equal(t, "v3", index.Entries["future"][0].APIVersion)
+	assert.Equal(t, "http://localhost:8080/future-1.0.0.tgz", index.Entries["future"][0].URLs[0])
+	assert.Empty(t, index.Entries["bogus"], "chart with unknown apiVersion should not be indexed")
+}
+
+func writeChartArchive(t *testing.T, path, name, chartYAML string) {
+	t.Helper()
+	f, err := os.Create(path)
+	require.NoError(t, err)
+	defer f.Close()
+	gz := gzip.NewWriter(f)
+	defer gz.Close()
+	tw := tar.NewWriter(gz)
+	defer tw.Close()
+	require.NoError(t, tw.WriteHeader(&tar.Header{Name: name + "/Chart.yaml", Mode: 0o644, Size: int64(len(chartYAML))}))
+	_, err = tw.Write([]byte(chartYAML))
+	require.NoError(t, err)
 }
