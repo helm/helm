@@ -19,6 +19,8 @@ import (
 	"fmt"
 	"reflect"
 	"regexp"
+	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -128,20 +130,25 @@ func TestSQLList(t *testing.T) {
 		)
 
 		rows := mock.NewRows([]string{
+			sqlReleaseTableKeyColumn,
+			sqlReleaseTableNamespaceColumn,
 			sqlReleaseTableBodyColumn,
 		})
+		labels := make(map[string]map[string]string, len(releases))
+		keys := make([]string, 0, len(releases))
 		for _, r := range releases {
 			body, _ := encodeRelease(r)
-			rows.AddRow(body)
+			key := testKey(r.Name, r.Version)
+			rows.AddRow(key, r.Namespace, body)
+			keys = append(keys, key)
+			labels[key] = r.Labels
 		}
 		mock.
 			ExpectQuery(regexp.QuoteMeta(query)).
 			WithArgs(sqlReleaseDefaultOwner, sqlDriver.namespace).
 			WillReturnRows(rows).RowsWillBeClosed()
 
-		for _, r := range releases {
-			mockGetReleaseCustomLabels(mock, "", r.Namespace, r.Labels)
-		}
+		mockGetReleaseCustomLabelsBatch(mock, keys, sqlDriver.namespace, labels)
 	}
 
 	// list all deleted releases
@@ -176,6 +183,214 @@ func TestSQLList(t *testing.T) {
 	rls := convertReleaserToV1(t, ssd[0])
 	require.Contains(t, rls.Labels, "name", "Expected 'name' label in results, actual %v", rls.Labels)
 	require.Contains(t, rls.Labels, "key1", "Expected 'key1' label in results, actual %v", rls.Labels)
+}
+
+// TestSQLListLoadsCustomLabelsInOneQuery makes sure List fetches the custom
+// labels of all releases with a single query, and that the labels are still
+// attached to the release they belong to.
+func TestSQLListLoadsCustomLabelsInOneQuery(t *testing.T) {
+	releases := []*rspb.Release{
+		releaseStub("rls-a", 1, "default", common.StatusDeployed),
+		releaseStub("rls-b", 1, "default", common.StatusDeployed),
+		releaseStub("rls-c", 1, "default", common.StatusDeployed),
+	}
+
+	sqlDriver, mock := newTestFixtureSQL(t)
+
+	rows := mock.NewRows([]string{
+		sqlReleaseTableKeyColumn,
+		sqlReleaseTableNamespaceColumn,
+		sqlReleaseTableBodyColumn,
+	})
+	keys := make([]string, 0, len(releases))
+	labels := make(map[string]map[string]string, len(releases))
+	for i, r := range releases {
+		// Give every release its own label, so labels returned in the wrong
+		// order would make the test fail.
+		r.Labels = map[string]string{"custom": fmt.Sprintf("value-%d", i)}
+		body, _ := encodeRelease(r)
+		key := testKey(r.Name, r.Version)
+		rows.AddRow(key, r.Namespace, body)
+		keys = append(keys, key)
+		labels[key] = r.Labels
+	}
+
+	query := fmt.Sprintf(
+		"SELECT %s, %s, %s FROM %s WHERE %s = $1 AND %s = $2",
+		sqlReleaseTableKeyColumn,
+		sqlReleaseTableNamespaceColumn,
+		sqlReleaseTableBodyColumn,
+		sqlReleaseTableName,
+		sqlReleaseTableOwnerColumn,
+		sqlReleaseTableNamespaceColumn,
+	)
+	mock.
+		ExpectQuery(regexp.QuoteMeta(query)).
+		WithArgs(sqlReleaseDefaultOwner, sqlDriver.namespace).
+		WillReturnRows(rows).
+		RowsWillBeClosed()
+
+	mockGetReleaseCustomLabelsBatch(mock, keys, sqlDriver.namespace, labels)
+
+	got, err := sqlDriver.List(func(release.Releaser) bool { return true })
+	require.NoError(t, err)
+	require.Len(t, got, len(releases))
+
+	byName := make(map[string]*rspb.Release, len(got))
+	for _, r := range got {
+		rls := convertReleaserToV1(t, r)
+		byName[rls.Name] = rls
+	}
+	for i, r := range releases {
+		require.Contains(t, byName, r.Name)
+		assert.Equal(t, fmt.Sprintf("value-%d", i), byName[r.Name].Labels["custom"])
+		assert.Equal(t, r.Name, byName[r.Name].Labels["name"])
+	}
+
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// TestSQLListSkipsUndecodableRecordsBeforeLabelLookup makes sure a record that
+// cannot be decoded is skipped before any labels are requested for it.
+func TestSQLListSkipsUndecodableRecordsBeforeLabelLookup(t *testing.T) {
+	valid := releaseStub("rls-a", 1, "default", common.StatusDeployed)
+
+	sqlDriver, mock := newTestFixtureSQL(t)
+
+	rows := mock.NewRows([]string{
+		sqlReleaseTableKeyColumn,
+		sqlReleaseTableNamespaceColumn,
+		sqlReleaseTableBodyColumn,
+	})
+	rows.AddRow("broken.v1", valid.Namespace, "not-a-release")
+	validBody, _ := encodeRelease(valid)
+	validKey := testKey(valid.Name, valid.Version)
+	rows.AddRow(validKey, valid.Namespace, validBody)
+
+	query := fmt.Sprintf(
+		"SELECT %s, %s, %s FROM %s WHERE %s = $1 AND %s = $2",
+		sqlReleaseTableKeyColumn,
+		sqlReleaseTableNamespaceColumn,
+		sqlReleaseTableBodyColumn,
+		sqlReleaseTableName,
+		sqlReleaseTableOwnerColumn,
+		sqlReleaseTableNamespaceColumn,
+	)
+	mock.
+		ExpectQuery(regexp.QuoteMeta(query)).
+		WithArgs(sqlReleaseDefaultOwner, sqlDriver.namespace).
+		WillReturnRows(rows).
+		RowsWillBeClosed()
+
+	// The broken record must not be part of the labels lookup.
+	mockGetReleaseCustomLabelsBatch(mock, []string{validKey}, sqlDriver.namespace, map[string]map[string]string{
+		validKey: valid.Labels,
+	})
+
+	got, err := sqlDriver.List(func(release.Releaser) bool { return true })
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.Equal(t, valid.Name, convertReleaserToV1(t, got[0]).Name)
+
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// TestSQLListDoesNotShareLabelMaps makes sure releases returned by List do not
+// share the same labels map, which matters when the same release key exists in
+// more than one namespace and the releases are listed across namespaces.
+func TestSQLListDoesNotShareLabelMaps(t *testing.T) {
+	first := releaseStub("rls-a", 1, "ns-a", common.StatusDeployed)
+	second := releaseStub("rls-b", 1, "ns-b", common.StatusSuperseded)
+
+	sqlDriver, mock := newTestFixtureSQL(t)
+	// An empty driver namespace lists releases from all namespaces.
+	sqlDriver.namespace = ""
+
+	rows := mock.NewRows([]string{
+		sqlReleaseTableKeyColumn,
+		sqlReleaseTableNamespaceColumn,
+		sqlReleaseTableBodyColumn,
+	})
+	for _, r := range []*rspb.Release{first, second} {
+		body, _ := encodeRelease(r)
+		rows.AddRow("shared.v1", r.Namespace, body)
+	}
+
+	query := fmt.Sprintf(
+		"SELECT %s, %s, %s FROM %s WHERE %s = $1",
+		sqlReleaseTableKeyColumn,
+		sqlReleaseTableNamespaceColumn,
+		sqlReleaseTableBodyColumn,
+		sqlReleaseTableName,
+		sqlReleaseTableOwnerColumn,
+	)
+	mock.
+		ExpectQuery(regexp.QuoteMeta(query)).
+		WithArgs(sqlReleaseDefaultOwner).
+		WillReturnRows(rows).
+		RowsWillBeClosed()
+
+	// Custom labels are addressed by release key alone, so both releases with
+	// the same key draw from the same bucket. That matches the driver
+	// namespace filtering of getReleaseCustomLabels and is pinned here on
+	// purpose.
+	sharedLabels := map[string]string{"shared": "value"}
+	mockGetReleaseCustomLabelsBatch(mock, []string{"shared.v1"}, "", map[string]map[string]string{
+		"shared.v1": sharedLabels,
+	})
+
+	got, err := sqlDriver.List(func(release.Releaser) bool { return true })
+	require.NoError(t, err)
+	require.Len(t, got, 2)
+
+	byName := make(map[string]map[string]string, len(got))
+	for _, r := range got {
+		rls := convertReleaserToV1(t, r)
+		byName[rls.Name] = rls.Labels
+	}
+
+	assert.Equal(t, "rls-a", byName["rls-a"]["name"])
+	assert.Equal(t, "deployed", byName["rls-a"]["status"])
+	assert.Equal(t, "rls-b", byName["rls-b"]["name"])
+	assert.Equal(t, "superseded", byName["rls-b"]["status"])
+	// The custom labels are shared, but the maps are not: the system labels
+	// above stay per release.
+	assert.Equal(t, "value", byName["rls-a"]["shared"])
+	assert.Equal(t, "value", byName["rls-b"]["shared"])
+
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// TestSQLGetReleaseCustomLabelsBatchChunksKeys makes sure the batched lookup
+// splits large sets of keys into statements with a bounded number of
+// parameters.
+func TestSQLGetReleaseCustomLabelsBatchChunksKeys(t *testing.T) {
+	sqlDriver, mock := newTestFixtureSQL(t)
+
+	total := sqlCustomLabelsBatchSize + 1
+	records := make([]SQLReleaseWrapper, 0, total)
+	keys := make([]string, 0, total)
+	labels := make(map[string]map[string]string, total)
+	for i := range total {
+		key := fmt.Sprintf("release-%04d.v1", i)
+		keys = append(keys, key)
+		labels[key] = map[string]string{"custom": key}
+		records = append(records, SQLReleaseWrapper{Key: key})
+	}
+
+	sorted := append([]string(nil), keys...)
+	sort.Strings(sorted)
+	mockGetReleaseCustomLabelsBatch(mock, sorted[:sqlCustomLabelsBatchSize], sqlDriver.namespace, labels)
+	mockGetReleaseCustomLabelsBatch(mock, sorted[sqlCustomLabelsBatchSize:], sqlDriver.namespace, labels)
+
+	got, err := sqlDriver.getReleaseCustomLabelsBatch(records)
+	require.NoError(t, err)
+	require.Len(t, got, total)
+	for _, key := range keys {
+		assert.Equal(t, map[string]string{"custom": key}, got[key])
+	}
+
+	require.NoError(t, mock.ExpectationsWereMet())
 }
 
 func TestSqlCreate(t *testing.T) {
@@ -387,22 +602,31 @@ func TestSqlQuery(t *testing.T) {
 		WithArgs("smug-pigeon", sqlReleaseDefaultOwner, "unknown", "default").
 		WillReturnRows(
 			mock.NewRows([]string{
+				sqlReleaseTableKeyColumn,
+				sqlReleaseTableNamespaceColumn,
 				sqlReleaseTableBodyColumn,
 			}),
 		).RowsWillBeClosed()
 
+	deployedReleaseKey := testKey(deployedRelease.Name, deployedRelease.Version)
 	mock.
 		ExpectQuery(regexp.QuoteMeta(query)).
 		WithArgs("smug-pigeon", sqlReleaseDefaultOwner, "deployed", "default").
 		WillReturnRows(
 			mock.NewRows([]string{
+				sqlReleaseTableKeyColumn,
+				sqlReleaseTableNamespaceColumn,
 				sqlReleaseTableBodyColumn,
 			}).AddRow(
+				deployedReleaseKey,
+				deployedRelease.Namespace,
 				deployedReleaseBody,
 			),
 		).RowsWillBeClosed()
 
-	mockGetReleaseCustomLabels(mock, "", deployedRelease.Namespace, deployedRelease.Labels)
+	mockGetReleaseCustomLabelsBatch(mock, []string{deployedReleaseKey}, sqlDriver.namespace, map[string]map[string]string{
+		deployedReleaseKey: deployedRelease.Labels,
+	})
 
 	query = fmt.Sprintf(
 		"SELECT %s, %s, %s FROM %s WHERE %s = $1 AND %s = $2 AND %s = $3",
@@ -415,21 +639,30 @@ func TestSqlQuery(t *testing.T) {
 		sqlReleaseTableNamespaceColumn,
 	)
 
+	supersededReleaseKey := testKey(supersededRelease.Name, supersededRelease.Version)
 	mock.
 		ExpectQuery(regexp.QuoteMeta(query)).
 		WithArgs("smug-pigeon", sqlReleaseDefaultOwner, "default").
 		WillReturnRows(
 			mock.NewRows([]string{
+				sqlReleaseTableKeyColumn,
+				sqlReleaseTableNamespaceColumn,
 				sqlReleaseTableBodyColumn,
 			}).AddRow(
+				supersededReleaseKey,
+				supersededRelease.Namespace,
 				supersededReleaseBody,
 			).AddRow(
+				deployedReleaseKey,
+				deployedRelease.Namespace,
 				deployedReleaseBody,
 			),
 		).RowsWillBeClosed()
 
-	mockGetReleaseCustomLabels(mock, "", supersededRelease.Namespace, supersededRelease.Labels)
-	mockGetReleaseCustomLabels(mock, "", deployedRelease.Namespace, deployedRelease.Labels)
+	mockGetReleaseCustomLabelsBatch(mock, []string{supersededReleaseKey, deployedReleaseKey}, sqlDriver.namespace, map[string]map[string]string{
+		supersededReleaseKey: supersededRelease.Labels,
+		deployedReleaseKey:   deployedRelease.Labels,
+	})
 
 	_, err := sqlDriver.Query(labelSetUnknown)
 	require.Errorf(t, err, "Expected error {%v}, got nil", ErrReleaseNotFound)
@@ -541,6 +774,56 @@ func mockGetReleaseCustomLabels(mock sqlmock.Sqlmock, key, namespace string, lab
 		returnRows.AddRow(k, v)
 	}
 	eq.WillReturnRows(returnRows).RowsWillBeClosed()
+}
+
+// mockGetReleaseCustomLabelsBatch expects a single custom labels query for all
+// the given release keys. labels holds the labels of every key; it is written
+// in the order of the sorted keys, matching getReleaseCustomLabelsBatch.
+func mockGetReleaseCustomLabelsBatch(mock sqlmock.Sqlmock, keys []string, namespace string, labels map[string]map[string]string) {
+	sorted := append([]string(nil), keys...)
+	sort.Strings(sorted)
+
+	placeholders := make([]string, len(sorted))
+	args := make([]driver.Value, 0, len(sorted)+1)
+	for i, key := range sorted {
+		placeholders[i] = fmt.Sprintf("$%d", i+1)
+		args = append(args, key)
+	}
+	args = append(args, namespace)
+
+	query := fmt.Sprintf(
+		"SELECT %s, %s, %s FROM %s WHERE %s IN (%s) AND %s = $%d",
+		sqlCustomLabelsTableReleaseKeyColumn,
+		sqlCustomLabelsTableKeyColumn,
+		sqlCustomLabelsTableValueColumn,
+		sqlCustomLabelsTableName,
+		sqlCustomLabelsTableReleaseKeyColumn,
+		strings.Join(placeholders, ","),
+		sqlCustomLabelsTableReleaseNamespaceColumn,
+		len(sorted)+1,
+	)
+
+	returnRows := mock.NewRows([]string{
+		sqlCustomLabelsTableReleaseKeyColumn,
+		sqlCustomLabelsTableKeyColumn,
+		sqlCustomLabelsTableValueColumn,
+	})
+	for _, key := range sorted {
+		labelKeys := make([]string, 0, len(labels[key]))
+		for k := range labels[key] {
+			labelKeys = append(labelKeys, k)
+		}
+		sort.Strings(labelKeys)
+		for _, k := range labelKeys {
+			returnRows.AddRow(key, k, labels[key][k])
+		}
+	}
+
+	mock.
+		ExpectQuery(regexp.QuoteMeta(query)).
+		WithArgs(args...).
+		WillReturnRows(returnRows).
+		RowsWillBeClosed()
 }
 
 func TestSqlCheckAppliedMigrations(t *testing.T) {
