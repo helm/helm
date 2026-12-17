@@ -161,3 +161,95 @@ func createTestingSchema(t *testing.T, dir string) string {
 	require.NoError(t, os.WriteFile(schemafile, []byte(testSchema), 0o700), "Failed to write schema to tmpdir")
 	return schemafile
 }
+
+const dependencySchema = `{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "port": { "type": "integer", "minimum": 1 }
+  },
+  "required": ["port"]
+}`
+
+const schemaWithDependencyRef = `{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "properties": {
+    "shared": { "$ref": "charts/subchart/values.schema.json" }
+  }
+}`
+
+func writeChartFile(t *testing.T, path, content string) {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
+}
+
+// createChartWithDependency writes a chart whose values schema is schema, together
+// with a "subchart" dependency shipping its own values schema.
+func createChartWithDependency(t *testing.T, schema string) string {
+	t.Helper()
+	dir := t.TempDir()
+	writeChartFile(t, filepath.Join(dir, "Chart.yaml"),
+		"apiVersion: v3\nname: parent\nversion: 1.0.0\ndependencies:\n  - name: subchart\n    version: 1.0.0\n")
+	writeChartFile(t, filepath.Join(dir, "values.yaml"), "shared:\n  port: 8080\n")
+	writeChartFile(t, filepath.Join(dir, "values.schema.json"), schema)
+	writeChartFile(t, filepath.Join(dir, "charts", "subchart", "Chart.yaml"),
+		"apiVersion: v3\nname: subchart\nversion: 1.0.0\n")
+	writeChartFile(t, filepath.Join(dir, "charts", "subchart", "values.schema.json"), dependencySchema)
+	return dir
+}
+
+func TestValidateValuesFileSchemaDependencyRef(t *testing.T) {
+	dir := createChartWithDependency(t, schemaWithDependencyRef)
+	valfile := filepath.Join(dir, "values.yaml")
+
+	require.NoError(t, validateValuesFile(valfile, map[string]any{}, false))
+
+	err := validateValuesFile(valfile, map[string]any{"shared": map[string]any{"port": 0}}, false)
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "at '/shared/port': minimum: got 0, want 1")
+}
+
+func TestValidateValuesFileSchemaDependencyRefUnknown(t *testing.T) {
+	dir := createChartWithDependency(t, `{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "properties": {
+    "shared": { "$ref": "charts/missing/values.schema.json" }
+  }
+}`)
+
+	err := validateValuesFile(filepath.Join(dir, "values.yaml"), map[string]any{}, false)
+	require.Error(t, err)
+	assert.ErrorContains(t, err, `no dependency chart "missing" found in the chart`)
+}
+
+// createChartWithAliasedDependency writes the chart of createChartWithDependency with
+// an alias declared for its dependency. helm lint does not process dependencies, so
+// the dependency stays named after the chart it is unpacked from.
+func createChartWithAliasedDependency(t *testing.T, schema string) string {
+	t.Helper()
+	dir := createChartWithDependency(t, schema)
+	writeChartFile(t, filepath.Join(dir, "Chart.yaml"),
+		"apiVersion: v3\nname: parent\nversion: 1.0.0\ndependencies:\n  - name: subchart\n    alias: database\n    version: 1.0.0\n")
+	return dir
+}
+
+func TestValidateValuesFileSchemaDependencyRefAliased(t *testing.T) {
+	for _, ref := range []string{"charts/subchart/values.schema.json", "charts/database/values.schema.json"} {
+		t.Run(ref, func(t *testing.T) {
+			dir := createChartWithAliasedDependency(t, `{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "properties": {
+    "shared": { "$ref": "`+ref+`" }
+  }
+}`)
+			valfile := filepath.Join(dir, "values.yaml")
+
+			require.NoError(t, validateValuesFile(valfile, map[string]any{}, false))
+
+			err := validateValuesFile(valfile, map[string]any{"shared": map[string]any{"port": 0}}, false)
+			require.Error(t, err)
+			assert.ErrorContains(t, err, "at '/shared/port': minimum: got 0, want 1")
+		})
+	}
+}
