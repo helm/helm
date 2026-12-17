@@ -736,7 +736,19 @@ func TestUpgradeRun_UnreachableKubeClient(t *testing.T) {
 	result, err := client.Run("", buildChart(), vals)
 
 	assert.Nil(t, result)
-	assert.ErrorContains(t, err, "connection refused")
+	require.ErrorContains(t, err, "cluster reachability check failed: connection refused")
+	assert.ErrorIs(t, err, failingKubeClient.ConnectionError)
+}
+
+func TestUpgradeRun_InvalidReleaseNameReportsReason(t *testing.T) {
+	config := actionConfigFixture(t)
+	client := NewUpgrade(config)
+
+	result, err := client.Run("release@123", buildChart(), map[string]any{})
+
+	assert.Nil(t, result)
+	require.ErrorContains(t, err, "release name is invalid: release@123")
+	assert.ErrorContains(t, err, "invalid release name, must match regex")
 }
 
 func TestUpgradeSetRegistryClient(t *testing.T) {
