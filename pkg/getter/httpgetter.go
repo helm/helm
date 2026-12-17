@@ -23,13 +23,19 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"sync"
+	"time"
 
 	"helm.sh/helm/v4/internal/tlsutil"
 	"helm.sh/helm/v4/internal/version"
 )
+
+// dialer bounds each connection attempt, since net/http drops the request
+// deadline when it dials. 30s matches http.DefaultTransport.
+var dialer = &net.Dialer{Timeout: 30 * time.Second}
 
 // HTTPGetter is the default HTTP(/S) backend handler
 type HTTPGetter struct {
@@ -142,6 +148,7 @@ func (g *HTTPGetter) httpClient(opts getterOptions) (*http.Client, error) {
 		transport := &http.Transport{
 			DisableCompression: true,
 			Proxy:              http.ProxyFromEnvironment,
+			DialContext:        dialer.DialContext,
 		}
 
 		tlsConf, err := tlsutil.NewTLSConfig(
@@ -166,6 +173,7 @@ func (g *HTTPGetter) httpClient(opts getterOptions) (*http.Client, error) {
 		g.transport = &http.Transport{
 			DisableCompression: true,
 			Proxy:              http.ProxyFromEnvironment,
+			DialContext:        dialer.DialContext,
 			TLSClientConfig:    &tls.Config{},
 		}
 	})
