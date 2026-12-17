@@ -49,6 +49,39 @@ func upgradeAction(t *testing.T) *Upgrade {
 	return upAction
 }
 
+func TestUpgradeRelease_ClientSideValidationOnlyWithClientSideApply(t *testing.T) {
+	tests := []struct {
+		name                       string
+		serverSideApply            string
+		expectClientSideValidation bool
+	}{
+		{name: "server-side apply", serverSideApply: "true", expectClientSideValidation: false},
+		{name: "client-side apply", serverSideApply: "false", expectClientSideValidation: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			upAction := upgradeAction(t)
+			kubeClient := &validationRecordingKubeClient{FailingKubeClient: &kubefake.FailingKubeClient{Out: io.Discard}}
+			upAction.cfg.KubeClient = kubeClient
+			upAction.ServerSideApply = tt.serverSideApply
+			rel := releaseStub()
+			require.NoError(t, upAction.cfg.Releases.Create(rel))
+
+			resi, err := upAction.Run(rel.Name, buildChart(), map[string]any{})
+			require.NoError(t, err)
+			res, err := releaserToV1Release(resi)
+			require.NoError(t, err)
+
+			var expectedValidatedManifests []string
+			if tt.expectClientSideValidation {
+				expectedValidatedManifests = []string{res.Manifest, res.Manifest, manifestWithHook}
+			}
+			assert.Equal(t, expectedValidatedManifests, kubeClient.validatedManifests)
+		})
+	}
+}
+
 func TestUpgradeRelease_Success(t *testing.T) {
 	is := assert.New(t)
 	req := require.New(t)
