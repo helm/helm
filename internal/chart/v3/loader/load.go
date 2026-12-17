@@ -164,7 +164,9 @@ func loadFiles(files []*archive.BufferedFile, depth int, budget *archive.Budgete
 		return c, err
 	}
 
-	for n, files := range subcharts {
+	// Stable ordering keeps dependency precedence and rendering reproducible.
+	for _, n := range slices.Sorted(maps.Keys(subcharts)) {
+		files := subcharts[n]
 		var sc *chart.Chart
 		var err error
 		switch {
