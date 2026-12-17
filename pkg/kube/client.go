@@ -41,6 +41,7 @@ import (
 
 	"helm.sh/helm/v4/internal/logging"
 
+	"k8s.io/apiextensions-api/pkg/apis/apiextensions/v1beta1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -1105,7 +1106,7 @@ func createPatch(original runtime.Object, target *resource.Info, threeWayMergeFo
 	_, isUnstructured := versionedObject.(runtime.Unstructured)
 
 	// On newer K8s versions, CRDs aren't unstructured but has this dedicated type
-	_, isCRD := versionedObject.(*apiextv1beta1.CustomResourceDefinition)
+	_, isCRD := versionedObject.(*v1beta1.CustomResourceDefinition)
 
 	if isUnstructured || isCRD {
 		if threeWayMergeForUnstructured {

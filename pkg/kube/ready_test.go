@@ -24,8 +24,8 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
-	apiextv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
-	apiextv1beta1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1beta1"
+	v1 "k8s.io/apiextensions-api/pkg/apis/apiextensions/v1"
+	"k8s.io/apiextensions-api/pkg/apis/apiextensions/v1beta1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -1165,7 +1165,7 @@ func Test_ReadyChecker_serviceReady(t *testing.T) {
 
 func Test_ReadyChecker_crdBetaReady(t *testing.T) {
 	type args struct {
-		crdBeta apiextv1beta1.CustomResourceDefinition
+		crdBeta v1beta1.CustomResourceDefinition
 	}
 	tests := []struct {
 		name string
@@ -1174,11 +1174,11 @@ func Test_ReadyChecker_crdBetaReady(t *testing.T) {
 	}{
 		{
 			name: "crdBeta type is Establish and Conditional is true",
-			args: args{crdBeta: newcrdBetaReady("foo", apiextv1beta1.CustomResourceDefinitionStatus{
-				Conditions: []apiextv1beta1.CustomResourceDefinitionCondition{
+			args: args{crdBeta: newcrdBetaReady("foo", v1beta1.CustomResourceDefinitionStatus{
+				Conditions: []v1beta1.CustomResourceDefinitionCondition{
 					{
-						Type:   apiextv1beta1.Established,
-						Status: apiextv1beta1.ConditionTrue,
+						Type:   v1beta1.Established,
+						Status: v1beta1.ConditionTrue,
 					},
 				},
 			})},
@@ -1186,11 +1186,11 @@ func Test_ReadyChecker_crdBetaReady(t *testing.T) {
 		},
 		{
 			name: "crdBeta type is Establish and Conditional is false",
-			args: args{crdBeta: newcrdBetaReady("foo", apiextv1beta1.CustomResourceDefinitionStatus{
-				Conditions: []apiextv1beta1.CustomResourceDefinitionCondition{
+			args: args{crdBeta: newcrdBetaReady("foo", v1beta1.CustomResourceDefinitionStatus{
+				Conditions: []v1beta1.CustomResourceDefinitionCondition{
 					{
-						Type:   apiextv1beta1.Established,
-						Status: apiextv1beta1.ConditionFalse,
+						Type:   v1beta1.Established,
+						Status: v1beta1.ConditionFalse,
 					},
 				},
 			})},
@@ -1198,11 +1198,11 @@ func Test_ReadyChecker_crdBetaReady(t *testing.T) {
 		},
 		{
 			name: "crdBeta type is NamesAccepted and Conditional is true",
-			args: args{crdBeta: newcrdBetaReady("foo", apiextv1beta1.CustomResourceDefinitionStatus{
-				Conditions: []apiextv1beta1.CustomResourceDefinitionCondition{
+			args: args{crdBeta: newcrdBetaReady("foo", v1beta1.CustomResourceDefinitionStatus{
+				Conditions: []v1beta1.CustomResourceDefinitionCondition{
 					{
-						Type:   apiextv1beta1.NamesAccepted,
-						Status: apiextv1beta1.ConditionTrue,
+						Type:   v1beta1.NamesAccepted,
+						Status: v1beta1.ConditionTrue,
 					},
 				},
 			})},
@@ -1210,11 +1210,11 @@ func Test_ReadyChecker_crdBetaReady(t *testing.T) {
 		},
 		{
 			name: "crdBeta type is NamesAccepted and Conditional is false",
-			args: args{crdBeta: newcrdBetaReady("foo", apiextv1beta1.CustomResourceDefinitionStatus{
-				Conditions: []apiextv1beta1.CustomResourceDefinitionCondition{
+			args: args{crdBeta: newcrdBetaReady("foo", v1beta1.CustomResourceDefinitionStatus{
+				Conditions: []v1beta1.CustomResourceDefinitionCondition{
 					{
-						Type:   apiextv1beta1.NamesAccepted,
-						Status: apiextv1beta1.ConditionFalse,
+						Type:   v1beta1.NamesAccepted,
+						Status: v1beta1.ConditionFalse,
 					},
 				},
 			})},
@@ -1232,7 +1232,7 @@ func Test_ReadyChecker_crdBetaReady(t *testing.T) {
 
 func Test_ReadyChecker_crdReady(t *testing.T) {
 	type args struct {
-		crdBeta apiextv1.CustomResourceDefinition
+		crdBeta v1.CustomResourceDefinition
 	}
 	tests := []struct {
 		name string
@@ -1241,11 +1241,11 @@ func Test_ReadyChecker_crdReady(t *testing.T) {
 	}{
 		{
 			name: "crdBeta type is Establish and Conditional is true",
-			args: args{crdBeta: newcrdReady("foo", apiextv1.CustomResourceDefinitionStatus{
-				Conditions: []apiextv1.CustomResourceDefinitionCondition{
+			args: args{crdBeta: newcrdReady("foo", v1.CustomResourceDefinitionStatus{
+				Conditions: []v1.CustomResourceDefinitionCondition{
 					{
-						Type:   apiextv1.Established,
-						Status: apiextv1.ConditionTrue,
+						Type:   v1.Established,
+						Status: v1.ConditionTrue,
 					},
 				},
 			})},
@@ -1253,11 +1253,11 @@ func Test_ReadyChecker_crdReady(t *testing.T) {
 		},
 		{
 			name: "crdBeta type is Establish and Conditional is false",
-			args: args{crdBeta: newcrdReady("foo", apiextv1.CustomResourceDefinitionStatus{
-				Conditions: []apiextv1.CustomResourceDefinitionCondition{
+			args: args{crdBeta: newcrdReady("foo", v1.CustomResourceDefinitionStatus{
+				Conditions: []v1.CustomResourceDefinitionCondition{
 					{
-						Type:   apiextv1.Established,
-						Status: apiextv1.ConditionFalse,
+						Type:   v1.Established,
+						Status: v1.ConditionFalse,
 					},
 				},
 			})},
@@ -1265,11 +1265,11 @@ func Test_ReadyChecker_crdReady(t *testing.T) {
 		},
 		{
 			name: "crdBeta type is NamesAccepted and Conditional is true",
-			args: args{crdBeta: newcrdReady("foo", apiextv1.CustomResourceDefinitionStatus{
-				Conditions: []apiextv1.CustomResourceDefinitionCondition{
+			args: args{crdBeta: newcrdReady("foo", v1.CustomResourceDefinitionStatus{
+				Conditions: []v1.CustomResourceDefinitionCondition{
 					{
-						Type:   apiextv1.NamesAccepted,
-						Status: apiextv1.ConditionTrue,
+						Type:   v1.NamesAccepted,
+						Status: v1.ConditionTrue,
 					},
 				},
 			})},
@@ -1277,11 +1277,11 @@ func Test_ReadyChecker_crdReady(t *testing.T) {
 		},
 		{
 			name: "crdBeta type is NamesAccepted and Conditional is false",
-			args: args{crdBeta: newcrdReady("foo", apiextv1.CustomResourceDefinitionStatus{
-				Conditions: []apiextv1.CustomResourceDefinitionCondition{
+			args: args{crdBeta: newcrdReady("foo", v1.CustomResourceDefinitionStatus{
+				Conditions: []v1.CustomResourceDefinitionCondition{
 					{
-						Type:   apiextv1.NamesAccepted,
-						Status: apiextv1.ConditionFalse,
+						Type:   v1.NamesAccepted,
+						Status: v1.ConditionFalse,
 					},
 				},
 			})},
@@ -1316,7 +1316,7 @@ func newDaemonSet(name string, maxUnavailable, numberReady, desiredNumberSchedul
 			UpdateStrategy: appsv1.DaemonSetUpdateStrategy{
 				Type: appsv1.RollingUpdateDaemonSetStrategyType,
 				RollingUpdate: &appsv1.RollingUpdateDaemonSet{
-					MaxUnavailable: func() *intstr.IntOrString { i := intstr.FromInt(maxUnavailable); return &i }(),
+					MaxUnavailable: func() *intstr.IntOrString { i := intstr.FromInt32(int32(maxUnavailable)); return &i }(),
 				},
 			},
 			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"name": name}},
@@ -1396,8 +1396,8 @@ func newDeployment(name string, replicas, maxSurge, maxUnavailable int, generati
 			Strategy: appsv1.DeploymentStrategy{
 				Type: appsv1.RollingUpdateDeploymentStrategyType,
 				RollingUpdate: &appsv1.RollingUpdateDeployment{
-					MaxUnavailable: func() *intstr.IntOrString { i := intstr.FromInt(maxUnavailable); return &i }(),
-					MaxSurge:       func() *intstr.IntOrString { i := intstr.FromInt(maxSurge); return &i }(),
+					MaxUnavailable: func() *intstr.IntOrString { i := intstr.FromInt32(int32(maxUnavailable)); return &i }(),
+					MaxSurge:       func() *intstr.IntOrString { i := intstr.FromInt32(int32(maxSurge)); return &i }(),
 				},
 			},
 			Replicas: intToInt32(replicas),
@@ -1530,20 +1530,20 @@ func newService(name string, serviceSpec corev1.ServiceSpec) *corev1.Service {
 	}
 }
 
-func newcrdBetaReady(name string, crdBetaStatus apiextv1beta1.CustomResourceDefinitionStatus) apiextv1beta1.CustomResourceDefinition {
-	return apiextv1beta1.CustomResourceDefinition{
+func newcrdBetaReady(name string, crdBetaStatus v1beta1.CustomResourceDefinitionStatus) v1beta1.CustomResourceDefinition {
+	return v1beta1.CustomResourceDefinition{
 		Name:      name,
 		Namespace: defaultNamespace,
-		Spec:      apiextv1beta1.CustomResourceDefinitionSpec{},
+		Spec:      v1beta1.CustomResourceDefinitionSpec{},
 		Status:    crdBetaStatus,
 	}
 }
 
-func newcrdReady(name string, crdBetaStatus apiextv1.CustomResourceDefinitionStatus) apiextv1.CustomResourceDefinition {
-	return apiextv1.CustomResourceDefinition{
+func newcrdReady(name string, crdBetaStatus v1.CustomResourceDefinitionStatus) v1.CustomResourceDefinition {
+	return v1.CustomResourceDefinition{
 		Name:      name,
 		Namespace: defaultNamespace,
-		Spec:      apiextv1.CustomResourceDefinitionSpec{},
+		Spec:      v1.CustomResourceDefinitionSpec{},
 		Status:    crdBetaStatus,
 	}
 }
