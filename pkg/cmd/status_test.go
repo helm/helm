@@ -17,13 +17,57 @@ limitations under the License.
 package cmd
 
 import (
+	"bytes"
+	"strings"
 	"testing"
 	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/cli-runtime/pkg/printers"
 
 	chart "helm.sh/helm/v4/pkg/chart/v2"
 	"helm.sh/helm/v4/pkg/release/common"
 	release "helm.sh/helm/v4/pkg/release/v1"
 )
+
+func TestTableAsTypedObject(t *testing.T) {
+	table := func(apiVersion string) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": apiVersion,
+			"kind":       "Table",
+			"columnDefinitions": []any{
+				map[string]any{"name": "Name", "type": "string"},
+				map[string]any{"name": "Ready", "type": "string"},
+			},
+			"rows": []any{
+				map[string]any{"cells": []any{"pod-a", "1/1"}},
+			},
+		}}
+	}
+
+	for _, apiVersion := range []string{"meta.k8s.io/v1", "meta.k8s.io/v1beta1"} {
+		typed, ok := tableAsTypedObject(table(apiVersion)).(*metav1.Table)
+		if !ok {
+			t.Fatalf("%s: expected a *metav1.Table", apiVersion)
+		}
+		buf := new(bytes.Buffer)
+		if err := printers.NewTablePrinter(printers.PrintOptions{}).PrintObj(typed, buf); err != nil {
+			t.Fatalf("%s: print failed: %v", apiVersion, err)
+		}
+		for _, want := range []string{"NAME", "READY", "pod-a", "1/1"} {
+			if !strings.Contains(buf.String(), want) {
+				t.Errorf("%s: output %q does not contain %q", apiVersion, buf.String(), want)
+			}
+		}
+	}
+
+	// Non-table objects are passed through unchanged.
+	obj := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap"}}
+	if got := tableAsTypedObject(obj); got != obj {
+		t.Errorf("expected non-table object to pass through, got %T", got)
+	}
+}
 
 func TestStatusCmd(t *testing.T) {
 	releasesMockWithStatus := func(info *release.Info, hooks ...*release.Hook) []*release.Release {
