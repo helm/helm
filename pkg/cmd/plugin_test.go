@@ -306,6 +306,13 @@ func TestPluginDynamicCompletion(t *testing.T) {
 }
 
 func TestLoadCLIPlugins_HelmNoPlugins(t *testing.T) {
+	oldPluginsDirectory := settings.PluginsDirectory
+	oldRepositoryCache := settings.RepositoryCache
+	t.Cleanup(func() {
+		settings.PluginsDirectory = oldPluginsDirectory
+		settings.RepositoryCache = oldRepositoryCache
+	})
+
 	settings.PluginsDirectory = "testdata/helmhome/helm/plugins"
 	settings.RepositoryCache = "testdata/helmhome/helm/repository"
 
