@@ -416,6 +416,29 @@ func TestIndexDirectory(t *testing.T) {
 	}
 }
 
+func TestIndexDirectoryTreatsDirectoryNameLiterally(t *testing.T) {
+	const baseURL = "https://example.com/charts"
+	for _, name := range []string{"release-normal", "release-[prod]", "release-["} {
+		t.Run(name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), name)
+			for _, file := range []string{"frobnitz-1.2.3.tgz", "universe/zarthal-1.0.0.tgz"} {
+				data, err := os.ReadFile(filepath.Join("testdata", "repository", filepath.FromSlash(file)))
+				require.NoError(t, err)
+				dest := filepath.Join(dir, filepath.FromSlash(file))
+				require.NoError(t, os.MkdirAll(filepath.Dir(dest), 0o755))
+				require.NoError(t, os.WriteFile(dest, data, 0o644))
+			}
+
+			index, err := IndexDirectory(dir, baseURL)
+			require.NoError(t, err)
+			require.Len(t, index.Entries["frobnitz"], 1)
+			assert.Equal(t, []string{baseURL + "/frobnitz-1.2.3.tgz"}, index.Entries["frobnitz"][0].URLs)
+			require.Len(t, index.Entries["zarthal"], 1)
+			assert.Equal(t, []string{baseURL + "/universe/zarthal-1.0.0.tgz"}, index.Entries["zarthal"][0].URLs)
+		})
+	}
+}
+
 func TestIndexAdd(t *testing.T) {
 	i := NewIndexFile()
 
