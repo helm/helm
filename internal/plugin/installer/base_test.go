@@ -16,9 +16,11 @@ package installer
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"helm.sh/helm/v4/pkg/helmpath"
 )
@@ -30,12 +32,19 @@ func setPluginsDir(t *testing.T, dir string) {
 	t.Helper()
 	t.Setenv("HELM_PLUGINS", dir)
 	if dir == "" {
-		os.Unsetenv("HELM_PLUGINS")
+		require.NoError(t, os.Unsetenv("HELM_PLUGINS"))
 	}
+}
+
+// pluginsDirList builds a HELM_PLUGINS value holding a list of directories,
+// joined with the OS path list separator
+func pluginsDirList(dirs ...string) string {
+	return strings.Join(dirs, string(filepath.ListSeparator))
 }
 
 func TestPath(t *testing.T) {
 	customPluginsDir := "/foo/bar"
+	otherPluginsDir := "/foo/baz"
 
 	tests := []struct {
 		name           string
@@ -62,6 +71,16 @@ func TestPath(t *testing.T) {
 			name:           "custom helm plugins dir",
 			source:         "https://github.com/adamreese/helm-env",
 			helmPluginsDir: customPluginsDir,
+			expectPath:     filepath.Join(customPluginsDir, "helm-env"),
+		}, {
+			name:           "list of helm plugins dirs",
+			source:         "https://github.com/adamreese/helm-env",
+			helmPluginsDir: pluginsDirList(customPluginsDir, otherPluginsDir),
+			expectPath:     filepath.Join(customPluginsDir, "helm-env"),
+		}, {
+			name:           "list of helm plugins dirs with leading separator",
+			source:         "https://github.com/adamreese/helm-env",
+			helmPluginsDir: pluginsDirList("", customPluginsDir, otherPluginsDir),
 			expectPath:     filepath.Join(customPluginsDir, "helm-env"),
 		},
 	}

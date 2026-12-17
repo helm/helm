@@ -248,6 +248,7 @@ func TestNewOCIInstaller(t *testing.T) {
 
 func TestOCIInstaller_Path(t *testing.T) {
 	customPluginsDir := "/foo/bar"
+	otherPluginsDir := "/foo/baz"
 
 	tests := []struct {
 		name           string
@@ -264,6 +265,11 @@ func TestOCIInstaller_Path(t *testing.T) {
 			name:           "custom helm plugins dir",
 			source:         "oci://ghcr.io/user/plugin-name:v1.0.0",
 			helmPluginsDir: customPluginsDir,
+			expectPath:     filepath.Join(customPluginsDir, "plugin-name"),
+		}, {
+			name:           "list of helm plugins dirs",
+			source:         "oci://ghcr.io/user/plugin-name:v1.0.0",
+			helmPluginsDir: pluginsDirList(customPluginsDir, otherPluginsDir),
 			expectPath:     filepath.Join(customPluginsDir, "plugin-name"),
 		},
 	}

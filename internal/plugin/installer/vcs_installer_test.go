@@ -147,6 +147,7 @@ func TestVCSInstallerUpdate(t *testing.T) {
 
 func TestVCSInstaller_Path(t *testing.T) {
 	customPluginsDir := "/foo/bar"
+	otherPluginsDir := "/foo/baz"
 
 	tests := []struct {
 		name           string
@@ -166,6 +167,12 @@ func TestVCSInstaller_Path(t *testing.T) {
 			source:         "https://github.com/adamreese/helm-env",
 			version:        "0.2.0",
 			helmPluginsDir: customPluginsDir,
+			expectPath:     filepath.Join(customPluginsDir, "helm-env"),
+		}, {
+			name:           "list of helm plugins dirs",
+			source:         "https://github.com/adamreese/helm-env",
+			version:        "0.2.0",
+			helmPluginsDir: pluginsDirList(customPluginsDir, otherPluginsDir),
 			expectPath:     filepath.Join(customPluginsDir, "helm-env"),
 		},
 	}

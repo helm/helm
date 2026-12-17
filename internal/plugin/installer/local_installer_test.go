@@ -113,6 +113,7 @@ func TestLocalInstallerTarball(t *testing.T) {
 
 func TestLocalInstaller_Path(t *testing.T) {
 	customPluginsDir := "/foo/bar"
+	otherPluginsDir := "/foo/baz"
 
 	tests := []struct {
 		name           string
@@ -139,6 +140,16 @@ func TestLocalInstaller_Path(t *testing.T) {
 			name:           "archive custom helm plugins dir",
 			source:         "../testdata/plugdir/good/archive-1.2.3.tar.gz",
 			helmPluginsDir: customPluginsDir,
+			expectPath:     filepath.Join(customPluginsDir, "archive"),
+		}, {
+			name:           "list of helm plugins dirs",
+			source:         "../testdata/plugdir/good/echo-v1",
+			helmPluginsDir: pluginsDirList(customPluginsDir, otherPluginsDir),
+			expectPath:     filepath.Join(customPluginsDir, "echo-v1"),
+		}, {
+			name:           "archive list of helm plugins dirs",
+			source:         "../testdata/plugdir/good/archive-1.2.3.tar.gz",
+			helmPluginsDir: pluginsDirList(customPluginsDir, otherPluginsDir),
 			expectPath:     filepath.Join(customPluginsDir, "archive"),
 		},
 	}

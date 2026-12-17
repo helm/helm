@@ -491,6 +491,7 @@ func TestExtractPluginInSubdirectory(t *testing.T) {
 
 func TestHTTPInstaller_Path(t *testing.T) {
 	customPluginsDir := "/foo/bar"
+	otherPluginsDir := "/foo/baz"
 
 	tests := []struct {
 		name           string
@@ -507,6 +508,11 @@ func TestHTTPInstaller_Path(t *testing.T) {
 			name:           "custom helm plugins dir",
 			source:         "https://example.com/fake-plugin-0.0.1.tar.gz",
 			helmPluginsDir: customPluginsDir,
+			expectPath:     filepath.Join(customPluginsDir, "fake-plugin"),
+		}, {
+			name:           "list of helm plugins dirs",
+			source:         "https://example.com/fake-plugin-0.0.1.tar.gz",
+			helmPluginsDir: pluginsDirList(customPluginsDir, otherPluginsDir),
 			expectPath:     filepath.Join(customPluginsDir, "fake-plugin"),
 		},
 	}
