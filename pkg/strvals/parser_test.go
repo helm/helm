@@ -755,3 +755,21 @@ func TestParseSetNestedLevels(t *testing.T) {
 		})
 	}
 }
+
+func TestParseEmptyKey(t *testing.T) {
+	for _, str := range []string{"=value", "a=1,=2", "[0]=x", ".a=1", "a.=1", "a[0].=1"} {
+		_, err := Parse(str)
+		require.Error(t, err, str)
+		_, err = ParseString(str)
+		require.Error(t, err, str)
+		require.Error(t, ParseInto(str, map[string]any{}), str)
+	}
+
+	require.Error(t, ParseJSON("=123", map[string]any{}))
+	require.Error(t, ParseJSON("a=1,=2", map[string]any{}))
+
+	// A well-formed pair next to the empty key must not make the
+	// malformed pair pass silently.
+	_, err := Parse("a=1,=2,b=3")
+	require.Error(t, err)
+}
