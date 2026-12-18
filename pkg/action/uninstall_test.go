@@ -22,12 +22,14 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"k8s.io/cli-runtime/pkg/resource"
+	cmdtesting "k8s.io/kubectl/pkg/cmd/testing"
 
 	"helm.sh/helm/v4/pkg/kube"
 	kubefake "helm.sh/helm/v4/pkg/kube/fake"
@@ -422,7 +424,7 @@ func TestUninstallRelease_deleteRelease_LiveKeepPolicy(t *testing.T) {
 			manifest: deploymentManifest("live-keep-deploy") + deploymentManifest("unowned-deploy"),
 			resources: kube.ResourceList{
 				newOwnedDeployment("live-keep-deploy", releaseName, "default", liveKeepAnnotations),
-				newDeploymentWithOwner("unowned-deploy", "default", nil, liveKeepAnnotations),
+				newOwnedDeployment("unowned-deploy", "another-release", "default", liveKeepAnnotations),
 			},
 			wantKept: "These resources were kept due to the resource policy:\n[Deployment] live-keep-deploy\n\n" +
 				"1 resource(s) were not deleted because they are not owned by this release:\n[Deployment] unowned-deploy\n",
@@ -514,6 +516,68 @@ func TestUninstallRelease_Run_Wait_LiveKeepPolicy(t *testing.T) {
 			assert.Contains(t, res.Info, "[Deployment] live-keep-deploy\n")
 		})
 	}
+}
+
+func TestUninstallRelease_ListItemKeepPolicy(t *testing.T) {
+	rel := releaseStub()
+	rel.Name = "list-keep"
+	rel.Namespace = "default"
+	rel.Manifest = `apiVersion: v1
+kind: List
+items:
+- apiVersion: apps/v1
+  kind: Deployment
+  metadata:
+    name: stored-keep
+    annotations:
+      helm.sh/resource-policy: keep
+- apiVersion: apps/v1
+  kind: Deployment
+  metadata:
+    name: live-keep
+- apiVersion: apps/v1
+  kind: Deployment
+  metadata:
+    name: delete-me
+`
+
+	// Flatten the stored List as during uninstall. The live policy has been
+	// removed from the first item and added to the second.
+	factory := cmdtesting.NewTestFactory()
+	t.Cleanup(factory.Cleanup)
+	client := &kube.Client{Factory: factory.WithNamespace(rel.Namespace)}
+	resources, err := client.Build(strings.NewReader(rel.Manifest), false)
+	require.NoError(t, err)
+	require.Len(t, resources, 3)
+	for _, info := range resources {
+		var annotations map[string]string
+		if info.Name == "live-keep" {
+			annotations = liveKeepAnnotations
+		}
+		info.Client = newOwnedDeployment(info.Name, rel.Name, rel.Namespace, annotations).Client
+	}
+
+	config := actionConfigFixtureWithDummyResources(t, resources)
+	require.NoError(t, config.Releases.Create(rel))
+	waiter := &uninstallRecordingWaiter{Waiter: &kubefake.PrintingKubeWaiter{Out: io.Discard}}
+	config.KubeClient = &uninstallWaitRecordingClient{Interface: config.KubeClient, waiter: waiter}
+	u := NewUninstall(config)
+	u.DisableHooks = true
+	u.WaitStrategy = kube.StatusWatcherStrategy
+
+	const wantKept = "These resources were kept due to the resource policy:\n[Deployment] stored-keep\n[Deployment] live-keep\n"
+	u.DryRun = true
+	preview, err := u.Run(rel.Name)
+	require.NoError(t, err)
+	assert.Equal(t, wantKept, preview.Info)
+	assert.Empty(t, waiter.waited)
+
+	u.DryRun = false
+	result, err := u.Run(rel.Name)
+	require.NoError(t, err)
+	assert.Equal(t, wantKept, result.Info)
+	require.Len(t, waiter.waited, 1)
+	assert.Equal(t, []string{"delete-me"}, resourceNames(waiter.waited[0]))
 }
 
 func TestUninstallRelease_DryRun_LiveKeepPolicy(t *testing.T) {
