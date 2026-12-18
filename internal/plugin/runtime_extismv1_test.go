@@ -85,6 +85,33 @@ func TestRuntimeExtismV1InvokePlugin(t *testing.T) {
 	assert.Equal(t, "Hello, Phippy! (6)", msg.Greeting)
 }
 
+func TestRuntimeExtismV1InvokePluginNonZeroExit(t *testing.T) {
+	r := RuntimeExtismV1{}
+
+	pr := buildLoadExtismPlugin(t, "testdata/src/extismv1-test")
+	rc := pr.Metadata.RuntimeConfig.(*RuntimeConfigExtismV1)
+	rc.EntryFuncName = "helm_plugin_fail"
+
+	p, err := r.CreatePlugin(pr.Dir, &pr.Metadata)
+	require.NoError(t, err, "expected no error creating plugin")
+
+	output, err := p.Invoke(t.Context(), &Input{
+		Message: schema.InputMessageTestV1{
+			Name: "Phippy",
+		},
+	})
+	require.Error(t, err)
+	assert.Nil(t, output)
+
+	var execErr *InvokeExecError
+	require.ErrorAs(t, err, &execErr)
+	assert.Equal(t, 42, execErr.ExitCode)
+	assert.NotNil(t, execErr.Err)
+	assert.NotPanics(t, func() {
+		assert.Contains(t, err.Error(), "42")
+	})
+}
+
 func TestBuildManifest(t *testing.T) {
 	rc := &RuntimeConfigExtismV1{
 		Memory: RuntimeConfigExtismV1Memory{
