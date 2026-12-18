@@ -127,6 +127,27 @@ func getAliasDependency(charts []*chart.Chart, dep *chart.Dependency) *chart.Cha
 	return nil
 }
 
+func warnUnappliedAlias(charts []*chart.Chart, dep *chart.Dependency) {
+	if dep.Alias == "" {
+		return
+	}
+	var versions []string
+	for _, c := range charts {
+		if c != nil && c.Metadata != nil && c.Name() == dep.Name {
+			versions = append(versions, c.Metadata.Version)
+		}
+	}
+	if len(versions) > 0 {
+		slog.Warn(
+			"dependency version does not satisfy declared constraint; alias will not be applied",
+			"dependency", dep.Name,
+			"availableVersions", strings.Join(versions, ", "),
+			"constraint", dep.Version,
+			"alias", dep.Alias,
+		)
+	}
+}
+
 func copyMetadata(metadata *chart.Metadata) *chart.Metadata {
 	md := *metadata
 
@@ -169,6 +190,8 @@ Loop:
 		}
 		if chartDependency := getAliasDependency(c.Dependencies(), req); chartDependency != nil {
 			chartDependencies = append(chartDependencies, chartDependency)
+		} else {
+			warnUnappliedAlias(c.Dependencies(), req)
 		}
 		if req.Alias != "" {
 			req.Name = req.Alias

@@ -15,6 +15,8 @@ limitations under the License.
 package util
 
 import (
+	"bytes"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
@@ -425,4 +427,72 @@ func TestChartWithDependencyAliasedTwiceAndDoublyReferencedSubDependency(t *test
 	require.Len(t, c.Dependencies(), 2, "expected two dependencies after processing aliases")
 
 	validateDependencyTree(t, c)
+}
+
+func TestWarnUnappliedAlias(t *testing.T) {
+	newParent := func(depVersion, alias string, subcharts ...*chart.Chart) *chart.Chart {
+		parent := &chart.Chart{
+			Metadata: &chart.Metadata{
+				APIVersion: chart.APIVersionV2,
+				Name:       "parent",
+				Version:    "0.1.0",
+				Dependencies: []*chart.Dependency{
+					{
+						Name:    "values",
+						Version: depVersion,
+						Alias:   alias,
+					},
+				},
+			},
+		}
+		parent.SetDependencies(subcharts...)
+		return parent
+	}
+
+	sub := &chart.Chart{
+		Metadata: &chart.Metadata{
+			APIVersion: chart.APIVersionV2,
+			Name:       "values",
+			Version:    "1.0.2",
+		},
+	}
+
+	t.Run("warns when dependency exists in charts but version mismatches constraint", func(t *testing.T) {
+		prev := slog.Default()
+		t.Cleanup(func() { slog.SetDefault(prev) })
+		var logBuf bytes.Buffer
+		slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, nil)))
+
+		c := newParent("1.0.3", "yaml", sub)
+		require.NoError(t, processDependencyEnabled(c, map[string]any{}, ""))
+
+		logged := logBuf.String()
+		assert.Contains(t, logged, "alias will not be applied")
+		assert.Contains(t, logged, "dependency=values")
+		assert.Contains(t, logged, "availableVersions=1.0.2")
+		assert.Contains(t, logged, "constraint=1.0.3")
+		assert.Contains(t, logged, "alias=yaml")
+	})
+
+	t.Run("no warning when constraint matches", func(t *testing.T) {
+		prev := slog.Default()
+		t.Cleanup(func() { slog.SetDefault(prev) })
+		var logBuf bytes.Buffer
+		slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, nil)))
+
+		c := newParent("^1.0.0", "yaml", sub)
+		require.NoError(t, processDependencyEnabled(c, map[string]any{}, ""))
+		assert.Empty(t, logBuf.String())
+	})
+
+	t.Run("no warning when dependency is absent from charts", func(t *testing.T) {
+		prev := slog.Default()
+		t.Cleanup(func() { slog.SetDefault(prev) })
+		var logBuf bytes.Buffer
+		slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, nil)))
+
+		c := newParent("1.0.3", "yaml")
+		require.NoError(t, processDependencyEnabled(c, map[string]any{}, ""))
+		assert.Empty(t, logBuf.String())
+	})
 }
