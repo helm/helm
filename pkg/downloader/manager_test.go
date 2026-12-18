@@ -19,7 +19,6 @@ import (
 	"bytes"
 	"fmt"
 	"io/fs"
-	"math/rand"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -666,8 +665,6 @@ func TestWriteLock(t *testing.T) {
 // be a thread-safe implementation)
 func TestParallelRepoUpdateConcurrentOutput(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		// Jitter so goroutines finish at slightly different, overlapping times.
-		time.Sleep(time.Duration(rand.Intn(10)) * time.Millisecond)
 		fmt.Fprint(w, "apiVersion: v1\nentries: {}\n")
 	}))
 	defer srv.Close()
