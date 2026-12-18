@@ -30,6 +30,8 @@ import (
 	"helm.sh/helm/v4/pkg/action"
 	"helm.sh/helm/v4/pkg/helmpath"
 	"helm.sh/helm/v4/pkg/helmpath/xdg"
+	"helm.sh/helm/v4/pkg/storage"
+	"helm.sh/helm/v4/pkg/storage/driver"
 )
 
 func TestRootCmd(t *testing.T) {
@@ -138,4 +140,53 @@ func TestRootCmdLogger(t *testing.T) {
 	l2 := slog.Default()
 
 	assert.Equal(t, l2.Handler(), l1.Handler(), "expected actionConfig logger to be the slog default logger")
+}
+
+func TestLoadReleasesInMemory(t *testing.T) {
+	sep := string(filepath.ListSeparator)
+
+	t.Run("unset or empty HELM_MEMORY_DRIVER_DATA is a no-op", func(t *testing.T) {
+		for _, val := range []string{"", sep, sep + sep} {
+			t.Setenv("HELM_MEMORY_DRIVER_DATA", val)
+
+			mem := driver.NewMemory()
+			actionConfig := action.NewConfiguration()
+			actionConfig.Releases = storage.Init(mem)
+
+			loadReleasesInMemory(actionConfig)
+
+			rels, err := actionConfig.Releases.ListReleases()
+			require.NoError(t, err)
+			assert.Empty(t, rels)
+			assert.Nil(t, actionConfig.KubeClient)
+		}
+	})
+
+	t.Run("loads releases from YAML file", func(t *testing.T) {
+		dataFile := filepath.Join(t.TempDir(), "releases.yaml")
+		err := os.WriteFile(dataFile, []byte(`- name: test-rel
+  version: 1
+  namespace: default
+  info:
+    status: deployed
+  chart:
+    metadata:
+      name: test-chart
+      version: 0.1.0
+`), 0o600)
+		require.NoError(t, err)
+
+		t.Setenv("HELM_MEMORY_DRIVER_DATA", sep+dataFile+sep)
+
+		mem := driver.NewMemory()
+		actionConfig := action.NewConfiguration()
+		actionConfig.Releases = storage.Init(mem)
+
+		loadReleasesInMemory(actionConfig)
+
+		rels, err := actionConfig.Releases.ListReleases()
+		require.NoError(t, err)
+		require.Len(t, rels, 1)
+		assert.NotNil(t, actionConfig.KubeClient)
+	})
 }
