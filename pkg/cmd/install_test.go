@@ -250,7 +250,7 @@ func TestInstall(t *testing.T) {
 		},
 		{
 			name:   "basic install with credentials",
-			cmd:    "install aeneas reqtest --namespace default --repo " + srv2.URL + " --username username --password password --pass-credentials",
+			cmd:    "install aeneas reqtest --namespace default --repo " + srv2.URL + " --username username --password password --pass-credentials-all",
 			golden: "output/install.txt",
 		},
 		{
