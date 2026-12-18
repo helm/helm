@@ -314,7 +314,16 @@ func newRootCmdWithConfig(actionConfig *action.Configuration, out io.Writer, arg
 // This function loads releases into the memory storage if the
 // environment variable is properly set.
 func loadReleasesInMemory(actionConfig *action.Configuration) {
-	filePaths := strings.Split(os.Getenv("HELM_MEMORY_DRIVER_DATA"), ":")
+	data := os.Getenv("HELM_MEMORY_DRIVER_DATA")
+	if data == "" {
+		return
+	}
+	var filePaths []string
+	for p := range strings.SplitSeq(data, ":") {
+		if p != "" {
+			filePaths = append(filePaths, p)
+		}
+	}
 	if len(filePaths) == 0 {
 		return
 	}
