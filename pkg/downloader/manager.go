@@ -698,8 +698,14 @@ func (m *Manager) parallelRepoUpdate(repos []*repo.Entry) error {
 	for _, r := range chartRepos {
 		wg.Add(1)
 		go func(r *repo.ChartRepository) {
-			if _, err := r.DownloadIndexFile(); err != nil {
-				writeMutex.Lock()
+			defer wg.Done()
+
+			_, err := r.DownloadIndexFile()
+
+			writeMutex.Lock()
+			defer writeMutex.Unlock()
+
+			if err != nil {
 				// For those dependencies that are not known to helm and using a
 				// generated key name we display the repo url.
 				if strings.HasPrefix(r.Config.Name, managerKeyPrefix) {
@@ -707,9 +713,7 @@ func (m *Manager) parallelRepoUpdate(repos []*repo.Entry) error {
 				} else {
 					fmt.Fprintf(m.Out, "...Unable to get an update from the %q chart repository (%s):\n\t%s\n", r.Config.Name, r.Config.URL, err)
 				}
-				writeMutex.Unlock()
 			} else {
-				writeMutex.Lock()
 				// For those dependencies that are not known to helm and using a
 				// generated key name we display the repo url.
 				if strings.HasPrefix(r.Config.Name, managerKeyPrefix) {
@@ -717,9 +721,7 @@ func (m *Manager) parallelRepoUpdate(repos []*repo.Entry) error {
 				} else {
 					fmt.Fprintf(m.Out, "...Successfully got an update from the %q chart repository\n", r.Config.Name)
 				}
-				writeMutex.Unlock()
 			}
-			wg.Done()
 		}(r)
 	}
 	wg.Wait()
