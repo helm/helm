@@ -142,11 +142,11 @@ plugins:
 		}
 
 		for _, cmd := range baseCmd.Commands() {
+			if plug.Metadata().Type != "cli/v1" && (cmd.Name() == c.Name() || cmd.HasAlias(c.Name())) {
+				slog.Debug("legacy plugin command not added: name conflicts", slog.String("name", c.Name()))
+				continue plugins
+			}
 			if cmd.Name() == c.Name() {
-				if plug.Metadata().Type != "cli/v1" {
-					slog.Debug("legacy plugin command not added: name conflicts", slog.String("name", c.Name()))
-					continue plugins
-				}
 				slog.Error("failed to load plugins: name conflicts", slog.String("name", c.Name()))
 				return
 			}

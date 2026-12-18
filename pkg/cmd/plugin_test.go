@@ -19,6 +19,7 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -28,6 +29,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"helm.sh/helm/v4/pkg/action"
 	release "helm.sh/helm/v4/pkg/release/v1"
 )
 
@@ -157,6 +159,40 @@ func TestLoadCLIPluginsLegacyNameConflict(t *testing.T) {
 	// The cli/v1 plugin keeps its name, and the plugins after the conflict still load
 	require.Len(t, cmd.Commands(), 6)
 	assert.Equal(t, "echo stuff", cmd.Commands()[2].Short)
+}
+
+func TestLoadCLIPluginsLegacyAliasConflict(t *testing.T) {
+	previous := settings.PluginsDirectory
+	t.Cleanup(func() { settings.PluginsDirectory = previous })
+	settings.PluginsDirectory = t.TempDir()
+
+	root := &cobra.Command{Use: "helm"}
+	uninstall := newUninstallCmd(&action.Configuration{}, &bytes.Buffer{})
+	root.AddCommand(uninstall)
+
+	// A later plugin makes Cobra sort the commands again during registration.
+	for _, name := range []string{"del", "delete", "un", "zzz"} {
+		dir := filepath.Join(settings.PluginsDirectory, name)
+		require.NoError(t, os.Mkdir(dir, 0o700))
+		manifest := fmt.Sprintf(`name: %s
+version: 0.1.0
+command: echo
+downloaders:
+  - command: echo
+    protocols: [%s]
+`, name, name)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "plugin.yaml"), []byte(manifest), 0o600))
+	}
+
+	loadCLIPlugins(root, &bytes.Buffer{})
+	for _, alias := range uninstall.Aliases {
+		cmd, _, err := root.Find([]string{alias})
+		require.NoError(t, err)
+		assert.Same(t, uninstall, cmd, "alias %s", alias)
+	}
+	cmd, _, err := root.Find([]string{"zzz"})
+	require.NoError(t, err)
+	assert.Equal(t, "zzz", cmd.Name())
 }
 
 func TestLoadPluginsWithSpace(t *testing.T) {
