@@ -18,17 +18,16 @@ package repo
 
 import (
 	"bytes"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"sigs.k8s.io/yaml"
 
 	"helm.sh/helm/v4/internal/fileutil"
-	"helm.sh/helm/v4/internal/third_party/dep/fs"
 )
 
 // File represents the repositories.yaml file
@@ -145,75 +144,49 @@ func (r *File) WriteFile(path string, perm os.FileMode) error {
 		return err
 	}
 
-	return atomicWriteRepoFileNew(writePath, data, perm)
-}
-
-// atomicWriteRepoFileNew creates a new destination with perm subject to umask.
-// Unlike fileutil.AtomicWriteFile it does not Chmod after create, so a call with
-// perm=0o644 and umask=0o077 yields 0o600 the way os.WriteFile does.
-func atomicWriteRepoFileNew(filename string, data []byte, perm os.FileMode) error {
-	dir := filepath.Dir(filename)
-	f, err := os.CreateTemp(dir, ".repositories.yaml-")
-	if err != nil {
-		return err
-	}
-	tempName := f.Name()
-	_ = f.Close()
-	_ = os.Remove(tempName)
-
-	f, err = os.OpenFile(tempName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
-	if err != nil {
-		return err
-	}
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		_ = os.Remove(tempName)
-		return err
-	}
-	if err := f.Close(); err != nil {
-		_ = os.Remove(tempName)
-		return err
-	}
-
-	if err := fs.RenameWithFallback(tempName, filename); err != nil {
-		_ = os.Remove(tempName)
-		return err
-	}
-	return nil
+	// A new file is created with perm subject to the process umask, the way
+	// os.WriteFile does; an existing destination keeps its mode above.
+	return fileutil.AtomicWriteFileNew(writePath, bytes.NewReader(data), perm)
 }
 
 // maxRepoFileSymlinkHops bounds how many links resolveRepoFileWritePath
 // follows, matching the limit Linux applies to path resolution.
 const maxRepoFileSymlinkHops = 40
 
-var (
-	errnoNotFound = errors.New("no such file or directory")
-	errnoNotDir   = errors.New("not a directory")
-)
-
 // repoFileAbsPath makes path absolute without cleaning it, so ".." components
 // still resolve after the links in front of them have been followed.
 //
 // On Windows a path can be rooted without a volume ("\config\x"), which
 // filepath.IsAbs reports as relative; it belongs to the current drive. A path
-// with a volume that is still relative ("C:x") is rejected: the kernel resolves
-// it against that drive's own current directory, which Go cannot read, so it
-// cannot be shown to name the same file LoadFile would read.
+// with a volume that is still relative ("C:x") belongs to that drive's own
+// current directory, which filepath.Abs resolves for "X:.".
 func repoFileAbsPath(path string) (string, error) {
 	if filepath.IsAbs(path) {
 		return path, nil
+	}
+	if volume := filepath.VolumeName(path); volume != "" {
+		base, err := repoFileDriveCWD(volume)
+		if err != nil {
+			return "", err
+		}
+		return base + string(filepath.Separator) + strings.TrimLeft(path[len(volume):], `\/`), nil
 	}
 	wd, err := os.Getwd()
 	if err != nil {
 		return "", err
 	}
-	if volume := filepath.VolumeName(path); volume != "" {
-		return "", fmt.Errorf("repository destination %q is relative to drive %s; pass an absolute path", path, volume)
-	}
 	if repoFileRooted(path) {
 		return filepath.VolumeName(wd) + string(filepath.Separator) + strings.TrimLeft(path, `\/`), nil
 	}
 	return wd + string(filepath.Separator) + path, nil
+}
+
+// repoFileDriveCWD returns the current directory the OS keeps for a drive.
+// Resolving "X:." goes through the same per-drive current directory that
+// CreateFile uses for "X:name"; "." carries no "..", so nothing is cleaned
+// away before the remaining components are walked.
+func repoFileDriveCWD(volume string) (string, error) {
+	return filepath.Abs(volume + ".")
 }
 
 // repoFileRooted reports whether path starts at the root of the current drive
@@ -234,7 +207,7 @@ func requireRepoFileDir(cur, abs string) error {
 		return err
 	}
 	if !fi.IsDir() {
-		return &os.PathError{Op: "resolve", Path: abs, Err: errnoNotDir}
+		return &os.PathError{Op: "resolve", Path: abs, Err: syscall.ENOTDIR}
 	}
 	return nil
 }
@@ -295,7 +268,7 @@ func resolveRepoFileWritePath(path string) (string, error) {
 				// rejected instead of being cleaned into another path.
 				for _, rest := range pending {
 					if rest == "" || rest == "." || rest == ".." {
-						return "", &os.PathError{Op: "resolve", Path: abs, Err: errnoNotFound}
+						return "", &os.PathError{Op: "resolve", Path: abs, Err: syscall.ENOENT}
 					}
 				}
 				return filepath.Join(append([]string{next}, pending...)...), nil
@@ -307,7 +280,7 @@ func resolveRepoFileWritePath(path string) (string, error) {
 			// A non-final component that is not a directory makes the path
 			// unreadable for LoadFile, so it must not select a write target.
 			if len(pending) > 0 && !fi.IsDir() {
-				return "", &os.PathError{Op: "resolve", Path: abs, Err: errnoNotDir}
+				return "", &os.PathError{Op: "resolve", Path: abs, Err: syscall.ENOTDIR}
 			}
 			cur = next
 			continue
@@ -315,7 +288,7 @@ func resolveRepoFileWritePath(path string) (string, error) {
 
 		hops++
 		if hops > maxRepoFileSymlinkHops {
-			return "", fmt.Errorf("%s: too many levels of symbolic links", abs)
+			return "", &os.PathError{Op: "resolve", Path: abs, Err: syscall.ELOOP}
 		}
 		link, err := os.Readlink(next)
 		if err != nil {

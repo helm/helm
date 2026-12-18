@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -291,7 +292,9 @@ func TestWriteFileSymlinkLoop(t *testing.T) {
 	require.NoError(t, os.Symlink(a, b))
 
 	f := NewFile()
-	require.Error(t, f.WriteFile(a, 0o600))
+	err := f.WriteFile(a, 0o600)
+	require.Error(t, err)
+	require.ErrorIsf(t, err, syscall.ELOOP, "a link loop must stay recognizable as ELOOP")
 
 	for _, l := range []string{a, b} {
 		fi, err := os.Lstat(l)
@@ -333,12 +336,17 @@ func TestWriteFileRejectsPathThroughRegularFile(t *testing.T) {
 	fresh := NewFile()
 	fresh.Add(&Entry{Name: "incubator", URL: "https://example.com/incubator"})
 	sep := string(filepath.Separator)
-	for _, p := range []string{
-		path + sep,
-		path + sep + ".",
-		path + sep + ".." + sep + "repositories.yaml",
+	for _, tc := range []struct {
+		path  string
+		errno error
+	}{
+		{path + sep, syscall.ENOTDIR},
+		{path + sep + ".", syscall.ENOTDIR},
+		{path + sep + ".." + sep + "repositories.yaml", syscall.ENOTDIR},
 	} {
-		require.Errorf(t, fresh.WriteFile(p, 0o600), "LoadFile rejects %q, so it must not name a write target", p)
+		err := fresh.WriteFile(tc.path, 0o600)
+		require.Errorf(t, err, "LoadFile rejects %q, so it must not name a write target", tc.path)
+		require.ErrorIsf(t, err, tc.errno, "%q must stay recognizable as %v", tc.path, tc.errno)
 	}
 
 	repos, err := LoadFile(path)
@@ -357,7 +365,9 @@ func TestWriteFileRejectsUnresolvedParentComponent(t *testing.T) {
 
 	f := NewFile()
 	f.Add(&Entry{Name: "stable", URL: "https://example.com/stable/charts"})
-	require.Error(t, f.WriteFile(link, 0o600))
+	err := f.WriteFile(link, 0o600)
+	require.Error(t, err)
+	require.ErrorIs(t, err, os.ErrNotExist, "an unresolved parent must stay recognizable as not-found")
 
 	fi, err := os.Lstat(link)
 	require.NoError(t, err)
@@ -484,6 +494,39 @@ func TestSplitComponents(t *testing.T) {
 
 	// Elsewhere a backslash is an ordinary character in a file name.
 	assert.Equal(t, []string{`config\repositories.yaml`}, splitComponents(`/config\repositories.yaml`))
+}
+
+func TestRepoFileAbsPathDriveRelative(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("drive-relative paths only exist on Windows")
+	}
+
+	// "X:name" resolves against the current directory the OS keeps for that
+	// drive, which is the working directory when it is on the same drive.
+	wd, err := os.Getwd()
+	require.NoError(t, err)
+	drive := filepath.VolumeName(wd)
+	require.NotEmpty(t, drive)
+
+	got, err := repoFileAbsPath(drive + "repositories.yaml")
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(wd, "repositories.yaml"), got)
+
+	got, err = repoFileAbsPath(drive + `sub\repositories.yaml`)
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(wd, "sub", "repositories.yaml"), got)
+
+	// It follows the working directory when that changes.
+	sub := t.TempDir()
+	t.Chdir(sub)
+	got, err = repoFileAbsPath(filepath.VolumeName(sub) + ":repositories.yaml")
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(sub, "repositories.yaml"), got)
+
+	// A rooted path without a volume belongs to the working directory's drive.
+	got, err = repoFileAbsPath(`\config\repositories.yaml`)
+	require.NoError(t, err)
+	assert.Equal(t, filepath.VolumeName(sub)+`\config\repositories.yaml`, got)
 }
 
 func TestRepoNotExists(t *testing.T) {
