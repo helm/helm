@@ -25,6 +25,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/fatih/color"
@@ -319,7 +320,7 @@ func loadReleasesInMemory(actionConfig *action.Configuration) {
 		return
 	}
 	var filePaths []string
-	for p := range strings.SplitSeq(data, ":") {
+	for _, p := range filepath.SplitList(data) {
 		if p != "" {
 			filePaths = append(filePaths, p)
 		}

@@ -143,8 +143,10 @@ func TestRootCmdLogger(t *testing.T) {
 }
 
 func TestLoadReleasesInMemory(t *testing.T) {
+	sep := string(filepath.ListSeparator)
+
 	t.Run("unset or empty HELM_MEMORY_DRIVER_DATA is a no-op", func(t *testing.T) {
-		for _, val := range []string{"", ":"} {
+		for _, val := range []string{"", sep, sep + sep} {
 			t.Setenv("HELM_MEMORY_DRIVER_DATA", val)
 
 			mem := driver.NewMemory()
@@ -174,7 +176,7 @@ func TestLoadReleasesInMemory(t *testing.T) {
 `), 0o600)
 		require.NoError(t, err)
 
-		t.Setenv("HELM_MEMORY_DRIVER_DATA", dataFile)
+		t.Setenv("HELM_MEMORY_DRIVER_DATA", sep+dataFile+sep)
 
 		mem := driver.NewMemory()
 		actionConfig := action.NewConfiguration()
