@@ -678,6 +678,9 @@ func dedupeRepos(repos []*repo.Entry) []*repo.Entry {
 
 func (m *Manager) parallelRepoUpdate(repos []*repo.Entry) error {
 	var wg sync.WaitGroup
+	// m.Out is an exported io.Writer that callers may not make safe for
+	// concurrent use, so the per-repository goroutines write through this lock.
+	var outMu sync.Mutex
 
 	localRepos := dedupeRepos(repos)
 
@@ -693,17 +696,25 @@ func (m *Manager) parallelRepoUpdate(repos []*repo.Entry) error {
 				// For those dependencies that are not known to helm and using a
 				// generated key name we display the repo url.
 				if strings.HasPrefix(r.Config.Name, managerKeyPrefix) {
+					outMu.Lock()
 					fmt.Fprintf(m.Out, "...Unable to get an update from the %q chart repository:\n\t%s\n", r.Config.URL, err)
+					outMu.Unlock()
 				} else {
+					outMu.Lock()
 					fmt.Fprintf(m.Out, "...Unable to get an update from the %q chart repository (%s):\n\t%s\n", r.Config.Name, r.Config.URL, err)
+					outMu.Unlock()
 				}
 			} else {
 				// For those dependencies that are not known to helm and using a
 				// generated key name we display the repo url.
 				if strings.HasPrefix(r.Config.Name, managerKeyPrefix) {
+					outMu.Lock()
 					fmt.Fprintf(m.Out, "...Successfully got an update from the %q chart repository\n", r.Config.URL)
+					outMu.Unlock()
 				} else {
+					outMu.Lock()
 					fmt.Fprintf(m.Out, "...Successfully got an update from the %q chart repository\n", r.Config.Name)
+					outMu.Unlock()
 				}
 			}
 			wg.Done()
