@@ -171,7 +171,7 @@ func TestLoadCLIPluginsLegacyAliasConflict(t *testing.T) {
 	root.AddCommand(uninstall)
 
 	// A later plugin makes Cobra sort the commands again during registration.
-	for _, name := range []string{"del", "delete", "un", "zzz"} {
+	for _, name := range []string{"del", "delete", "un", "help", cobra.ShellCompRequestCmd, cobra.ShellCompNoDescRequestCmd, "zzz"} {
 		dir := filepath.Join(settings.PluginsDirectory, name)
 		require.NoError(t, os.Mkdir(dir, 0o700))
 		manifest := fmt.Sprintf(`name: %s
@@ -193,6 +193,27 @@ downloaders:
 	cmd, _, err := root.Find([]string{"zzz"})
 	require.NoError(t, err)
 	assert.Equal(t, "zzz", cmd.Name())
+
+	// Cobra registers these commands only when executing the root command.
+	for _, tc := range []struct {
+		command, arg, want string
+	}{
+		{"help", "uninstall", "helm uninstall RELEASE_NAME"},
+		{cobra.ShellCompRequestCmd, "uni", "uninstall\tuninstall a release"},
+		{cobra.ShellCompNoDescRequestCmd, "uni", "uninstall\n"},
+	} {
+		t.Run(tc.command, func(t *testing.T) {
+			var out bytes.Buffer
+			root := &cobra.Command{Use: "helm"}
+			root.SetOut(&out)
+			root.SetErr(&out)
+			root.AddCommand(newUninstallCmd(&action.Configuration{}, &out))
+			loadCLIPlugins(root, &out)
+			root.SetArgs([]string{tc.command, tc.arg})
+			require.NoError(t, root.Execute())
+			assert.Contains(t, out.String(), tc.want)
+		})
+	}
 }
 
 func TestLoadPluginsWithSpace(t *testing.T) {

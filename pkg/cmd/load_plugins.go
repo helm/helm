@@ -141,8 +141,18 @@ plugins:
 			DisableFlagParsing: true,
 		}
 
+		legacy := plug.Metadata().Type != "cli/v1"
+		if legacy {
+			// Cobra adds help and shell completion requests during Execute,
+			// so they are not yet visible in baseCmd.Commands().
+			switch c.Name() {
+			case "help", cobra.ShellCompRequestCmd, cobra.ShellCompNoDescRequestCmd:
+				slog.Debug("legacy plugin command not added: reserved by Cobra", slog.String("name", c.Name()))
+				continue plugins
+			}
+		}
 		for _, cmd := range baseCmd.Commands() {
-			if plug.Metadata().Type != "cli/v1" && (cmd.Name() == c.Name() || cmd.HasAlias(c.Name())) {
+			if legacy && (cmd.Name() == c.Name() || cmd.HasAlias(c.Name())) {
 				slog.Debug("legacy plugin command not added: name conflicts", slog.String("name", c.Name()))
 				continue plugins
 			}
