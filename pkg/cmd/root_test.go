@@ -18,9 +18,13 @@ package cmd
 
 import (
 	"bytes"
+	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -138,4 +142,42 @@ func TestRootCmdLogger(t *testing.T) {
 	l2 := slog.Default()
 
 	assert.Equal(t, l2.Handler(), l1.Handler(), "expected actionConfig logger to be the slog default logger")
+}
+
+func TestNewRegistryClient(t *testing.T) {
+	prevRegistryConfig := settings.RegistryConfig
+	settings.RegistryConfig = filepath.Join(t.TempDir(), "config.json")
+	t.Cleanup(func() { settings.RegistryConfig = prevRegistryConfig })
+
+	t.Run("partial cert/key pair fails instead of skipping TLS config", func(t *testing.T) {
+		certPath := filepath.Join(t.TempDir(), "cert.pem")
+		require.NoError(t, os.WriteFile(certPath, []byte("cert"), 0o600))
+
+		_, err := newRegistryClient(io.Discard, certPath, "", "", false, false, nil, false, "", "")
+		require.ErrorContains(t, err, "can't create TLS config for client")
+		require.ErrorContains(t, err, "unable to read key file")
+
+		_, err = newRegistryClient(io.Discard, "", certPath, "", false, false, nil, false, "", "")
+		require.ErrorContains(t, err, "can't create TLS config for client")
+		require.ErrorContains(t, err, "unable to read cert file")
+	})
+
+	t.Run("plainHTTP is respected when TLS options are also set", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/v2/mychart/tags/list" {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"name":"mychart","tags":["1.0.0"]}`)
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+		}))
+		t.Cleanup(srv.Close)
+
+		rc, err := newRegistryClient(io.Discard, "", "", "", true, true, nil, false, "", "")
+		require.NoError(t, err)
+
+		tags, err := rc.Tags(strings.TrimPrefix(srv.URL, "http://") + "/mychart")
+		require.NoError(t, err)
+		assert.Equal(t, []string{"1.0.0"}, tags)
+	})
 }
