@@ -71,10 +71,14 @@ var _ Runtime = (*RuntimeSubprocess)(nil)
 
 // CreatePlugin implementation for Runtime
 func (r *RuntimeSubprocess) CreatePlugin(pluginDir string, metadata *Metadata) (Plugin, error) {
+	rc, ok := metadata.RuntimeConfig.(*RuntimeConfigSubprocess)
+	if !ok || rc == nil {
+		return nil, fmt.Errorf("invalid subprocess plugin runtime config type: %T", metadata.RuntimeConfig)
+	}
 	return &SubprocessPluginRuntime{
 		metadata:      *metadata,
 		pluginDir:     pluginDir,
-		RuntimeConfig: *metadata.RuntimeConfig.(*RuntimeConfigSubprocess),
+		RuntimeConfig: *rc,
 		EnvVars:       maps.Clone(r.EnvVars),
 	}, nil
 }
