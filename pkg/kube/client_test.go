@@ -960,9 +960,10 @@ func TestGetPodListAndLogsUninitializedClient(t *testing.T) {
 		require.ErrorContains(t, err, "connection refused")
 	})
 
-	t.Run("OutputContainerLogsForPodList ignores nil podList", func(t *testing.T) {
+	t.Run("OutputContainerLogsForPodList ignores nil or empty podList", func(t *testing.T) {
 		c := &Client{Namespace: "default"}
 		require.NoError(t, c.OutputContainerLogsForPodList(nil, "default", discardWriter))
+		require.NoError(t, c.OutputContainerLogsForPodList(&v1.PodList{}, "default", discardWriter))
 	})
 }
 

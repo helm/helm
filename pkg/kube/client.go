@@ -1294,7 +1294,7 @@ func (c *Client) GetPodList(namespace string, listOptions metav1.ListOptions) (*
 
 // OutputContainerLogsForPodList is a helper that outputs logs for a list of pods
 func (c *Client) OutputContainerLogsForPodList(podList *v1.PodList, namespace string, writerFunc func(namespace, pod, container string) io.Writer) error {
-	if podList == nil {
+	if podList == nil || len(podList.Items) == 0 {
 		return nil
 	}
 	kc, err := c.getKubeClient()
