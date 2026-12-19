@@ -37,6 +37,7 @@ type Dependency struct {
 	Verify                bool
 	Keyring               string
 	SkipRefresh           bool
+	OnlyReferencedRepos   bool
 	ColumnWidth           uint
 	Username              string
 	Password              string
