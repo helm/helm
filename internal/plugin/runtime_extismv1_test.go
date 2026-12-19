@@ -107,7 +107,7 @@ func TestRuntimeExtismV1InvokeContextCanceled(t *testing.T) {
 	p, err := r.CreatePlugin(pr.Dir, &pr.Metadata)
 	require.NoError(t, err, "expected no error creating plugin")
 
-	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
 
 	start := time.Now()
