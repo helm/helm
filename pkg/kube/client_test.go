@@ -933,6 +933,39 @@ func TestOutputContainerLogsForPodList(t *testing.T) {
 	clientAssertions.Equal("fake logsfake logsfake logs", outBuffer.String())
 }
 
+func TestGetPodListAndLogsUninitializedClient(t *testing.T) {
+	somePodList := newPodList("jimmy")
+	discardWriter := func(_, _, _ string) io.Writer { return io.Discard }
+
+	t.Run("nil Factory and nil kubeClient return errors without panicking", func(t *testing.T) {
+		c := &Client{Namespace: "default"}
+
+		pods, err := c.GetPodList("default", metav1.ListOptions{})
+		require.ErrorContains(t, err, "kubernetes client factory is not initialized")
+		assert.Nil(t, pods)
+
+		err = c.OutputContainerLogsForPodList(&somePodList, "default", discardWriter)
+		require.ErrorContains(t, err, "kubernetes client factory is not initialized")
+	})
+
+	t.Run("nil kubeClient delegates to Factory via getKubeClient", func(t *testing.T) {
+		c := newTestClient(t)
+		c.Factory = &errorFactory{err: errors.New("connection refused")}
+
+		pods, err := c.GetPodList("default", metav1.ListOptions{})
+		require.ErrorContains(t, err, "connection refused")
+		assert.Nil(t, pods)
+
+		err = c.OutputContainerLogsForPodList(&somePodList, "default", discardWriter)
+		require.ErrorContains(t, err, "connection refused")
+	})
+
+	t.Run("OutputContainerLogsForPodList ignores nil podList", func(t *testing.T) {
+		c := &Client{Namespace: "default"}
+		require.NoError(t, c.OutputContainerLogsForPodList(nil, "default", discardWriter))
+	})
+}
+
 const testServiceManifest = `
 kind: Service
 apiVersion: v1

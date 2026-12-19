@@ -241,6 +241,9 @@ func (c *Client) getKubeClient() (kubernetes.Interface, error) {
 	if c.kubeClient != nil {
 		return c.kubeClient, nil
 	}
+	if c.Factory == nil {
+		return nil, errors.New("kubernetes client factory is not initialized")
+	}
 	kc, err := c.Factory.KubernetesClientSet()
 	if err != nil {
 		return nil, err
@@ -1278,7 +1281,11 @@ func patchResourceServerSide(target *resource.Info, dryRun, forceConflicts bool,
 
 // GetPodList uses the kubernetes interface to get the list of pods filtered by listOptions
 func (c *Client) GetPodList(namespace string, listOptions metav1.ListOptions) (*v1.PodList, error) {
-	podList, err := c.kubeClient.CoreV1().Pods(namespace).List(context.Background(), listOptions)
+	kc, err := c.getKubeClient()
+	if err != nil {
+		return nil, err
+	}
+	podList, err := kc.CoreV1().Pods(namespace).List(context.Background(), listOptions)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get pod list with options: %+v with error: %w", listOptions, err)
 	}
@@ -1287,12 +1294,19 @@ func (c *Client) GetPodList(namespace string, listOptions metav1.ListOptions) (*
 
 // OutputContainerLogsForPodList is a helper that outputs logs for a list of pods
 func (c *Client) OutputContainerLogsForPodList(podList *v1.PodList, namespace string, writerFunc func(namespace, pod, container string) io.Writer) error {
+	if podList == nil {
+		return nil
+	}
+	kc, err := c.getKubeClient()
+	if err != nil {
+		return err
+	}
 	for _, pod := range podList.Items {
 		for _, container := range pod.Spec.Containers {
 			options := &v1.PodLogOptions{
 				Container: container.Name,
 			}
-			request := c.kubeClient.CoreV1().Pods(namespace).GetLogs(pod.Name, options)
+			request := kc.CoreV1().Pods(namespace).GetLogs(pod.Name, options)
 			err2 := copyRequestStreamToWriter(request, pod.Name, container.Name, writerFunc(namespace, pod.Name, container.Name))
 			if err2 != nil {
 				return err2
