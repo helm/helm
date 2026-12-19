@@ -27,6 +27,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -71,6 +72,8 @@ type Manager struct {
 	Keyring string
 	// SkipUpdate indicates that the repository should not be updated first.
 	SkipUpdate bool
+	// OnlyReferencedRepos limits dependency operations to the configured repositories used by the chart.
+	OnlyReferencedRepos bool
 	// Getter collection for the operation
 	Getters          []getter.Provider
 	RegistryClient   *registry.Client
@@ -116,7 +119,8 @@ func (m *Manager) Build() error {
 		}
 	}
 
-	if _, err := m.resolveRepoNames(req); err != nil {
+	_, rf, err := m.resolveRepoNames(req)
+	if err != nil {
 		return err
 	}
 
@@ -139,14 +143,13 @@ func (m *Manager) Build() error {
 	}
 
 	if !m.SkipUpdate {
-		// For each repo in the file, update the cached copy of that repo
-		if err := m.UpdateRepositories(); err != nil {
+		if err := m.refreshDependencyRepos(rf); err != nil {
 			return err
 		}
 	}
 
 	// Now we need to fetch every package here into charts/
-	return m.downloadAll(lock.Dependencies)
+	return m.downloadAll(lock.Dependencies, rf)
 }
 
 // Update updates a local charts directory.
@@ -169,7 +172,7 @@ func (m *Manager) Update() error {
 
 	// Get the names of the repositories the dependencies need that Helm is
 	// configured to know about.
-	repoNames, err := m.resolveRepoNames(req)
+	repoNames, rf, err := m.resolveRepoNames(req)
 	if err != nil {
 		return err
 	}
@@ -187,10 +190,8 @@ func (m *Manager) Update() error {
 		return err
 	}
 
-	// For each of the repositories Helm is configured to know about, update
-	// the index information locally.
 	if !m.SkipUpdate {
-		if err := m.UpdateRepositories(); err != nil {
+		if err := m.refreshDependencyRepos(rf); err != nil {
 			return err
 		}
 	}
@@ -203,7 +204,7 @@ func (m *Manager) Update() error {
 	}
 
 	// Now we need to fetch every package here into charts/
-	if err := m.downloadAll(lock.Dependencies); err != nil {
+	if err := m.downloadAll(lock.Dependencies, rf); err != nil {
 		return err
 	}
 
@@ -245,8 +246,8 @@ func (m *Manager) resolve(req []*chart.Dependency, repoNames map[string]string) 
 //
 // It will delete versions of the chart that exist on disk and might cause
 // a conflict.
-func (m *Manager) downloadAll(deps []*chart.Dependency) error {
-	repos, err := m.loadChartRepositories()
+func (m *Manager) downloadAll(deps []*chart.Dependency, rf *repo.File) error {
+	repos, err := m.loadChartRepositories(rf)
 	if err != nil {
 		return err
 	}
@@ -359,7 +360,7 @@ func (m *Manager) downloadAll(deps []*chart.Dependency) error {
 				getter.WithTagName(version))
 		}
 
-		if _, _, err = dl.DownloadTo(churl, version, tmpPath); err != nil {
+		if _, _, err = dl.downloadTo(churl, version, tmpPath, rf); err != nil {
 			saveError = fmt.Errorf("could not download %s: %w", churl, err)
 			break
 		}
@@ -548,7 +549,7 @@ func (m *Manager) ensureMissingRepos(repoNames map[string]string, deps []*chart.
 	// is not configured.
 	if !m.SkipUpdate && len(ru) > 0 {
 		fmt.Fprintln(m.Out, "Getting updates for unmanaged Helm repositories...")
-		if err := m.parallelRepoUpdate(ru); err != nil {
+		if err := m.parallelRepoUpdate(dedupeRepos(ru)); err != nil {
 			return repoNames, err
 		}
 	}
@@ -558,15 +559,12 @@ func (m *Manager) ensureMissingRepos(repoNames map[string]string, deps []*chart.
 
 // resolveRepoNames returns the repo names of the referenced deps which can be used to fetch the cached index file
 // and replaces aliased repository URLs into resolved URLs in dependencies.
-func (m *Manager) resolveRepoNames(deps []*chart.Dependency) (map[string]string, error) {
+func (m *Manager) resolveRepoNames(deps []*chart.Dependency) (map[string]string, *repo.File, error) {
 	rf, err := loadRepoConfig(m.RepositoryConfig)
 	if err != nil {
-		if errors.Is(err, stdfs.ErrNotExist) {
-			return make(map[string]string), nil
-		}
-		return nil, err
+		return nil, nil, err
 	}
-	repos := rf.Repositories
+	selected := make(map[string]bool)
 
 	reposMap := make(map[string]string)
 
@@ -581,7 +579,7 @@ func (m *Manager) resolveRepoNames(deps []*chart.Dependency) (map[string]string,
 		// if dep chart is from local path, verify the path is valid
 		if strings.HasPrefix(dd.Repository, "file://") {
 			if _, err := resolver.GetLocalPath(dd.Repository, m.ChartPath); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 
 			if m.Debug {
@@ -598,18 +596,16 @@ func (m *Manager) resolveRepoNames(deps []*chart.Dependency) (map[string]string,
 
 		found := false
 
-		for _, repo := range repos {
-			if (strings.HasPrefix(dd.Repository, "@") && strings.TrimPrefix(dd.Repository, "@") == repo.Name) ||
-				(strings.HasPrefix(dd.Repository, "alias:") && strings.TrimPrefix(dd.Repository, "alias:") == repo.Name) {
-				found = true
+		for _, repo := range rf.Repositories {
+			if dd.Repository == "@"+repo.Name || dd.Repository == "alias:"+repo.Name {
 				dd.Repository = repo.URL
-				reposMap[dd.Name] = repo.Name
-				break
-			} else if urlutil.Equal(repo.URL, dd.Repository) {
-				found = true
-				reposMap[dd.Name] = repo.Name
-				break
+			} else if !urlutil.Equal(repo.URL, dd.Repository) {
+				continue
 			}
+			selected[repo.Name] = true
+			reposMap[dd.Name] = repo.Name
+			found = true
+			break
 		}
 		if !found {
 			repository := dd.Repository
@@ -638,9 +634,12 @@ Note that repositories must be URLs or aliases. For example, to refer to the "ex
 repository, use "https://charts.example.com/" or "@example" instead of
 "example". Don't forget to add the repo, too ('helm repo add').`
 		}
-		return nil, errors.New(errorMessage)
+		return nil, nil, errors.New(errorMessage)
 	}
-	return reposMap, nil
+	if m.OnlyReferencedRepos {
+		rf.Repositories = slices.DeleteFunc(rf.Repositories, func(r *repo.Entry) bool { return !selected[r.Name] })
+	}
+	return reposMap, rf, nil
 }
 
 // UpdateRepositories updates all of the local repos to the latest.
@@ -649,7 +648,18 @@ func (m *Manager) UpdateRepositories() error {
 	if err != nil {
 		return err
 	}
-	repos := rf.Repositories
+	return m.refreshRepositories(dedupeRepos(rf.Repositories))
+}
+
+func (m *Manager) refreshDependencyRepos(rf *repo.File) error {
+	if m.OnlyReferencedRepos {
+		// Each selected name has its own cache, even when aliases share a URL.
+		return m.refreshRepositories(rf.Repositories)
+	}
+	return m.refreshRepositories(dedupeRepos(rf.Repositories))
+}
+
+func (m *Manager) refreshRepositories(repos []*repo.Entry) error {
 	if len(repos) > 0 {
 		fmt.Fprintln(m.Out, "Hang tight while we grab the latest from your chart repositories...")
 		// This prints warnings straight to out.
@@ -679,9 +689,7 @@ func dedupeRepos(repos []*repo.Entry) []*repo.Entry {
 func (m *Manager) parallelRepoUpdate(repos []*repo.Entry) error {
 	var wg sync.WaitGroup
 
-	localRepos := dedupeRepos(repos)
-
-	for _, c := range localRepos {
+	for _, c := range repos {
 		r, err := repo.NewChartRepository(c, m.Getters)
 		if err != nil {
 			return err
@@ -806,18 +814,11 @@ func versionEquals(v1, v2 string) bool {
 	return sv1.Equal(sv2)
 }
 
-// loadChartRepositories reads the repositories.yaml, and then builds a map of
-// ChartRepositories.
+// loadChartRepositories loads the cached indexes for the configured repositories.
 //
 // The key is the local name (which is only present in the repositories.yaml).
-func (m *Manager) loadChartRepositories() (map[string]*repo.ChartRepository, error) {
+func (m *Manager) loadChartRepositories(rf *repo.File) (map[string]*repo.ChartRepository, error) {
 	indices := map[string]*repo.ChartRepository{}
-
-	// Load repositories.yaml file
-	rf, err := loadRepoConfig(m.RepositoryConfig)
-	if err != nil {
-		return indices, fmt.Errorf("failed to load %s: %w", m.RepositoryConfig, err)
-	}
 
 	for _, re := range rf.Repositories {
 		lname := re.Name
