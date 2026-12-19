@@ -495,4 +495,53 @@ func TestWarnUnappliedAlias(t *testing.T) {
 		require.NoError(t, processDependencyEnabled(c, map[string]any{}, ""))
 		assert.Empty(t, logBuf.String())
 	})
+
+	t.Run("warns specifically on invalid constraint", func(t *testing.T) {
+		prev := slog.Default()
+		t.Cleanup(func() { slog.SetDefault(prev) })
+		var logBuf bytes.Buffer
+		slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, nil)))
+
+		c := newParent("not-a-constraint", "yaml", sub)
+		require.NoError(t, processDependencyEnabled(c, map[string]any{}, ""))
+
+		logged := logBuf.String()
+		assert.Contains(t, logged, "dependency version constraint is invalid; alias will not be applied")
+		assert.Contains(t, logged, "dependency=values")
+		assert.Contains(t, logged, "alias=yaml")
+	})
+
+	t.Run("warns specifically on invalid subchart version", func(t *testing.T) {
+		prev := slog.Default()
+		t.Cleanup(func() { slog.SetDefault(prev) })
+		var logBuf bytes.Buffer
+		slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, nil)))
+
+		badSub := &chart.Chart{
+			Metadata: &chart.Metadata{
+				APIVersion: chart.APIVersionV2,
+				Name:       "values",
+				Version:    "not-a-semver",
+			},
+		}
+		c := newParent("1.0.3", "yaml", badSub)
+		require.NoError(t, processDependencyEnabled(c, map[string]any{}, ""))
+
+		logged := logBuf.String()
+		assert.Contains(t, logged, "dependency version is invalid; alias will not be applied")
+		assert.Contains(t, logged, "dependency=values")
+		assert.Contains(t, logged, "alias=yaml")
+	})
+
+	t.Run("no warning when dependency is disabled by condition", func(t *testing.T) {
+		prev := slog.Default()
+		t.Cleanup(func() { slog.SetDefault(prev) })
+		var logBuf bytes.Buffer
+		slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, nil)))
+
+		c := newParent("1.0.3", "yaml", sub)
+		c.Metadata.Dependencies[0].Condition = "yaml.enabled"
+		require.NoError(t, processDependencyEnabled(c, map[string]any{"yaml": map[string]any{"enabled": false}}, ""))
+		assert.Empty(t, logBuf.String())
+	})
 }

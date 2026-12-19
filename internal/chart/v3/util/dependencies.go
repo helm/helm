@@ -22,6 +22,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/Masterminds/semver/v3"
+
 	chart "helm.sh/helm/v4/internal/chart/v3"
 	"helm.sh/helm/v4/internal/copystructure"
 	"helm.sh/helm/v4/pkg/chart/common"
@@ -127,9 +129,15 @@ func getAliasDependency(charts []*chart.Chart, dep *chart.Dependency) *chart.Cha
 	return nil
 }
 
-func warnUnappliedAlias(charts []*chart.Chart, dep *chart.Dependency) {
+type unappliedAlias struct {
+	dep      *chart.Dependency
+	origName string
+	versions []string
+}
+
+func collectUnappliedAlias(charts []*chart.Chart, dep *chart.Dependency) *unappliedAlias {
 	if dep.Alias == "" {
-		return
+		return nil
 	}
 	var versions []string
 	for _, c := range charts {
@@ -137,15 +145,59 @@ func warnUnappliedAlias(charts []*chart.Chart, dep *chart.Dependency) {
 			versions = append(versions, c.Metadata.Version)
 		}
 	}
-	if len(versions) > 0 {
-		slog.Warn(
-			"dependency version does not satisfy declared constraint; alias will not be applied",
-			"dependency", dep.Name,
-			"availableVersions", strings.Join(versions, ", "),
-			"constraint", dep.Version,
-			"alias", dep.Alias,
-		)
+	if len(versions) == 0 {
+		return nil
 	}
+	return &unappliedAlias{
+		dep:      dep,
+		origName: dep.Name,
+		versions: versions,
+	}
+}
+
+func warnUnappliedAlias(u *unappliedAlias) {
+	if _, err := semver.NewConstraint(u.dep.Version); err != nil {
+		slog.Warn(
+			"dependency version constraint is invalid; alias will not be applied",
+			"dependency", u.origName,
+			"availableVersions", strings.Join(u.versions, ", "),
+			"constraint", u.dep.Version,
+			"alias", u.dep.Alias,
+			"error", err,
+		)
+		return
+	}
+
+	var firstVerErr error
+	hasValidVersion := false
+	for _, v := range u.versions {
+		if _, err := semver.NewVersion(v); err != nil {
+			if firstVerErr == nil {
+				firstVerErr = err
+			}
+			continue
+		}
+		hasValidVersion = true
+	}
+	if !hasValidVersion && firstVerErr != nil {
+		slog.Warn(
+			"dependency version is invalid; alias will not be applied",
+			"dependency", u.origName,
+			"availableVersions", strings.Join(u.versions, ", "),
+			"constraint", u.dep.Version,
+			"alias", u.dep.Alias,
+			"error", firstVerErr,
+		)
+		return
+	}
+
+	slog.Warn(
+		"dependency version does not satisfy declared constraint; alias will not be applied",
+		"dependency", u.origName,
+		"availableVersions", strings.Join(u.versions, ", "),
+		"constraint", u.dep.Version,
+		"alias", u.dep.Alias,
+	)
 }
 
 func copyMetadata(metadata *chart.Metadata) *chart.Metadata {
@@ -184,14 +236,15 @@ Loop:
 		chartDependencies = append(chartDependencies, existing)
 	}
 
+	var skippedAliases []*unappliedAlias
 	for _, req := range c.Metadata.Dependencies {
 		if req == nil {
 			continue
 		}
 		if chartDependency := getAliasDependency(c.Dependencies(), req); chartDependency != nil {
 			chartDependencies = append(chartDependencies, chartDependency)
-		} else {
-			warnUnappliedAlias(c.Dependencies(), req)
+		} else if skipped := collectUnappliedAlias(c.Dependencies(), req); skipped != nil {
+			skippedAliases = append(skippedAliases, skipped)
 		}
 		if req.Alias != "" {
 			req.Name = req.Alias
@@ -210,6 +263,11 @@ Loop:
 	// flag dependencies as enabled/disabled
 	processDependencyTags(c.Metadata.Dependencies, cvals)
 	processDependencyConditions(c.Metadata.Dependencies, cvals, path)
+	for _, skipped := range skippedAliases {
+		if skipped.dep.Enabled {
+			warnUnappliedAlias(skipped)
+		}
+	}
 	// make a map of charts to remove
 	rm := map[string]struct{}{}
 	for _, r := range c.Metadata.Dependencies {
