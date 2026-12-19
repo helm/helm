@@ -4,6 +4,7 @@ import (
 	_ "embed"
 	"fmt"
 	"os"
+	"runtime"
 
 	pdk "github.com/extism/go-pdk"
 )
@@ -63,6 +64,13 @@ func HelmPlugin() uint32 {
 	}
 
 	return 0
+}
+
+//go:wasmexport helm_plugin_loop
+func HelmPluginLoop() uint32 {
+	for {
+		runtime.Gosched()
+	}
 }
 
 func main() {}
