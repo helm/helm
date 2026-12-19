@@ -65,3 +65,43 @@ metadata:
 
 	assert.Empty(t, linter.Messages)
 }
+
+func TestCrdsContinuesAfterInvalidYAML(t *testing.T) {
+	chartDir := t.TempDir()
+
+	require.NoError(t, os.WriteFile(filepath.Join(chartDir, "Chart.yaml"), []byte(
+		`apiVersion: v1
+name: test
+version: 0.1.0
+`), 0o644))
+
+	crdsDir := filepath.Join(chartDir, "crds")
+	require.NoError(t, os.Mkdir(crdsDir, 0o755))
+
+	require.NoError(t, os.WriteFile(filepath.Join(crdsDir, "01-invalid.yaml"), []byte(
+		`{{- if .Values.enabled }}
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: first.example.io
+{{- end }}
+`), 0o644))
+
+	require.NoError(t, os.WriteFile(filepath.Join(crdsDir, "02-invalid-kind.yaml"), []byte(
+		`apiVersion: apiextensions.k8s.io/v1
+kind: ConfigMap
+metadata:
+  name: second.example.io
+`), 0o644))
+
+	linter := support.Linter{ChartDir: chartDir}
+	Crds(&linter)
+
+	require.Len(t, linter.Messages, 2)
+	assert.Equal(t, support.ErrorSev, linter.Messages[0].Severity)
+	assert.Equal(t, "crds/01-invalid.yaml", linter.Messages[0].Path)
+	assert.ErrorContains(t, linter.Messages[0].Err, "unable to parse YAML")
+	assert.Equal(t, support.ErrorSev, linter.Messages[1].Severity)
+	assert.Equal(t, "crds/02-invalid-kind.yaml", linter.Messages[1].Path)
+	assert.ErrorContains(t, linter.Messages[1].Err, "object kind is not 'CustomResourceDefinition'")
+}

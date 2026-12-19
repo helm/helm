@@ -73,10 +73,10 @@ func Crds(linter *support.Linter) {
 				break
 			}
 
-			// If YAML parsing fails here, it will always fail in the next block as well, so we should return here.
+			// If YAML parsing fails here, it will always fail in the next block as well, so stop parsing this file and continue to the next CRD.
 			// This also confirms the YAML is not a template, since templates can't be decoded into a K8sYamlStruct.
 			if !linter.RunLinterRule(support.ErrorSev, fpath, validateYamlContent(err)) {
-				return
+				break
 			}
 
 			if yamlStruct != nil {
