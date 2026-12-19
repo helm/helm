@@ -106,7 +106,7 @@ func TestRuntimeExtismV1InvokePluginNonZeroExit(t *testing.T) {
 	var execErr *InvokeExecError
 	require.ErrorAs(t, err, &execErr)
 	assert.Equal(t, 42, execErr.ExitCode)
-	assert.NotNil(t, execErr.Err)
+	assert.Error(t, execErr.Err)
 	assert.NotPanics(t, func() {
 		assert.Contains(t, err.Error(), "42")
 	})
