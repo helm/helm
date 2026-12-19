@@ -78,6 +78,8 @@ version: 0.1.0
 	crdsDir := filepath.Join(chartDir, "crds")
 	require.NoError(t, os.Mkdir(crdsDir, 0o755))
 
+	// Invalid first document followed by a decodable second document with a bad kind;
+	// linting should stop parsing this file after the decode error and continue to the next file.
 	require.NoError(t, os.WriteFile(filepath.Join(crdsDir, "01-invalid.yaml"), []byte(
 		`{{- if .Values.enabled }}
 apiVersion: apiextensions.k8s.io/v1
@@ -85,6 +87,11 @@ kind: CustomResourceDefinition
 metadata:
   name: first.example.io
 {{- end }}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: ConfigMap
+metadata:
+  name: skipped.example.io
 `), 0o644))
 
 	require.NoError(t, os.WriteFile(filepath.Join(crdsDir, "02-invalid-kind.yaml"), []byte(
