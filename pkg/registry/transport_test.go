@@ -465,13 +465,15 @@ func TestLoggingTransportRoundTripLongMethod(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug})))
 
 	tests := []struct {
-		name   string
-		method string
-		rt     http.RoundTripper
+		name        string
+		method      string
+		wantRespMsg string
+		rt          http.RoundTripper
 	}{
 		{
-			name:   "long method with response",
-			method: "MKACTIVITY",
+			name:        "long method with response",
+			method:      "MKACTIVITY",
+			wantRespMsg: "Response",
 			rt: mockRoundTripper(func(*http.Request) (*http.Response, error) {
 				return &http.Response{
 					Status:     "200 OK",
@@ -481,22 +483,25 @@ func TestLoggingTransportRoundTripLongMethod(t *testing.T) {
 			}),
 		},
 		{
-			name:   "long method with error",
-			method: "VERSION-CONTROL",
+			name:        "long method with error",
+			method:      "VERSION-CONTROL",
+			wantRespMsg: "Response",
 			rt: mockRoundTripper(func(*http.Request) (*http.Response, error) {
 				return nil, errors.New("boom")
 			}),
 		},
 		{
-			name:   "long method with nil response and nil error",
-			method: "BASELINE-CONTROL",
+			name:        "long method with nil response and nil error",
+			method:      "BASELINE-CONTROL",
+			wantRespMsg: "Response",
 			rt: mockRoundTripper(func(*http.Request) (*http.Response, error) {
 				return nil, nil
 			}),
 		},
 		{
-			name:   "short method preserves truncated label",
-			method: http.MethodGet,
+			name:        "short method preserves truncated label",
+			method:      http.MethodGet,
+			wantRespMsg: "Res",
 			rt: mockRoundTripper(func(*http.Request) (*http.Response, error) {
 				return nil, nil
 			}),
@@ -514,6 +519,7 @@ func TestLoggingTransportRoundTripLongMethod(t *testing.T) {
 				_, _ = tr.RoundTrip(req)
 			})
 			assert.Contains(t, logBuf.String(), "msg="+tt.method)
+			assert.Contains(t, logBuf.String(), "msg="+tt.wantRespMsg)
 		})
 	}
 }
