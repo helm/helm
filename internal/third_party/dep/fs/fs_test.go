@@ -125,8 +125,10 @@ func TestCopyDirSkipsSocket(t *testing.T) {
 	require.NoError(t, os.MkdirAll(srcdir, 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(srcdir, "file"), []byte("contents"), 0o644))
 
-	socketPath := filepath.Join(srcdir, "socket")
-	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", socketPath)
+	// Bind a relative name so a long temporary directory does not exceed
+	// the Unix socket path limit. Close the listener before restoring cwd.
+	t.Chdir(srcdir)
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", "socket")
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		require.NoError(t, listener.Close())
