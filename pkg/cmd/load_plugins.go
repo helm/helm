@@ -122,9 +122,13 @@ func loadCLIPlugins(baseCmd *cobra.Command, out io.Writer) {
 				}
 				_, err = plug.Invoke(context.Background(), input)
 				execErr := &plugin.InvokeExecError{}
-				if errors.As(err, &execErr) {
+				if errors.As(err, &execErr) && execErr != nil {
+					cmdErr := execErr.Err
+					if cmdErr == nil {
+						cmdErr = execErr
+					}
 					return CommandError{
-						error:    execErr.Err,
+						error:    cmdErr,
 						ExitCode: execErr.ExitCode,
 					}
 				}
