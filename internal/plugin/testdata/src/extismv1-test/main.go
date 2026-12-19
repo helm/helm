@@ -4,6 +4,7 @@ import (
 	_ "embed"
 	"fmt"
 	"os"
+	"time"
 
 	pdk "github.com/extism/go-pdk"
 )
@@ -62,6 +63,12 @@ func HelmPlugin() uint32 {
 		return 1
 	}
 
+	return 0
+}
+
+//go:wasmexport helm_plugin_sleep
+func HelmPluginSleep() uint32 {
+	time.Sleep(10 * time.Second)
 	return 0
 }
 
