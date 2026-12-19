@@ -19,6 +19,7 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -28,6 +29,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"helm.sh/helm/v4/pkg/action"
 	release "helm.sh/helm/v4/pkg/release/v1"
 )
 
@@ -109,6 +111,7 @@ func TestLoadCLIPlugins(t *testing.T) {
 		code   int
 	}{
 		{"args", "echo args", "This echos args", "-a -b -c\n", []string{"-a", "-b", "-c"}, 0},
+		{"downloader", "echo downloader", "This is a legacy plugin with downloaders", "downloader\n", []string{"-x"}, 0},
 		{"echo", "echo stuff", "This echos stuff", "hello\n", []string{}, 0},
 		{"exitwith", "exitwith code", "This exits with the specified exit code", "", []string{"2"}, 2},
 		{"fullenv", "show env vars", "show all env vars", fullEnvOutput, []string{}, 0},
@@ -142,6 +145,73 @@ func TestLoadCLIPlugins(t *testing.T) {
 				}
 				assert.Equal(t, tt.expect, out.String(), "expected output for %q", tt.use)
 			}
+		})
+	}
+}
+
+func TestLoadCLIPluginsLegacyNameConflict(t *testing.T) {
+	// testdata/legacy-conflict/echo is a legacy plugin with downloaders named like the cli/v1 "echo" plugin
+	settings.PluginsDirectory = "testdata/legacy-conflict" + string(os.PathListSeparator) + "testdata/helmhome/helm/plugins"
+
+	cmd := &cobra.Command{}
+	loadCLIPlugins(cmd, &bytes.Buffer{})
+
+	// The cli/v1 plugin keeps its name, and the plugins after the conflict still load
+	require.Len(t, cmd.Commands(), 6)
+	assert.Equal(t, "echo stuff", cmd.Commands()[2].Short)
+}
+
+func TestLoadCLIPluginsLegacyAliasConflict(t *testing.T) {
+	previous := settings.PluginsDirectory
+	t.Cleanup(func() { settings.PluginsDirectory = previous })
+	settings.PluginsDirectory = t.TempDir()
+
+	root := &cobra.Command{Use: "helm"}
+	uninstall := newUninstallCmd(&action.Configuration{}, &bytes.Buffer{})
+	root.AddCommand(uninstall)
+
+	// A later plugin makes Cobra sort the commands again during registration.
+	for _, name := range []string{"del", "delete", "un", "help", cobra.ShellCompRequestCmd, cobra.ShellCompNoDescRequestCmd, "zzz"} {
+		dir := filepath.Join(settings.PluginsDirectory, name)
+		require.NoError(t, os.Mkdir(dir, 0o700))
+		manifest := fmt.Sprintf(`name: %s
+version: 0.1.0
+command: echo
+downloaders:
+  - command: echo
+    protocols: [%s]
+`, name, name)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "plugin.yaml"), []byte(manifest), 0o600))
+	}
+
+	loadCLIPlugins(root, &bytes.Buffer{})
+	for _, alias := range uninstall.Aliases {
+		cmd, _, err := root.Find([]string{alias})
+		require.NoError(t, err)
+		assert.Same(t, uninstall, cmd, "alias %s", alias)
+	}
+	cmd, _, err := root.Find([]string{"zzz"})
+	require.NoError(t, err)
+	assert.Equal(t, "zzz", cmd.Name())
+
+	// Cobra registers these commands only when executing the root command.
+	for _, tc := range []struct {
+		command, arg, want string
+	}{
+		{"help", "uninstall", "helm uninstall RELEASE_NAME"},
+		{cobra.ShellCompRequestCmd, "uni", "uninstall\tuninstall a release"},
+		{cobra.ShellCompNoDescRequestCmd, "uni", "uninstall\n"},
+	} {
+		t.Run(tc.command, func(t *testing.T) {
+			var out bytes.Buffer
+			root := &cobra.Command{Use: "helm"}
+			root.SetOut(&out)
+			root.SetErr(&out)
+			root.AddCommand(newUninstallCmd(&action.Configuration{}, &out))
+			loadCLIPlugins(root, &out)
+			root.SetArgs([]string{tc.command, tc.arg})
+			require.NoError(t, root.Execute())
+			assert.Contains(t, out.String(), tc.want)
 		})
 	}
 }
@@ -224,6 +294,7 @@ func TestLoadCLIPluginsForCompletion(t *testing.T) {
 
 	tests := []staticCompletionDetails{
 		{"args", []string{}, []string{}, []staticCompletionDetails{}},
+		{"downloader", []string{}, []string{}, []staticCompletionDetails{}},
 		{"echo", []string{}, []string{}, []staticCompletionDetails{}},
 		{"exitwith", []string{}, []string{}, []staticCompletionDetails{
 			{"code", []string{}, []string{"a", "b"}, []staticCompletionDetails{}},
