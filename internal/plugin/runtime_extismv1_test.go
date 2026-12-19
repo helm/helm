@@ -103,7 +103,7 @@ func TestRuntimeExtismV1InvokeContextCanceled(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	rc.EntryFuncName = "helm_plugin_sleep"
+	rc.EntryFuncName = "helm_plugin_loop"
 	p, err := r.CreatePlugin(pr.Dir, &pr.Metadata)
 	require.NoError(t, err, "expected no error creating plugin")
 
