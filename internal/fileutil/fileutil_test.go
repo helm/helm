@@ -54,14 +54,9 @@ func TestAtomicWriteFile(t *testing.T) {
 }
 
 func TestAtomicWriteFile_RelativeFilename(t *testing.T) {
-	// Not parallel: mutates process working directory via os.Chdir and environment via t.Setenv.
+	// Not parallel: t.Chdir and t.Setenv mutate process-wide state.
 	dir := t.TempDir()
-	originalDir, err := os.Getwd()
-	require.NoError(t, err)
-	require.NoError(t, os.Chdir(dir))
-	t.Cleanup(func() {
-		require.NoError(t, os.Chdir(originalDir))
-	})
+	t.Chdir(dir)
 
 	missingTempDir := filepath.Join(dir, "missing-temp-dir")
 	if runtime.GOOS == "windows" {
