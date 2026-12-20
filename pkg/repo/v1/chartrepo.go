@@ -22,6 +22,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -29,7 +30,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 
@@ -65,11 +65,17 @@ type Entry struct {
 // Also see MaxIndexEntries for the limit on the number of entries in the index.
 var MaxIndexGetSize uint64 = 100 * 1024 * 1024 // 100 MiB
 
+const (
+	defaultPasswordCommandTimeout   = 30 * time.Second
+	defaultPasswordCommandWaitDelay = 2 * time.Second
+)
+
 // GetPassword returns the entry's password.
 // If Password is set, it is returned directly.
 // If Password is empty and PasswordCommand is set, the command is executed
-// and its standard output (trimmed of trailing newlines) is returned.
-func (e *Entry) GetPassword() (string, error) {
+// with a timeout derived from ctx and its standard output (trimmed of trailing
+// newlines) is returned.
+func (e *Entry) GetPassword(ctx context.Context) (string, error) {
 	if e == nil {
 		return "", nil
 	}
@@ -79,27 +85,27 @@ func (e *Entry) GetPassword() (string, error) {
 	if e.PasswordCommand == "" {
 		return "", nil
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	var cmd *exec.Cmd
-	if runtime.GOOS == "windows" {
-		cmd = exec.CommandContext(ctx, "cmd.exe", "/c", e.PasswordCommand)
-	} else {
-		cmd = exec.CommandContext(ctx, "sh", "-c", e.PasswordCommand)
+	if ctx == nil {
+		ctx = context.Background()
 	}
 
-	var stdout, stderr bytes.Buffer
+	cmdCtx, cancel := context.WithTimeout(ctx, defaultPasswordCommandTimeout)
+	defer cancel()
+
+	cmd := newPasswordCommand(cmdCtx, e.PasswordCommand, defaultPasswordCommandWaitDelay)
+
+	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
 
 	if err := cmd.Run(); err != nil {
-		errMsg := strings.TrimSpace(stderr.String())
-		if errMsg != "" {
-			return "", fmt.Errorf("password command %q failed: %s: %w", e.PasswordCommand, errMsg, err)
+		if cmdCtx.Err() != nil {
+			return "", fmt.Errorf("password command failed: %w", cmdCtx.Err())
 		}
-		return "", fmt.Errorf("password command %q failed: %w", e.PasswordCommand, err)
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			return "", fmt.Errorf("password command failed with exit code %d", exitErr.ExitCode())
+		}
+		return "", fmt.Errorf("password command failed: %w", err)
 	}
 
 	return strings.TrimRight(stdout.String(), "\r\n"), nil
@@ -140,7 +146,7 @@ func (r *ChartRepository) DownloadIndexFile() (string, error) {
 		return "", err
 	}
 
-	password, err := r.Config.GetPassword()
+	password, err := r.Config.GetPassword(context.Background())
 	if err != nil {
 		return "", err
 	}

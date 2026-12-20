@@ -18,6 +18,7 @@ package repo
 
 import (
 	"bytes"
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -294,7 +295,7 @@ func TestDownloadIndexFileMaxIndexEntries(t *testing.T) {
 func TestEntry_GetPassword(t *testing.T) {
 	t.Run("nil entry", func(t *testing.T) {
 		var e *Entry
-		pass, err := e.GetPassword()
+		pass, err := e.GetPassword(context.Background())
 		require.NoError(t, err)
 		assert.Empty(t, pass)
 	})
@@ -303,7 +304,7 @@ func TestEntry_GetPassword(t *testing.T) {
 		e := &Entry{
 			Password: "mysecretpassword",
 		}
-		pass, err := e.GetPassword()
+		pass, err := e.GetPassword(context.Background())
 		require.NoError(t, err)
 		assert.Equal(t, "mysecretpassword", pass)
 	})
@@ -313,14 +314,14 @@ func TestEntry_GetPassword(t *testing.T) {
 			Password:        "staticpass",
 			PasswordCommand: "echo commandpass",
 		}
-		pass, err := e.GetPassword()
+		pass, err := e.GetPassword(context.Background())
 		require.NoError(t, err)
 		assert.Equal(t, "staticpass", pass)
 	})
 
 	t.Run("empty entry", func(t *testing.T) {
 		e := &Entry{}
-		pass, err := e.GetPassword()
+		pass, err := e.GetPassword(context.Background())
 		require.NoError(t, err)
 		assert.Empty(t, pass)
 	})
@@ -329,7 +330,7 @@ func TestEntry_GetPassword(t *testing.T) {
 		e := &Entry{
 			PasswordCommand: "echo mysecretpass",
 		}
-		pass, err := e.GetPassword()
+		pass, err := e.GetPassword(context.Background())
 		require.NoError(t, err)
 		assert.Equal(t, "mysecretpass", pass)
 	})
@@ -341,33 +342,57 @@ func TestEntry_GetPassword(t *testing.T) {
 		if runtime.GOOS == "windows" {
 			e.PasswordCommand = "echo secret-with-newlines"
 		}
-		pass, err := e.GetPassword()
+		pass, err := e.GetPassword(context.Background())
 		require.NoError(t, err)
 		assert.Equal(t, "secret-with-newlines", pass)
 	})
 
-	t.Run("password command failure", func(t *testing.T) {
+	t.Run("password command failure excludes command and stderr", func(t *testing.T) {
 		e := &Entry{
-			PasswordCommand: "false",
+			PasswordCommand: "echo SENSITIVE_STDERR_DIAGNOSTIC >&2; echo SECRET_COMMAND_TOKEN >/dev/null; exit 2",
 		}
 		if runtime.GOOS == "windows" {
-			e.PasswordCommand = "exit /b 1"
+			e.PasswordCommand = "echo SENSITIVE_STDERR_DIAGNOSTIC 1>&2 & rem SECRET_COMMAND_TOKEN & exit /b 2"
 		}
-		_, err := e.GetPassword()
+		_, err := e.GetPassword(context.Background())
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "password command")
+		assert.Contains(t, err.Error(), "exit code 2")
+		assert.NotContains(t, err.Error(), "SECRET_COMMAND_TOKEN")
+		assert.NotContains(t, err.Error(), "SENSITIVE_STDERR_DIAGNOSTIC")
 	})
 
-	t.Run("password command with stderr details", func(t *testing.T) {
+	t.Run("caller context cancellation kills child processes promptly", func(t *testing.T) {
 		e := &Entry{
-			PasswordCommand: "sh -c 'echo secret-vault-error >&2; exit 2'",
+			PasswordCommand: "sleep 30 & wait",
 		}
 		if runtime.GOOS == "windows" {
-			e.PasswordCommand = "cmd.exe /c echo secret-vault-error 1>&2 & exit /b 2"
+			e.PasswordCommand = "ping -n 30 127.0.0.1 >nul"
 		}
-		_, err := e.GetPassword()
+		ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+		defer cancel()
+
+		start := time.Now()
+		_, err := e.GetPassword(ctx)
+		elapsed := time.Since(start)
+
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		assert.Less(t, elapsed, 5*time.Second)
+	})
+
+	t.Run("wait delay bounds child holding stdout open after shell exits", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("POSIX shell background descriptor behavior")
+		}
+		e := &Entry{
+			PasswordCommand: "sleep 30 & echo password",
+		}
+
+		start := time.Now()
+		_, err := e.GetPassword(context.Background())
+		elapsed := time.Since(start)
+
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "secret-vault-error")
+		assert.Less(t, elapsed, 5*time.Second)
 	})
 
 	t.Run("yaml serialization", func(t *testing.T) {
