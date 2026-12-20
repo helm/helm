@@ -198,6 +198,81 @@ func TestPluginManifestFromIndex(t *testing.T) {
 	})
 }
 
+// pushPluginManifest pushes a plugin manifest with its own layer and returns
+// its descriptor with the given platform (nil for none). config must already
+// be in the store
+func pushPluginManifest(t *testing.T, store *memory.Store, config ocispec.Descriptor, layerData string, platform *ocispec.Platform) ocispec.Descriptor {
+	t.Helper()
+	layer := pushBlob(t, store, "application/vnd.oci.image.layer.v1.tar+gzip", []byte(layerData))
+	desc := pushJSON(t, store, ocispec.MediaTypeImageManifest, ocispec.Manifest{
+		SchemaVersion: 2,
+		MediaType:     ocispec.MediaTypeImageManifest,
+		ArtifactType:  PluginArtifactType,
+		Config:        config,
+		Layers:        []ocispec.Descriptor{layer},
+	})
+	desc.Platform = platform
+	return desc
+}
+
+func TestPluginManifestFromIndexForPlatform(t *testing.T) {
+	store := memory.New()
+	config := pushBlob(t, store, ocispec.MediaTypeEmptyJSON, []byte("{}"))
+	linuxAmd64 := pushPluginManifest(t, store, config, "linux/amd64", &ocispec.Platform{OS: "linux", Architecture: "amd64"})
+	darwinArm64 := pushPluginManifest(t, store, config, "darwin/arm64", &ocispec.Platform{OS: "darwin", Architecture: "arm64"})
+	noPlatform := pushPluginManifest(t, store, config, "any", nil)
+
+	tests := []struct {
+		name      string
+		manifests []ocispec.Descriptor
+		goos      string
+		goarch    string
+		want      ocispec.Descriptor
+		wantErr   string
+	}{
+		{
+			name:      "first entry is another platform",
+			manifests: []ocispec.Descriptor{linuxAmd64, darwinArm64},
+			goos:      "darwin",
+			goarch:    "arm64",
+			want:      darwinArm64,
+		},
+		{
+			name:      "matching platform wins over an entry without platform",
+			manifests: []ocispec.Descriptor{noPlatform, linuxAmd64},
+			goos:      "linux",
+			goarch:    "amd64",
+			want:      linuxAmd64,
+		},
+		{
+			name:      "entry without platform when no platform matches",
+			manifests: []ocispec.Descriptor{linuxAmd64, noPlatform},
+			goos:      "windows",
+			goarch:    "amd64",
+			want:      noPlatform,
+		},
+		{
+			name:      "same OS but other architecture",
+			manifests: []ocispec.Descriptor{linuxAmd64},
+			goos:      "linux",
+			goarch:    "arm64",
+			wantErr:   "image index does not contain a manifest with artifact type " + PluginArtifactType + " for platform linux/arm64",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			index := pushJSON(t, store, ocispec.MediaTypeImageIndex, newImageIndex(tt.manifests...))
+			desc, err := pluginManifestFromIndexForPlatform(t.Context(), store, index, tt.goos, tt.goarch)
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.want.Digest, desc.Digest)
+		})
+	}
+}
+
 func TestPluginPullOptionsCopiesOnlyThePluginManifest(t *testing.T) {
 	ctx := t.Context()
 	f := newPluginFixture(t, []byte("plugin tarball"))

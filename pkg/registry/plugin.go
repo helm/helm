@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
@@ -229,10 +230,18 @@ func PullPluginOptWithProv(withProv bool) PluginPullOption {
 	}
 }
 
-// pluginManifestFromIndex returns the descriptor of the first manifest of an
-// image index whose artifact type, or config media type for legacy manifests,
-// is the plugin type
+// pluginManifestFromIndex returns the descriptor of the manifest of an image
+// index whose artifact type, or config media type for legacy manifests, is the
+// plugin type, for the platform Helm runs on
 func pluginManifestFromIndex(ctx context.Context, fetcher content.Fetcher, indexDesc ocispec.Descriptor) (ocispec.Descriptor, error) {
+	return pluginManifestFromIndexForPlatform(ctx, fetcher, indexDesc, runtime.GOOS, runtime.GOARCH)
+}
+
+// pluginManifestFromIndexForPlatform returns the plugin manifest of the index
+// whose descriptor platform matches goos/goarch. Entries for other platforms
+// are skipped. A plugin manifest without a platform is used only when no
+// entry matches the platform.
+func pluginManifestFromIndexForPlatform(ctx context.Context, fetcher content.Fetcher, indexDesc ocispec.Descriptor, goos, goarch string) (ocispec.Descriptor, error) {
 	indexData, err := content.FetchAll(ctx, fetcher, indexDesc)
 	if err != nil {
 		return ocispec.Descriptor{}, fmt.Errorf("unable to retrieve image index: %w", err)
@@ -242,8 +251,12 @@ func pluginManifestFromIndex(ctx context.Context, fetcher content.Fetcher, index
 		return ocispec.Descriptor{}, fmt.Errorf("unable to parse image index: %w", err)
 	}
 
+	var fallback *ocispec.Descriptor
 	for _, desc := range index.Manifests {
 		if desc.MediaType != ocispec.MediaTypeImageManifest {
+			continue
+		}
+		if desc.Platform != nil && (desc.Platform.OS != goos || desc.Platform.Architecture != goarch) {
 			continue
 		}
 		data, err := content.FetchAll(ctx, fetcher, desc)
@@ -254,10 +267,19 @@ func pluginManifestFromIndex(ctx context.Context, fetcher content.Fetcher, index
 		if err := json.Unmarshal(data, &manifest); err != nil {
 			return ocispec.Descriptor{}, fmt.Errorf("unable to parse manifest %s from image index: %w", desc.Digest, err)
 		}
-		if manifest.ArtifactType == PluginArtifactType || (manifest.ArtifactType == "" && manifest.Config.MediaType == PluginArtifactType) {
+		if manifest.ArtifactType != PluginArtifactType && (manifest.ArtifactType != "" || manifest.Config.MediaType != PluginArtifactType) {
+			continue
+		}
+		if desc.Platform != nil {
 			return desc, nil
 		}
+		if fallback == nil {
+			fallback = &desc
+		}
+	}
+	if fallback != nil {
+		return *fallback, nil
 	}
 
-	return ocispec.Descriptor{}, fmt.Errorf("image index does not contain a manifest with artifact type %s", PluginArtifactType)
+	return ocispec.Descriptor{}, fmt.Errorf("image index does not contain a manifest with artifact type %s for platform %s/%s", PluginArtifactType, goos, goarch)
 }
