@@ -16,6 +16,7 @@ limitations under the License.
 package downloader
 
 import (
+	"context"
 	"crypto"
 	"encoding/hex"
 	"errors"
@@ -747,7 +748,7 @@ func (m *Manager) findChartURL(name, version, repoURL string, repos map[string]*
 			return url, username, password, insecureSkipTLSVerify, passCredentialsAll, caFile, certFile, keyFile, err
 		}
 		username = cr.Config.Username
-		password, err = cr.Config.GetPassword()
+		password, err = cr.Config.GetPassword(context.Background())
 		if err != nil {
 			return url, username, password, insecureSkipTLSVerify, passCredentialsAll, caFile, certFile, keyFile, err
 		}

@@ -672,3 +672,57 @@ func TestStripDigestAlgorithm(t *testing.T) {
 		})
 	}
 }
+
+func TestDownloadToWithPasswordCommand(t *testing.T) {
+	srv := repotest.NewTempServer(
+		t,
+		repotest.WithChartSourceGlob("testdata/local-subchart-0.1.0.tgz"),
+		repotest.WithMiddleware(repotest.BasicAuthMiddleware(t)),
+	)
+	defer srv.Stop()
+	require.NoError(t, srv.CreateIndex())
+	require.NoError(t, srv.LinkIndices())
+
+	repoFile := filepath.Join(srv.Root(), "repositories.yaml")
+	rf, err := repo.LoadFile(repoFile)
+	require.NoError(t, err)
+	entry := rf.Get("test")
+	require.NotNil(t, entry)
+	entry.Username = "username"
+	entry.Password = ""
+	entry.PasswordCommand = "echo password"
+	require.NoError(t, rf.WriteFile(repoFile, 0o644))
+
+	newDownloader := func(t *testing.T) ChartDownloader {
+		t.Helper()
+		contentCache := t.TempDir()
+		return ChartDownloader{
+			Out:              os.Stderr,
+			Verify:           VerifyNever,
+			RepositoryConfig: repoFile,
+			RepositoryCache:  srv.Root(),
+			ContentCache:     contentCache,
+			Getters: getter.All(&cli.EnvSettings{
+				RepositoryConfig: repoFile,
+				RepositoryCache:  srv.Root(),
+				ContentCache:     contentCache,
+			}),
+		}
+	}
+
+	t.Run("repo chart reference", func(t *testing.T) {
+		dest := t.TempDir()
+		c := newDownloader(t)
+		downloaded, _, err := c.DownloadTo("test/local-subchart", "0.1.0", dest)
+		require.NoError(t, err)
+		assert.FileExists(t, downloaded)
+	})
+
+	t.Run("direct chart URL", func(t *testing.T) {
+		dest := t.TempDir()
+		c := newDownloader(t)
+		downloaded, _, err := c.DownloadTo(srv.URL()+"/local-subchart-0.1.0.tgz", "", dest)
+		require.NoError(t, err)
+		assert.FileExists(t, downloaded)
+	})
+}

@@ -655,3 +655,50 @@ func TestWriteLock(t *testing.T) {
 		assert.Error(t, writeLock(filePath, lock, false))
 	})
 }
+
+func TestUpdateWithPasswordCommand(t *testing.T) {
+	srv := repotest.NewTempServer(
+		t,
+		repotest.WithChartSourceGlob("testdata/local-subchart-0.1.0.tgz"),
+		repotest.WithMiddleware(repotest.BasicAuthMiddleware(t)),
+	)
+	defer srv.Stop()
+	require.NoError(t, srv.CreateIndex())
+	require.NoError(t, srv.LinkIndices())
+
+	repoFile := filepath.Join(srv.Root(), "repositories.yaml")
+	rf, err := repo.LoadFile(repoFile)
+	require.NoError(t, err)
+	entry := rf.Get("test")
+	require.NotNil(t, entry)
+	entry.Username = "username"
+	entry.Password = ""
+	entry.PasswordCommand = "echo password"
+	require.NoError(t, rf.WriteFile(repoFile, 0o644))
+
+	c := &chart.Chart{
+		Metadata: &chart.Metadata{
+			Name:       "with-auth-dep",
+			Version:    "0.1.0",
+			APIVersion: "v2",
+			Dependencies: []*chart.Dependency{{
+				Name:       "local-subchart",
+				Version:    "0.1.0",
+				Repository: srv.URL(),
+			}},
+		},
+	}
+	require.NoError(t, chartutil.SaveDir(c, srv.Root()))
+
+	m := &Manager{
+		ChartPath:        filepath.Join(srv.Root(), c.Metadata.Name),
+		Out:              bytes.NewBuffer(nil),
+		Getters:          getter.Providers{getter.Provider{Schemes: []string{"http", "https"}, New: getter.NewHTTPGetter}},
+		RepositoryConfig: repoFile,
+		RepositoryCache:  srv.Root(),
+		ContentCache:     t.TempDir(),
+	}
+
+	require.NoError(t, m.Update())
+	assert.FileExists(t, filepath.Join(srv.Root(), c.Metadata.Name, "charts", "local-subchart-0.1.0.tgz"))
+}

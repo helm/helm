@@ -17,6 +17,7 @@ package downloader
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -421,7 +422,7 @@ func (c *ChartDownloader) ResolveChartVersion(ref, version string) (string, *url
 		if rc.CertFile != "" || rc.KeyFile != "" || rc.CAFile != "" {
 			c.Options = append(c.Options, getter.WithTLSClientConfig(rc.CertFile, rc.KeyFile, rc.CAFile))
 		}
-		pass, err := rc.GetPassword()
+		pass, err := rc.GetPassword(context.Background())
 		if err != nil {
 			return "", u, err
 		}
@@ -461,7 +462,7 @@ func (c *ChartDownloader) ResolveChartVersion(ref, version string) (string, *url
 		if r.Config.CertFile != "" || r.Config.KeyFile != "" || r.Config.CAFile != "" {
 			c.Options = append(c.Options, getter.WithTLSClientConfig(r.Config.CertFile, r.Config.KeyFile, r.Config.CAFile))
 		}
-		pass, err := r.Config.GetPassword()
+		pass, err := r.Config.GetPassword(context.Background())
 		if err != nil {
 			return "", u, err
 		}
