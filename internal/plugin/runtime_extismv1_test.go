@@ -16,7 +16,10 @@ limitations under the License.
 package plugin
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -103,11 +106,25 @@ func TestRuntimeExtismV1InvokeContextCanceled(t *testing.T) {
 	})
 	require.NoError(t, err)
 
+	origClose := closeExtismPlugin
+	t.Cleanup(func() { closeExtismPlugin = origClose })
+
+	var (
+		closeCalls  int
+		closeCtxErr error
+	)
+	closeExtismPlugin = func(closeCtx context.Context, pe *extism.Plugin) error {
+		closeCalls++
+		closeCtxErr = closeCtx.Err()
+		return origClose(closeCtx, pe)
+	}
+
 	rc.EntryFuncName = "helm_plugin_loop"
 	p, err := r.CreatePlugin(pr.Dir, &pr.Metadata)
 	require.NoError(t, err, "expected no error creating plugin")
 
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	const timeout = time.Second
+	ctx, cancel := context.WithTimeout(t.Context(), timeout)
 	defer cancel()
 
 	start := time.Now()
@@ -118,8 +135,38 @@ func TestRuntimeExtismV1InvokeContextCanceled(t *testing.T) {
 	})
 	require.ErrorContains(t, err, "plugin error:")
 	require.ErrorContains(t, err, context.DeadlineExceeded.Error())
-	assert.Less(t, time.Since(start), 5*time.Second)
+	assert.Less(t, time.Since(start), 3*timeout)
 	assert.Nil(t, output)
+	assert.Equal(t, 1, closeCalls, "expected plugin Close to run once on canceled Invoke")
+	assert.NoError(t, closeCtxErr, "expected Close to receive a non-canceled context")
+
+	t.Run("logs warning without masking Invoke result when Close fails", func(t *testing.T) {
+		prevLogger := slog.Default()
+		t.Cleanup(func() { slog.SetDefault(prevLogger) })
+		var logBuf bytes.Buffer
+		slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, nil)))
+
+		closeErrCalls := 0
+		closeExtismPlugin = func(closeCtx context.Context, pe *extism.Plugin) error {
+			closeErrCalls++
+			_ = origClose(closeCtx, pe)
+			return errors.New("mock close error")
+		}
+
+		rc.EntryFuncName = "helm_plugin_main"
+		pOK, err := r.CreatePlugin(pr.Dir, &pr.Metadata)
+		require.NoError(t, err)
+
+		out, err := pOK.Invoke(t.Context(), &Input{
+			Message: schema.InputMessageTestV1{Name: "Phippy"},
+		})
+		require.NoError(t, err)
+		msg := out.Message.(schema.OutputMessageTestV1)
+		assert.Equal(t, "Hello, Phippy! (6)", msg.Greeting)
+		assert.Equal(t, 1, closeErrCalls)
+		assert.Contains(t, logBuf.String(), "failed to close extism plugin")
+		assert.Contains(t, logBuf.String(), "mock close error")
+	})
 }
 
 func TestBuildManifest(t *testing.T) {
