@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1801,42 +1802,75 @@ data:
   key: value
 `
 
-// TestAlwaysReadySkipsWatcher verifies that always-ready resource kinds (Secret,
-// ConfigMap, batch/CronJob) do not cause a namespace-wide informer to be started
-// when waiting on them.  Instead, they are treated as immediately Current without
-// any LIST/WATCH call against the API server.
-func TestAlwaysReadySkipsWatcher(t *testing.T) {
+var secondSecretManifest = `
+apiVersion: v1
+kind: Secret
+metadata:
+  name: second-secret
+  namespace: ns
+type: Opaque
+data:
+  key: dmFsdWU=
+`
+
+var terminatingSecretManifest = `
+apiVersion: v1
+kind: Secret
+metadata:
+  name: terminating-secret
+  namespace: ns
+  deletionTimestamp: "2026-01-01T00:00:00Z"
+  finalizers:
+  - example.com/cleanup
+type: Opaque
+data:
+  key: dmFsdWU=
+`
+
+// TestStatusWaitScopesInformersByName verifies that informer LIST and WATCH
+// calls issued by WatchUntilReady, Wait, WaitWithJobs, and WaitForDelete
+// include a metadata.name field selector instead of performing unfiltered
+// namespace-wide watches.
+func TestStatusWaitScopesInformersByName(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name         string
-		objManifests []string
-		testFunc     string // "WatchUntilReady", "Wait", "WaitWithJobs"
+		name               string
+		objManifests       []string
+		testFunc           string
+		expectedSelectors  []string
+		deleteAfterStarted bool
 	}{
 		{
-			name:         "WatchUntilReady skips namespace-wide watch for Secret hooks",
-			objManifests: []string{secretHookManifest},
-			testFunc:     "WatchUntilReady",
+			name:              "WatchUntilReady scopes Secret hook by name",
+			objManifests:      []string{secretHookManifest},
+			testFunc:          "WatchUntilReady",
+			expectedSelectors: []string{"metadata.name=hook-secret"},
 		},
 		{
-			name:         "WatchUntilReady skips namespace-wide watch for ConfigMap hooks",
-			objManifests: []string{configMapManifest},
-			testFunc:     "WatchUntilReady",
+			name:              "WatchUntilReady scopes ConfigMap hook by name",
+			objManifests:      []string{configMapManifest},
+			testFunc:          "WatchUntilReady",
+			expectedSelectors: []string{"metadata.name=hook-cm"},
 		},
 		{
-			name:         "Wait skips namespace-wide watch for Secret resources",
-			objManifests: []string{secretHookManifest},
-			testFunc:     "Wait",
+			name:              "Wait scopes multiple Secrets in same namespace by name",
+			objManifests:      []string{secretHookManifest, secondSecretManifest},
+			testFunc:          "Wait",
+			expectedSelectors: []string{"metadata.name=hook-secret", "metadata.name=second-secret"},
 		},
 		{
-			name:         "Wait skips namespace-wide watch for ConfigMap resources",
-			objManifests: []string{configMapManifest},
-			testFunc:     "Wait",
+			name:              "WaitWithJobs scopes Secret and Job by name",
+			objManifests:      []string{jobCompleteManifest, secretHookManifest},
+			testFunc:          "WaitWithJobs",
+			expectedSelectors: []string{"metadata.name=hook-secret", "metadata.name=test"},
 		},
 		{
-			name:         "WaitWithJobs skips namespace-wide watch for Secret resources",
-			objManifests: []string{secretHookManifest},
-			testFunc:     "WaitWithJobs",
+			name:               "WaitForDelete scopes Secret by name",
+			objManifests:       []string{secretHookManifest},
+			testFunc:           "WaitForDelete",
+			expectedSelectors:  []string{"metadata.name=hook-secret"},
+			deleteAfterStarted: true,
 		},
 	}
 
@@ -1851,23 +1885,21 @@ func TestAlwaysReadySkipsWatcher(t *testing.T) {
 				batchv1.SchemeGroupVersion.WithKind("Job"),
 			)
 
-			// Track whether any LIST/WATCH call is made for Secrets or ConfigMaps.
-			// If the fix works, no such call should be made.
-			var watchCallCount atomic.Int32
-			baseFakeClient.PrependReactor("list", "secrets", func(_ clienttesting.Action) (bool, runtime.Object, error) {
-				watchCallCount.Add(1)
+			var mu sync.Mutex
+			var listSelectors []string
+			var watchSelectors []string
+			baseFakeClient.PrependReactor("list", "*", func(action clienttesting.Action) (bool, runtime.Object, error) {
+				listAction := action.(clienttesting.ListAction)
+				mu.Lock()
+				listSelectors = append(listSelectors, listAction.GetListRestrictions().Fields.String())
+				mu.Unlock()
 				return false, nil, nil
 			})
-			baseFakeClient.PrependReactor("list", "configmaps", func(_ clienttesting.Action) (bool, runtime.Object, error) {
-				watchCallCount.Add(1)
-				return false, nil, nil
-			})
-			baseFakeClient.PrependWatchReactor("secrets", func(_ clienttesting.Action) (bool, watch.Interface, error) {
-				watchCallCount.Add(1)
-				return false, nil, nil
-			})
-			baseFakeClient.PrependWatchReactor("configmaps", func(_ clienttesting.Action) (bool, watch.Interface, error) {
-				watchCallCount.Add(1)
+			baseFakeClient.PrependWatchReactor("*", func(action clienttesting.Action) (bool, watch.Interface, error) {
+				watchAction := action.(clienttesting.WatchAction)
+				mu.Lock()
+				watchSelectors = append(watchSelectors, watchAction.GetWatchRestrictions().Fields.String())
+				mu.Unlock()
 				return false, nil, nil
 			})
 
@@ -1884,27 +1916,53 @@ func TestAlwaysReadySkipsWatcher(t *testing.T) {
 				require.NoError(t, baseFakeClient.Tracker().Create(gvr, u, u.GetNamespace()))
 			}
 
+			if tt.deleteAfterStarted {
+				for _, obj := range objs {
+					u := obj.(*unstructured.Unstructured)
+					gvr := getGVR(t, fakeMapper, u)
+					go func(gvr schema.GroupVersionResource, u *unstructured.Unstructured) {
+						time.Sleep(200 * time.Millisecond)
+						assert.NoError(t, baseFakeClient.Tracker().Delete(gvr, u.GetNamespace(), u.GetName()))
+					}(gvr, u)
+				}
+			}
+
 			resourceList := getResourceListFromRuntimeObjs(t, c, objs)
 			var err error
 			switch tt.testFunc {
 			case "WatchUntilReady":
-				err = sw.WatchUntilReady(resourceList, time.Second*3)
+				err = sw.WatchUntilReady(resourceList, 3*time.Second)
 			case "Wait":
-				err = sw.Wait(resourceList, time.Second*3)
+				err = sw.Wait(resourceList, 3*time.Second)
 			case "WaitWithJobs":
-				err = sw.WaitWithJobs(resourceList, time.Second*3)
+				err = sw.WaitWithJobs(resourceList, 3*time.Second)
+			case "WaitForDelete":
+				err = sw.WaitForDelete(resourceList, 3*time.Second)
 			}
 			require.NoError(t, err)
-			assert.Equal(t, int32(0), watchCallCount.Load(),
-				"no namespace-wide LIST/WATCH should be issued for always-ready resource kinds")
+
+			mu.Lock()
+			gotLists := append([]string(nil), listSelectors...)
+			gotWatches := append([]string(nil), watchSelectors...)
+			mu.Unlock()
+
+			assert.NotEmpty(t, gotLists)
+			for _, sel := range gotLists {
+				assert.Contains(t, sel, "metadata.name=")
+			}
+			for _, sel := range gotWatches {
+				assert.Contains(t, sel, "metadata.name=")
+			}
+			for _, expected := range tt.expectedSelectors {
+				assert.Contains(t, gotLists, expected)
+			}
 		})
 	}
 }
 
-// TestAlwaysReadyCustomReaderOverride verifies that a custom status reader that
-// supports Secret overrides the always-ready skip: the watcher IS started when a
-// custom reader is configured for that GroupKind.
-func TestAlwaysReadyCustomReaderOverride(t *testing.T) {
+// TestStatusWaitScopedCustomReader verifies that custom status readers still
+// evaluate resources retrieved via name-scoped informers.
+func TestStatusWaitScopedCustomReader(t *testing.T) {
 	t.Parallel()
 	c := newTestClient(t)
 	baseFakeClient := dynamicfake.NewSimpleDynamicClient(scheme.Scheme)
@@ -1912,21 +1970,18 @@ func TestAlwaysReadyCustomReaderOverride(t *testing.T) {
 		v1.SchemeGroupVersion.WithKind("Secret"),
 	)
 
-	// A custom reader that supports Secret and reports it as immediately Current.
 	customReader := &mockStatusReader{
 		supportedGK: v1.SchemeGroupVersion.WithKind("Secret").GroupKind(),
 		status:      status.CurrentStatus,
 	}
 
-	// Track LIST/WATCH calls: since a custom reader overrides the skip, the
-	// watcher should start an informer and issue at least one LIST for Secrets.
-	var watchCallCount atomic.Int32
-	baseFakeClient.PrependReactor("list", "secrets", func(_ clienttesting.Action) (bool, runtime.Object, error) {
-		watchCallCount.Add(1)
-		return false, nil, nil
-	})
-	baseFakeClient.PrependWatchReactor("secrets", func(_ clienttesting.Action) (bool, watch.Interface, error) {
-		watchCallCount.Add(1)
+	var mu sync.Mutex
+	var listSelectors []string
+	baseFakeClient.PrependReactor("list", "secrets", func(action clienttesting.Action) (bool, runtime.Object, error) {
+		listAction := action.(clienttesting.ListAction)
+		mu.Lock()
+		listSelectors = append(listSelectors, listAction.GetListRestrictions().Fields.String())
+		mu.Unlock()
 		return false, nil, nil
 	})
 
@@ -1945,34 +2000,65 @@ func TestAlwaysReadyCustomReaderOverride(t *testing.T) {
 	}
 	resourceList := getResourceListFromRuntimeObjs(t, c, objs)
 
-	require.NoError(t, sw.WatchUntilReady(resourceList, time.Second*3))
-	// With a custom reader for Secret, the watcher should have been started
-	// and issued at least one LIST/WATCH call.
-	assert.Greater(t, watchCallCount.Load(), int32(0),
-		"custom reader for Secret should cause the watcher to start an informer")
+	require.NoError(t, sw.WatchUntilReady(resourceList, 3*time.Second))
+
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Contains(t, listSelectors, "metadata.name=hook-secret")
 }
 
-// TestAlwaysReadyMixedHooks verifies that when a release hook list contains
-// both a Job (needs watching) and a Secret (always-ready), the Secret does not
-// cause a namespace-wide informer while the Job is still properly waited on.
-func TestAlwaysReadyMixedHooks(t *testing.T) {
+// TestStatusWaitPreservesTerminatingSecret verifies that Wait and WaitWithJobs
+// preserve kstatus generic-property evaluation so a Secret with a
+// deletionTimestamp and pending finalizer is treated as Terminating rather than Current.
+func TestStatusWaitPreservesTerminatingSecret(t *testing.T) {
+	t.Parallel()
+
+	for _, testFunc := range []string{"Wait", "WaitWithJobs"} {
+		t.Run(testFunc, func(t *testing.T) {
+			t.Parallel()
+			c := newTestClient(t)
+			baseFakeClient := dynamicfake.NewSimpleDynamicClient(scheme.Scheme)
+			fakeMapper := testutil.NewFakeRESTMapper(
+				v1.SchemeGroupVersion.WithKind("Secret"),
+				batchv1.SchemeGroupVersion.WithKind("Job"),
+			)
+
+			sw := statusWaiter{
+				client:     baseFakeClient,
+				restMapper: fakeMapper,
+			}
+			sw.SetLogger(slog.Default().Handler())
+
+			objs := getRuntimeObjFromManifests(t, []string{terminatingSecretManifest})
+			for _, obj := range objs {
+				u := obj.(*unstructured.Unstructured)
+				gvr := getGVR(t, fakeMapper, u)
+				require.NoError(t, baseFakeClient.Tracker().Create(gvr, u, u.GetNamespace()))
+			}
+			resourceList := getResourceListFromRuntimeObjs(t, c, objs)
+
+			var err error
+			if testFunc == "Wait" {
+				err = sw.Wait(resourceList, 300*time.Millisecond)
+			} else {
+				err = sw.WaitWithJobs(resourceList, 300*time.Millisecond)
+			}
+			require.Error(t, err)
+			require.ErrorContains(t, err, "resource Secret/ns/terminating-secret not ready. status: Terminating")
+			require.ErrorContains(t, err, "context deadline exceeded")
+		})
+	}
+}
+
+// TestWatchUntilReadyRequiresExistingHookResource verifies that WatchUntilReady
+// preserves the existence check for generic hook resources such as Secrets.
+func TestWatchUntilReadyRequiresExistingHookResource(t *testing.T) {
 	t.Parallel()
 	c := newTestClient(t)
 	baseFakeClient := dynamicfake.NewSimpleDynamicClient(scheme.Scheme)
 	fakeMapper := testutil.NewFakeRESTMapper(
 		v1.SchemeGroupVersion.WithKind("Secret"),
-		batchv1.SchemeGroupVersion.WithKind("Job"),
 	)
-
-	var secretWatchCount atomic.Int32
-	baseFakeClient.PrependReactor("list", "secrets", func(_ clienttesting.Action) (bool, runtime.Object, error) {
-		secretWatchCount.Add(1)
-		return false, nil, nil
-	})
-	baseFakeClient.PrependWatchReactor("secrets", func(_ clienttesting.Action) (bool, watch.Interface, error) {
-		secretWatchCount.Add(1)
-		return false, nil, nil
-	})
 
 	sw := statusWaiter{
 		client:     baseFakeClient,
@@ -1980,15 +2066,53 @@ func TestAlwaysReadyMixedHooks(t *testing.T) {
 	}
 	sw.SetLogger(slog.Default().Handler())
 
-	objs := getRuntimeObjFromManifests(t, []string{jobCompleteManifest, secretHookManifest})
-	for _, obj := range objs {
-		u := obj.(*unstructured.Unstructured)
-		gvr := getGVR(t, fakeMapper, u)
-		require.NoError(t, baseFakeClient.Tracker().Create(gvr, u, u.GetNamespace()))
-	}
+	objs := getRuntimeObjFromManifests(t, []string{secretHookManifest})
 	resourceList := getResourceListFromRuntimeObjs(t, c, objs)
 
-	require.NoError(t, sw.WatchUntilReady(resourceList, time.Second*3))
-	assert.Equal(t, int32(0), secretWatchCount.Load(),
-		"Secret hook should not trigger a namespace-wide informer even when other hooks need watching")
+	err := sw.WatchUntilReady(resourceList, 300*time.Millisecond)
+	require.Error(t, err)
+	require.ErrorContains(t, err, "resource Secret/ns/hook-secret not ready. status: Unknown")
+	require.ErrorContains(t, err, "context deadline exceeded")
+}
+
+// TestStatusWaitWithNilMapping verifies that callers passing resource.Info with
+// a valid GVK on Object and a nil Mapping do not panic.
+func TestStatusWaitWithNilMapping(t *testing.T) {
+	t.Parallel()
+
+	for _, testFunc := range []string{"WatchUntilReady", "Wait"} {
+		t.Run(testFunc, func(t *testing.T) {
+			t.Parallel()
+			baseFakeClient := dynamicfake.NewSimpleDynamicClient(scheme.Scheme)
+			fakeMapper := testutil.NewFakeRESTMapper(
+				v1.SchemeGroupVersion.WithKind("Secret"),
+			)
+
+			sw := statusWaiter{
+				client:     baseFakeClient,
+				restMapper: fakeMapper,
+			}
+			sw.SetLogger(slog.Default().Handler())
+
+			objs := getRuntimeObjFromManifests(t, []string{secretHookManifest})
+			u := objs[0].(*unstructured.Unstructured)
+			gvr := getGVR(t, fakeMapper, u)
+			require.NoError(t, baseFakeClient.Tracker().Create(gvr, u, u.GetNamespace()))
+
+			resourceList := ResourceList{
+				{
+					Name:      u.GetName(),
+					Namespace: u.GetNamespace(),
+					Object:    u,
+					Mapping:   nil,
+				},
+			}
+
+			if testFunc == "WatchUntilReady" {
+				require.NoError(t, sw.WatchUntilReady(resourceList, 3*time.Second))
+			} else {
+				require.NoError(t, sw.Wait(resourceList, 3*time.Second))
+			}
+		})
+	}
 }

@@ -22,9 +22,11 @@ import (
 	"fmt"
 	"log/slog"
 	"sort"
+	"sync"
 	"time"
 
 	"github.com/fluxcd/cli-utils/pkg/kstatus/polling/aggregator"
+	"github.com/fluxcd/cli-utils/pkg/kstatus/polling/clusterreader"
 	"github.com/fluxcd/cli-utils/pkg/kstatus/polling/collector"
 	"github.com/fluxcd/cli-utils/pkg/kstatus/polling/engine"
 	"github.com/fluxcd/cli-utils/pkg/kstatus/polling/event"
@@ -34,10 +36,14 @@ import (
 	"github.com/fluxcd/cli-utils/pkg/object"
 	appsv1 "k8s.io/api/apps/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/dynamic"
 	watchtools "k8s.io/client-go/tools/watch"
+	"k8s.io/client-go/util/watchlist"
 
 	"helm.sh/helm/v4/internal/logging"
 	helmStatusReaders "helm.sh/helm/v4/internal/statusreaders"
@@ -70,40 +76,29 @@ func alwaysReady(_ *unstructured.Unstructured) (*status.Result, error) {
 	}, nil
 }
 
-// alwaysReadyGKs is the set of namespace-scoped GroupKinds whose status is
-// always Current according to the kstatus library (status.Compute returns
-// Current immediately for them, regardless of object content).
-// Watching a namespace-wide informer for these kinds is wasteful — especially
-// for Secrets, which in a shared namespace can include hundreds of large
-// Helm release records (helm.sh/release.v1).
-//
-// Only kinds explicitly mapped to alwaysReady in kstatus legacyTypes are
-// included here.  Kinds with type-specific handlers that may return InProgress
-// (Service, PVC, Deployment, …) are intentionally excluded.
-var alwaysReadyGKs = map[schema.GroupKind]struct{}{
-	{Group: "", Kind: "Secret"}:        {},
-	{Group: "", Kind: "ConfigMap"}:     {},
-	{Group: "batch", Kind: "CronJob"}: {},
-}
-
-// isAlwaysReady returns true if the given GroupKind will always be reported as
-// Current by the status reader, meaning no watcher informer is needed for it.
-// Custom readers take precedence: if any custom reader supports this GK, it is
-// NOT considered always-ready, so the watcher is still started for it.
-func isAlwaysReady(gk schema.GroupKind, customReaders []engine.StatusReader) bool {
-	for _, r := range customReaders {
-		if r.Supports(gk) {
-			return false
-		}
+// getStatusWatcher returns a StatusWatcher that wraps DefaultStatusWatcher to
+// scope informer List/Watch requests with a metadata.name field selector while
+// preserving DefaultStatusWatcher readiness evaluation and ClusterReader lookups.
+func getStatusWatcher(dynamicClient dynamic.Interface, mapper meta.RESTMapper, configure func(*watcher.DefaultStatusWatcher)) watcher.StatusWatcher {
+	return &scopedStatusWatcher{
+		client: dynamicClient,
+		mapper: mapper,
+		newWatcher: func(scopedClient dynamic.Interface) *watcher.DefaultStatusWatcher {
+			sw := watcher.NewDefaultStatusWatcher(scopedClient, mapper)
+			sw.ResyncPeriod = 3 * time.Minute
+			// Keep ClusterReader on the unwrapped client so on-demand lookups for
+			// generated child objects (e.g. Deployment -> ReplicaSet -> Pod) are
+			// not restricted by the parent's metadata.name selector.
+			sw.ClusterReader = &clusterreader.DynamicClusterReader{
+				DynamicClient: dynamicClient,
+				Mapper:        mapper,
+			}
+			if configure != nil {
+				configure(sw)
+			}
+			return sw
+		},
 	}
-	_, ok := alwaysReadyGKs[gk]
-	return ok
-}
-
-func getStatusWatcher(dynamicClient dynamic.Interface, mapper meta.RESTMapper) *watcher.DefaultStatusWatcher {
-	sw := watcher.NewDefaultStatusWatcher(dynamicClient, mapper)
-	sw.ResyncPeriod = 3 * time.Minute
-	return sw
 }
 
 func (w *statusWaiter) WatchUntilReady(resourceList ResourceList, timeout time.Duration) error {
@@ -113,32 +108,20 @@ func (w *statusWaiter) WatchUntilReady(resourceList ResourceList, timeout time.D
 	ctx, cancel := w.contextWithTimeout(w.watchUntilReadyCtx, timeout)
 	defer cancel()
 	w.Logger().Debug("waiting for resources", "count", len(resourceList), "timeout", timeout)
-	sw := getStatusWatcher(w.client, w.restMapper)
-	sw.StatusComputeWorkers = w.statusComputeWorkers
-	jobSR := helmStatusReaders.NewCustomJobStatusReader(w.restMapper)
-	podSR := helmStatusReaders.NewCustomPodStatusReader(w.restMapper)
-	// We don't want to wait on any other resources as watchUntilReady is only for Helm hooks.
-	// If custom readers are defined they can be used as Helm hooks support any resource.
-	// We put them in front since the DelegatingStatusReader uses the first reader that matches.
-	genericSR := statusreaders.NewGenericStatusReader(w.restMapper, alwaysReady)
+	sw := getStatusWatcher(w.client, w.restMapper, func(sw *watcher.DefaultStatusWatcher) {
+		sw.StatusComputeWorkers = w.statusComputeWorkers
+		jobSR := helmStatusReaders.NewCustomJobStatusReader(w.restMapper)
+		podSR := helmStatusReaders.NewCustomPodStatusReader(w.restMapper)
+		// We don't want to wait on any other resources as watchUntilReady is only for Helm hooks.
+		// If custom readers are defined they can be used as Helm hooks support any resource.
+		// We put them in front since the DelegatingStatusReader uses the first reader that matches.
+		genericSR := statusreaders.NewGenericStatusReader(w.restMapper, alwaysReady)
 
-	sr := &statusreaders.DelegatingStatusReader{
-		StatusReaders: append(w.readers, jobSR, podSR, genericSR),
-	}
-	sw.StatusReader = sr
-
-	// For hook waiting, only Job, Pod, and custom-reader resources need a real
-	// watcher: every other kind is handled by the alwaysReady genericSR and is
-	// immediately Current.  Skipping the watcher for those kinds avoids starting
-	// a namespace-wide informer that would download all objects of that kind
-	// (e.g. all Secrets, including every Helm release record in the namespace).
-	specificReaders := append(append([]engine.StatusReader(nil), w.readers...), jobSR, podSR)
-	watchList, skipList := splitBySpecificReaders(resourceList, specificReaders)
-
-	w.Logger().Debug("skipping always-ready resources for hook watch",
-		"skipped", len(skipList), "watched", len(watchList))
-
-	return w.wait(ctx, watchList, sw)
+		sw.StatusReader = &statusreaders.DelegatingStatusReader{
+			StatusReaders: append(w.readers, jobSR, podSR, genericSR),
+		}
+	})
+	return w.wait(ctx, resourceList, sw)
 }
 
 func (w *statusWaiter) Wait(resourceList ResourceList, timeout time.Duration) error {
@@ -148,18 +131,11 @@ func (w *statusWaiter) Wait(resourceList ResourceList, timeout time.Duration) er
 	ctx, cancel := w.contextWithTimeout(w.waitCtx, timeout)
 	defer cancel()
 	w.Logger().Debug("waiting for resources", "count", len(resourceList), "timeout", timeout)
-	sw := getStatusWatcher(w.client, w.restMapper)
-	sw.StatusComputeWorkers = w.statusComputeWorkers
-	sw.StatusReader = statusreaders.NewStatusReader(w.restMapper, w.readers...)
-
-	// Skip namespace-wide informers for kinds whose status.Compute always
-	// returns Current (Secret, ConfigMap, batch/CronJob, …).  Custom readers
-	// take precedence: if one supports the kind it is NOT skipped.
-	watchList, skipList := splitByWatchNeed(resourceList, w.readers)
-	w.Logger().Debug("skipping always-ready resources for wait",
-		"skipped", len(skipList), "watched", len(watchList))
-
-	return w.wait(ctx, watchList, sw)
+	sw := getStatusWatcher(w.client, w.restMapper, func(sw *watcher.DefaultStatusWatcher) {
+		sw.StatusComputeWorkers = w.statusComputeWorkers
+		sw.StatusReader = statusreaders.NewStatusReader(w.restMapper, w.readers...)
+	})
+	return w.wait(ctx, resourceList, sw)
 }
 
 func (w *statusWaiter) WaitWithJobs(resourceList ResourceList, timeout time.Duration) error {
@@ -169,21 +145,14 @@ func (w *statusWaiter) WaitWithJobs(resourceList ResourceList, timeout time.Dura
 	ctx, cancel := w.contextWithTimeout(w.waitWithJobsCtx, timeout)
 	defer cancel()
 	w.Logger().Debug("waiting for resources", "count", len(resourceList), "timeout", timeout)
-	sw := getStatusWatcher(w.client, w.restMapper)
-	sw.StatusComputeWorkers = w.statusComputeWorkers
-	newCustomJobStatusReader := helmStatusReaders.NewCustomJobStatusReader(w.restMapper)
-	readers := append([]engine.StatusReader(nil), w.readers...)
-	readers = append(readers, newCustomJobStatusReader)
-	customSR := statusreaders.NewStatusReader(w.restMapper, readers...)
-	sw.StatusReader = customSR
-
-	// Skip namespace-wide informers for kinds that are always Current.
-	// The job reader is included so Job is not skipped.
-	watchList, skipList := splitByWatchNeed(resourceList, readers)
-	w.Logger().Debug("skipping always-ready resources for waitWithJobs",
-		"skipped", len(skipList), "watched", len(watchList))
-
-	return w.wait(ctx, watchList, sw)
+	sw := getStatusWatcher(w.client, w.restMapper, func(sw *watcher.DefaultStatusWatcher) {
+		sw.StatusComputeWorkers = w.statusComputeWorkers
+		newCustomJobStatusReader := helmStatusReaders.NewCustomJobStatusReader(w.restMapper)
+		readers := append([]engine.StatusReader(nil), w.readers...)
+		readers = append(readers, newCustomJobStatusReader)
+		sw.StatusReader = statusreaders.NewStatusReader(w.restMapper, readers...)
+	})
+	return w.wait(ctx, resourceList, sw)
 }
 
 func (w *statusWaiter) WaitForDelete(resourceList ResourceList, timeout time.Duration) error {
@@ -193,7 +162,7 @@ func (w *statusWaiter) WaitForDelete(resourceList ResourceList, timeout time.Dur
 	ctx, cancel := w.contextWithTimeout(w.waitForDeleteCtx, timeout)
 	defer cancel()
 	w.Logger().Debug("waiting for resources to be deleted", "count", len(resourceList), "timeout", timeout)
-	sw := getStatusWatcher(w.client, w.restMapper)
+	sw := getStatusWatcher(w.client, w.restMapper, nil)
 	return w.waitForDelete(ctx, resourceList, sw)
 }
 
@@ -237,46 +206,206 @@ func (w *statusWaiter) waitForDelete(ctx context.Context, resourceList ResourceL
 	return nil
 }
 
-// splitBySpecificReaders splits a ResourceList by whether the resource's
-// GroupKind is handled by one of the given specific readers.
-// Resources NOT covered by any specific reader are put in skipList because they
-// will be served by the alwaysReady fallback reader and do not need a watcher.
-// This is used by WatchUntilReady, where the fallback is always alwaysReady.
-func splitBySpecificReaders(resourceList ResourceList, specificReaders []engine.StatusReader) (watchList, skipList ResourceList) {
-	for _, resource := range resourceList {
-		gk := resource.Mapping.GroupVersionKind.GroupKind()
-		supported := false
-		for _, r := range specificReaders {
-			if r.Supports(gk) {
-				supported = true
-				break
-			}
-		}
-		if supported {
-			watchList = append(watchList, resource)
-		} else {
-			skipList = append(skipList, resource)
-		}
-	}
-	return watchList, skipList
+type resourceNamespaceKey struct {
+	resource  schema.GroupVersionResource
+	namespace string
 }
 
-// splitByWatchNeed splits a ResourceList into two: resources that need a
-// real watcher informer (watchList) and resources whose kind is always Current
-// and therefore do not need a namespace-wide informer (skipList).
-// specificReaders are status readers that override the default always-ready
-// classification: any kind they support is kept in watchList.
-// This is used by Wait and WaitWithJobs, where the fallback uses status.Compute.
-func splitByWatchNeed(resourceList ResourceList, specificReaders []engine.StatusReader) (watchList, skipList ResourceList) {
-	for _, resource := range resourceList {
-		gk := resource.Mapping.GroupVersionKind.GroupKind()
-		if isAlwaysReady(gk, specificReaders) {
-			skipList = append(skipList, resource)
-		} else {
-			watchList = append(watchList, resource)
+type targetScopeKey struct {
+	gk        schema.GroupKind
+	namespace string
+}
+
+// scopedStatusWatcher partitions watched objects so each DefaultStatusWatcher
+// batch has at most one object per (GroupKind, Namespace) (or GroupKind when
+// root-scoped). That allows the underlying informer List/Watch calls to include
+// a metadata.name field selector without changing readiness semantics.
+type scopedStatusWatcher struct {
+	client     dynamic.Interface
+	mapper     meta.RESTMapper
+	newWatcher func(dynamic.Interface) *watcher.DefaultStatusWatcher
+}
+
+func (w *scopedStatusWatcher) Watch(ctx context.Context, ids object.ObjMetadataSet, opts watcher.Options) <-chan event.Event {
+	rootScoped := isRootScoped(ids, opts.RESTScopeStrategy)
+	batches := partitionWatchTargets(ids, rootScoped)
+	if len(batches) <= 1 {
+		var batch object.ObjMetadataSet
+		if len(batches) == 1 {
+			batch = batches[0]
+		}
+		return w.newBatchWatcher(batch, rootScoped).Watch(ctx, batch, opts)
+	}
+
+	out := make(chan event.Event)
+	var wg sync.WaitGroup
+	wg.Add(len(batches))
+	for _, batch := range batches {
+		ch := w.newBatchWatcher(batch, rootScoped).Watch(ctx, batch, opts)
+		go func() {
+			defer wg.Done()
+			for ev := range ch {
+				select {
+				case out <- ev:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}()
+	}
+
+	go func() {
+		wg.Wait()
+		close(out)
+	}()
+
+	return out
+}
+
+func isRootScoped(ids object.ObjMetadataSet, strategy watcher.RESTScopeStrategy) bool {
+	if strategy == watcher.RESTScopeRoot {
+		return true
+	}
+	if strategy == watcher.RESTScopeNamespace || len(ids) <= 1 {
+		return false
+	}
+	firstNS := ids[0].Namespace
+	for _, id := range ids[1:] {
+		if id.Namespace != firstNS {
+			return true
 		}
 	}
-	return watchList, skipList
+	return false
+}
+
+func partitionWatchTargets(ids object.ObjMetadataSet, rootScoped bool) []object.ObjMetadataSet {
+	if len(ids) == 0 {
+		return nil
+	}
+	seen := make(map[object.ObjMetadata]struct{}, len(ids))
+	nextBatch := make(map[targetScopeKey]int, len(ids))
+	var batches []object.ObjMetadataSet
+	for _, id := range ids {
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+
+		ns := id.Namespace
+		if rootScoped {
+			ns = ""
+		}
+		key := targetScopeKey{gk: id.GroupKind, namespace: ns}
+		idx := nextBatch[key]
+		nextBatch[key] = idx + 1
+		if idx == len(batches) {
+			batches = append(batches, nil)
+		}
+		batches[idx] = append(batches[idx], id)
+	}
+	return batches
+}
+
+func (w *scopedStatusWatcher) newBatchWatcher(batch object.ObjMetadataSet, rootScoped bool) *watcher.DefaultStatusWatcher {
+	if w.client == nil || w.mapper == nil || len(batch) == 0 {
+		return w.newWatcher(w.client)
+	}
+	selectors := make(map[resourceNamespaceKey]string, len(batch))
+	for _, id := range batch {
+		mapping, err := w.mapper.RESTMapping(id.GroupKind)
+		if err != nil {
+			continue
+		}
+		ns := id.Namespace
+		if rootScoped {
+			ns = ""
+		}
+		selectors[resourceNamespaceKey{resource: mapping.Resource, namespace: ns}] = id.Name
+	}
+	if len(selectors) == 0 {
+		return w.newWatcher(w.client)
+	}
+	return w.newWatcher(&fieldSelectorDynamicClient{
+		Interface: w.client,
+		selectors: selectors,
+	})
+}
+
+type fieldSelectorDynamicClient struct {
+	dynamic.Interface
+	selectors map[resourceNamespaceKey]string
+}
+
+func (c *fieldSelectorDynamicClient) Resource(resource schema.GroupVersionResource) dynamic.NamespaceableResourceInterface {
+	return &fieldSelectorNamespaceableResource{
+		NamespaceableResourceInterface: c.Interface.Resource(resource),
+		gvr:                            resource,
+		selectors:                      c.selectors,
+	}
+}
+
+// IsWatchListSemanticsUnSupported preserves client-go's WatchList feature
+// detection (e.g. for dynamicfake clients in tests) through the wrapper.
+func (c *fieldSelectorDynamicClient) IsWatchListSemanticsUnSupported() bool {
+	return watchlist.DoesClientNotSupportWatchListSemantics(c.Interface)
+}
+
+type fieldSelectorNamespaceableResource struct {
+	dynamic.NamespaceableResourceInterface
+	gvr       schema.GroupVersionResource
+	selectors map[resourceNamespaceKey]string
+}
+
+func (r *fieldSelectorNamespaceableResource) Namespace(ns string) dynamic.ResourceInterface {
+	return &fieldSelectorResource{
+		ResourceInterface: r.NamespaceableResourceInterface.Namespace(ns),
+		key:               resourceNamespaceKey{resource: r.gvr, namespace: ns},
+		selectors:         r.selectors,
+	}
+}
+
+func (r *fieldSelectorNamespaceableResource) List(ctx context.Context, opts metav1.ListOptions) (*unstructured.UnstructuredList, error) {
+	if name, ok := r.selectors[resourceNamespaceKey{resource: r.gvr, namespace: ""}]; ok {
+		opts = withNameFieldSelector(opts, name)
+	}
+	return r.NamespaceableResourceInterface.List(ctx, opts)
+}
+
+func (r *fieldSelectorNamespaceableResource) Watch(ctx context.Context, opts metav1.ListOptions) (watch.Interface, error) {
+	if name, ok := r.selectors[resourceNamespaceKey{resource: r.gvr, namespace: ""}]; ok {
+		opts = withNameFieldSelector(opts, name)
+	}
+	return r.NamespaceableResourceInterface.Watch(ctx, opts)
+}
+
+type fieldSelectorResource struct {
+	dynamic.ResourceInterface
+	key       resourceNamespaceKey
+	selectors map[resourceNamespaceKey]string
+}
+
+func (r *fieldSelectorResource) List(ctx context.Context, opts metav1.ListOptions) (*unstructured.UnstructuredList, error) {
+	if name, ok := r.selectors[r.key]; ok {
+		opts = withNameFieldSelector(opts, name)
+	}
+	return r.ResourceInterface.List(ctx, opts)
+}
+
+func (r *fieldSelectorResource) Watch(ctx context.Context, opts metav1.ListOptions) (watch.Interface, error) {
+	if name, ok := r.selectors[r.key]; ok {
+		opts = withNameFieldSelector(opts, name)
+	}
+	return r.ResourceInterface.Watch(ctx, opts)
+}
+
+func withNameFieldSelector(opts metav1.ListOptions, name string) metav1.ListOptions {
+	sel := fields.OneTermEqualSelector("metadata.name", name).String()
+	if opts.FieldSelector == "" {
+		opts.FieldSelector = sel
+		return opts
+	}
+	opts.FieldSelector += "," + sel
+	return opts
 }
 
 func (w *statusWaiter) wait(ctx context.Context, resourceList ResourceList, sw watcher.StatusWatcher) error {
