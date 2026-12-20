@@ -21,6 +21,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net/http"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -29,6 +30,7 @@ import (
 	"helm.sh/helm/v4/pkg/kube"
 	kubefake "helm.sh/helm/v4/pkg/kube/fake"
 	"helm.sh/helm/v4/pkg/release/common"
+	"helm.sh/helm/v4/pkg/storage/driver"
 )
 
 func uninstallAction(t *testing.T) *Uninstall {
@@ -357,4 +359,72 @@ data:
 	is.Contains(logOutput, "dry-run: would skip resource")
 	is.Contains(logOutput, "dryrun-unowned-deploy")
 	is.Contains(logOutput, "Deployment")
+}
+
+func TestUninstallRelease_OwnershipLookupFailure(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		status      int
+		keepHistory bool
+	}{
+		{name: "server error", status: http.StatusInternalServerError},
+		{name: "forbidden", status: http.StatusForbidden},
+		{name: "server error with history", status: http.StatusInternalServerError, keepHistory: true},
+		{name: "forbidden with history", status: http.StatusForbidden, keepHistory: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			config := actionConfigFixture(t)
+			uninstall := NewUninstall(config)
+			uninstall.DisableHooks = true
+			uninstall.KeepHistory = tt.keepHistory
+			rel := releaseStub()
+			rel.Name = "lookup-failure"
+			rel.Namespace = "default"
+			rel.Manifest = "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: lookup-failure\n"
+			require.NoError(t, config.Releases.Create(rel))
+
+			labels := map[string]string{appManagedByLabel: appManagedByHelm}
+			annotations := map[string]string{
+				helmReleaseNameAnnotation:      rel.Name,
+				helmReleaseNamespaceAnnotation: rel.Namespace,
+			}
+			owned := newDeploymentWithOwner("owned", rel.Namespace, labels, annotations)
+			unavailable := newMissingDeployment("unavailable", rel.Namespace)
+			unavailable.Client = fakeClientWith(tt.status, appsV1GV, "")
+			missing := newMissingDeployment("already-deleted", rel.Namespace)
+			client := config.KubeClient.(*kubefake.FailingKubeClient)
+			client.DummyResources = kube.ResourceList{owned, unavailable, missing}
+			output := &bytes.Buffer{}
+			client.Out = output
+
+			_, err := uninstall.Run(rel.Name)
+			require.Error(t, err)
+			require.ErrorContains(t, err, "unavailable")
+			assert.Empty(t, output.String(), "ownership lookup failure must stop resource deletion")
+			stored, err := config.Releases.Get(rel.Name, rel.Version)
+			require.NoError(t, err, "release history must remain available for retry")
+			storedRelease, err := releaserToV1Release(stored)
+			require.NoError(t, err)
+			assert.Equal(t, common.StatusUninstalling, storedRelease.Info.Status)
+
+			// Retry after the lookup recovers, with an already-deleted resource still in the manifest.
+			client.DummyResources = kube.ResourceList{
+				owned, newDeploymentWithOwner("unavailable", rel.Namespace, labels, annotations), missing,
+			}
+			_, err = uninstall.Run(rel.Name)
+			require.NoError(t, err)
+			assert.Contains(t, output.String(), "owned")
+			assert.Contains(t, output.String(), "unavailable")
+			assert.NotContains(t, output.String(), "already-deleted")
+			stored, err = config.Releases.Get(rel.Name, rel.Version)
+			if tt.keepHistory {
+				require.NoError(t, err)
+				storedRelease, err = releaserToV1Release(stored)
+				require.NoError(t, err)
+				assert.Equal(t, common.StatusUninstalled, storedRelease.Info.Status)
+			} else {
+				assert.ErrorIs(t, err, driver.ErrReleaseNotFound)
+			}
+		})
+	}
 }

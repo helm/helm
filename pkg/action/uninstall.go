@@ -216,7 +216,7 @@ func (u *Uninstall) Run(name string) (*releasei.UninstallReleaseResponse, error)
 	deletedResources, kept, errs := u.deleteRelease(rel)
 	if errs != nil {
 		u.cfg.Logger().Debug("uninstall: Failed to delete release", slog.Any("error", errs))
-		return nil, fmt.Errorf("failed to delete release: %s", name)
+		return nil, fmt.Errorf("failed to delete release: %s: %w", name, joinErrors(errs, "; "))
 	}
 
 	res.Info = kept
@@ -376,23 +376,14 @@ func (u *Uninstall) deleteRelease(rel *release.Release) (kube.ResourceList, stri
 			}
 		}
 
-		// Log warnings for resources whose ownership could not be verified
+		// A failed lookup is not evidence of different ownership. Keep the release
+		// retryable rather than purging its history with resources left behind.
 		if len(unverifiableResources) > 0 {
 			for _, ur := range unverifiableResources {
-				u.cfg.Logger().Warn("skipping delete of resource because ownership could not be verified",
-					"kind", ur.Info.Mapping.GroupVersionKind.Kind,
-					"name", ur.Info.Name,
-					"namespace", ur.Info.Namespace,
-					"release", rel.Name,
-					"error", ur.Err)
+				errs = append(errs, fmt.Errorf("unable to verify ownership of %s %s/%s: %w",
+					ur.Info.Mapping.GroupVersionKind.Kind, ur.Info.Namespace, ur.Info.Name, ur.Err))
 			}
-			if kept.Len() > 0 {
-				kept.WriteString("\n")
-			}
-			fmt.Fprintf(&kept, "%d resource(s) were not deleted because their ownership could not be verified:\n", len(unverifiableResources))
-			for _, ur := range unverifiableResources {
-				fmt.Fprintf(&kept, "[%s] %s: %s\n", ur.Info.Mapping.GroupVersionKind.Kind, ur.Info.Name, ur.Err)
-			}
+			return nil, kept.String(), errs
 		}
 
 		// Delete only owned resources
