@@ -23,6 +23,7 @@ import (
 	"log/slog"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -30,6 +31,7 @@ import (
 	"helm.sh/helm/v4/pkg/kube"
 	kubefake "helm.sh/helm/v4/pkg/kube/fake"
 	"helm.sh/helm/v4/pkg/release/common"
+	release "helm.sh/helm/v4/pkg/release/v1"
 	"helm.sh/helm/v4/pkg/storage/driver"
 )
 
@@ -463,6 +465,117 @@ func TestUninstallRelease_OwnershipLookupFailure(t *testing.T) {
 				storedRelease, err = releaserToV1Release(stored)
 				require.NoError(t, err)
 				assert.Equal(t, common.StatusUninstalled, storedRelease.Info.Status)
+			} else {
+				assert.ErrorIs(t, err, driver.ErrReleaseNotFound)
+			}
+		})
+	}
+}
+
+// Record hook completion and release deletion waits independently of resource output.
+type uninstallRecordingWaiter struct {
+	kube.Waiter
+	events *[]string
+}
+
+func (w *uninstallRecordingWaiter) WaitForDelete(resources kube.ResourceList, timeout time.Duration) error {
+	*w.events = append(*w.events, "wait-for-delete")
+	return w.Waiter.WaitForDelete(resources, timeout)
+}
+
+func (w *uninstallRecordingWaiter) WatchUntilReady(resources kube.ResourceList, timeout time.Duration) error {
+	*w.events = append(*w.events, "hook")
+	return w.Waiter.WatchUntilReady(resources, timeout)
+}
+
+type uninstallRecordingClient struct {
+	*kubefake.FailingKubeClient
+	events []string
+}
+
+func (c *uninstallRecordingClient) GetWaiterWithOptions(strategy kube.WaitStrategy, options ...kube.WaitOption) (kube.Waiter, error) {
+	waiter, err := c.FailingKubeClient.GetWaiterWithOptions(strategy, options...)
+	if err != nil {
+		return nil, err
+	}
+	return &uninstallRecordingWaiter{Waiter: waiter, events: &c.events}, nil
+}
+
+func TestUninstallRelease_OwnershipLookupFailure_HooksAndWait(t *testing.T) {
+	for _, tt := range []struct {
+		name         string
+		keepHistory  bool
+		disableHooks bool
+	}{
+		{name: "hooks enabled"},
+		{name: "hooks enabled with history", keepHistory: true},
+		{name: "hooks disabled", disableHooks: true},
+		{name: "hooks disabled with history", disableHooks: true, keepHistory: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			config := actionConfigFixture(t)
+			client := &uninstallRecordingClient{FailingKubeClient: config.KubeClient.(*kubefake.FailingKubeClient)}
+			config.KubeClient = client
+			uninstall := NewUninstall(config)
+			uninstall.WaitStrategy = kube.StatusWatcherStrategy
+			uninstall.KeepHistory = tt.keepHistory
+			uninstall.DisableHooks = tt.disableHooks
+			rel := releaseStub()
+			rel.Name = "lookup-hooks"
+			rel.Namespace = "default"
+			rel.Manifest = "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: lookup-hooks\n"
+			rel.Hooks = []*release.Hook{
+				{Name: "pre-delete", Manifest: rel.Manifest, Events: []release.HookEvent{release.HookPreDelete}, DeletePolicies: []release.HookDeletePolicy{release.HookFailed}},
+				{Name: "post-delete", Manifest: rel.Manifest, Events: []release.HookEvent{release.HookPostDelete}, DeletePolicies: []release.HookDeletePolicy{release.HookFailed}},
+			}
+			require.NoError(t, config.Releases.Create(rel))
+			labels := map[string]string{appManagedByLabel: appManagedByHelm}
+			annotations := map[string]string{
+				helmReleaseNameAnnotation:      rel.Name,
+				helmReleaseNamespaceAnnotation: rel.Namespace,
+			}
+			unavailable := newMissingDeployment("unavailable", rel.Namespace)
+			unavailable.Client = fakeClientWith(http.StatusInternalServerError, appsV1GV, "")
+			client.DummyResources = kube.ResourceList{
+				newDeploymentWithOwner("owned", rel.Namespace, labels, annotations), unavailable,
+			}
+
+			_, err := uninstall.Run(rel.Name)
+			require.ErrorContains(t, err, "unavailable")
+			if tt.disableHooks {
+				assert.Empty(t, client.events)
+			} else {
+				assert.Equal(t, []string{"hook"}, client.events, "only the pre-delete hook runs before the lookup failure")
+			}
+			stored, err := config.Releases.Get(rel.Name, rel.Version)
+			require.NoError(t, err)
+			storedRelease, err := releaserToV1Release(stored)
+			require.NoError(t, err)
+			assert.Equal(t, common.StatusUninstalling, storedRelease.Info.Status)
+			if !tt.disableHooks {
+				assert.Equal(t, release.HookPhaseSucceeded, storedRelease.Hooks[0].LastRun.Phase)
+				assert.Empty(t, storedRelease.Hooks[1].LastRun.Phase)
+			}
+
+			client.events = nil
+			client.DummyResources = kube.ResourceList{
+				newMissingDeployment("owned", rel.Namespace),
+				newDeploymentWithOwner("unavailable", rel.Namespace, labels, annotations),
+			}
+			response, err := uninstall.Run(rel.Name)
+			require.NoError(t, err)
+			if tt.disableHooks {
+				assert.Equal(t, []string{"wait-for-delete"}, client.events)
+			} else {
+				assert.Equal(t, []string{"hook", "wait-for-delete", "hook"}, client.events,
+					"retry reruns pre-delete, waits for deletion, then runs post-delete")
+			}
+			finished, err := releaserToV1Release(response.Release)
+			require.NoError(t, err)
+			assert.Equal(t, common.StatusUninstalled, finished.Info.Status)
+			_, err = config.Releases.Get(rel.Name, rel.Version)
+			if tt.keepHistory {
+				require.NoError(t, err)
 			} else {
 				assert.ErrorIs(t, err, driver.ErrReleaseNotFound)
 			}
