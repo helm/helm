@@ -519,7 +519,7 @@ func TestRepoFileAbsPathDriveRelative(t *testing.T) {
 	// It follows the working directory when that changes.
 	sub := t.TempDir()
 	t.Chdir(sub)
-	got, err = repoFileAbsPath(filepath.VolumeName(sub) + ":repositories.yaml")
+	got, err = repoFileAbsPath(filepath.VolumeName(sub) + "repositories.yaml")
 	require.NoError(t, err)
 	assert.Equal(t, filepath.Join(sub, "repositories.yaml"), got)
 
