@@ -38,32 +38,33 @@ type PlatformCommand struct {
 // - Return nil, nil
 func getPlatformCommand(cmds []PlatformCommand) ([]string, []string) {
 	var command, args []string
-	found := false
-	foundOs := false
+	// Lower is a more specific match. Start worse than any real match.
+	best := 4
 
 	eq := strings.EqualFold
 	for _, c := range cmds {
-		if eq(c.OperatingSystem, runtime.GOOS) && eq(c.Architecture, runtime.GOARCH) {
-			// Return early for an exact match
-			return strings.Split(c.Command, " "), c.Args
-		}
-
-		if (c.OperatingSystem != "" && !eq(c.OperatingSystem, runtime.GOOS)) || c.Architecture != "" {
-			// Skip if OS is not empty and doesn't match or if arch is set as a set arch requires an OS match
+		osMatch := c.OperatingSystem != "" && eq(c.OperatingSystem, runtime.GOOS)
+		archMatch := c.Architecture != "" && eq(c.Architecture, runtime.GOARCH)
+		if (c.OperatingSystem != "" && !osMatch) || (c.Architecture != "" && !archMatch) {
 			continue
 		}
 
-		if !foundOs && c.OperatingSystem != "" && eq(c.OperatingSystem, runtime.GOOS) {
-			// First OS match with empty arch, can only be overridden by a direct match
+		rank := 3
+		switch {
+		case osMatch && archMatch:
+			rank = 0
+		case osMatch:
+			rank = 1
+		case archMatch:
+			rank = 2
+		}
+		if rank < best {
+			best = rank
 			command = strings.Split(c.Command, " ")
 			args = c.Args
-			found = true
-			foundOs = true
-		} else if !found {
-			// First empty match, can be overridden by a direct match or an OS match
-			command = strings.Split(c.Command, " ")
-			args = c.Args
-			found = true
+			if rank == 0 {
+				break
+			}
 		}
 	}
 
