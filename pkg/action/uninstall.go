@@ -376,14 +376,11 @@ func (u *Uninstall) deleteRelease(rel *release.Release) (kube.ResourceList, stri
 			}
 		}
 
-		// A failed lookup is not evidence of different ownership. Keep the release
-		// retryable rather than purging its history with resources left behind.
-		if len(unverifiableResources) > 0 {
-			for _, ur := range unverifiableResources {
-				errs = append(errs, fmt.Errorf("unable to verify ownership of %s %s/%s: %w",
-					ur.Info.Mapping.GroupVersionKind.Kind, ur.Info.Namespace, ur.Info.Name, ur.Err))
-			}
-			return nil, kept.String(), errs
+		// Continue cleaning up verified resources, but retain lookup failures so
+		// release history remains available for retry.
+		for _, ur := range unverifiableResources {
+			errs = append(errs, fmt.Errorf("unable to verify ownership of %s %s/%s: %w",
+				ur.Info.Mapping.GroupVersionKind.Kind, ur.Info.Namespace, ur.Info.Name, ur.Err))
 		}
 
 		// Delete only owned resources
@@ -395,7 +392,8 @@ func (u *Uninstall) deleteRelease(rel *release.Release) (kube.ResourceList, stri
 					"namespace", info.Namespace,
 					"release", rel.Name)
 			}
-			_, errs = u.cfg.KubeClient.Delete(ownedResources, parseCascadingFlag(u.DeletionPropagation, u.cfg.Logger()))
+			_, deleteErrs := u.cfg.KubeClient.Delete(ownedResources, parseCascadingFlag(u.DeletionPropagation, u.cfg.Logger()))
+			errs = append(errs, deleteErrs...)
 		}
 	}
 	return ownedResources, kept.String(), errs

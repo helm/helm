@@ -366,11 +366,17 @@ func TestUninstallRelease_OwnershipLookupFailure(t *testing.T) {
 		name        string
 		status      int
 		keepHistory bool
+		deleteError bool
+		noOwned     bool
 	}{
 		{name: "server error", status: http.StatusInternalServerError},
 		{name: "forbidden", status: http.StatusForbidden},
 		{name: "server error with history", status: http.StatusInternalServerError, keepHistory: true},
 		{name: "forbidden with history", status: http.StatusForbidden, keepHistory: true},
+		{name: "lookup and delete errors", status: http.StatusInternalServerError, deleteError: true},
+		{name: "lookup and delete errors with history", status: http.StatusInternalServerError, deleteError: true, keepHistory: true},
+		{name: "no verified resources", status: http.StatusInternalServerError, noOwned: true},
+		{name: "no verified resources with history", status: http.StatusInternalServerError, noOwned: true, keepHistory: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			config := actionConfigFixture(t)
@@ -393,29 +399,64 @@ func TestUninstallRelease_OwnershipLookupFailure(t *testing.T) {
 			unavailable.Client = fakeClientWith(tt.status, appsV1GV, "")
 			missing := newMissingDeployment("already-deleted", rel.Namespace)
 			client := config.KubeClient.(*kubefake.FailingKubeClient)
-			client.DummyResources = kube.ResourceList{owned, unavailable, missing}
+			foreign := newDeploymentWithOwner("foreign", rel.Namespace, labels, map[string]string{
+				helmReleaseNameAnnotation:      "another-release",
+				helmReleaseNamespaceAnnotation: rel.Namespace,
+			})
+			client.DummyResources = kube.ResourceList{unavailable, missing, foreign}
+			if !tt.noOwned {
+				client.DummyResources = append(client.DummyResources, owned)
+			}
+			deleteErr := errors.New("delete failed")
+			if tt.deleteError {
+				client.DeleteError = deleteErr
+			}
 			output := &bytes.Buffer{}
 			client.Out = output
 
 			_, err := uninstall.Run(rel.Name)
 			require.Error(t, err)
 			require.ErrorContains(t, err, "unavailable")
-			assert.Empty(t, output.String(), "ownership lookup failure must stop resource deletion")
+			if tt.deleteError {
+				require.ErrorIs(t, err, deleteErr, "lookup and deletion errors must both be returned")
+			}
+			if tt.noOwned || tt.deleteError {
+				assert.Empty(t, output.String())
+			} else {
+				assert.Contains(t, output.String(), "owned", "verified resources should still be deleted")
+			}
+			assert.NotContains(t, output.String(), "unavailable")
+			assert.NotContains(t, output.String(), "foreign")
+			assert.NotContains(t, output.String(), "already-deleted")
 			stored, err := config.Releases.Get(rel.Name, rel.Version)
 			require.NoError(t, err, "release history must remain available for retry")
 			storedRelease, err := releaserToV1Release(stored)
 			require.NoError(t, err)
 			assert.Equal(t, common.StatusUninstalling, storedRelease.Info.Status)
 
-			// Retry after the lookup recovers, with an already-deleted resource still in the manifest.
+			// Retry after recovery. Successfully deleted resources now return 404.
+			client.DeleteError = nil
 			client.DummyResources = kube.ResourceList{
-				owned, newDeploymentWithOwner("unavailable", rel.Namespace, labels, annotations), missing,
+				newDeploymentWithOwner("unavailable", rel.Namespace, labels, annotations), missing, foreign,
 			}
+			if !tt.noOwned {
+				if tt.deleteError {
+					client.DummyResources = append(client.DummyResources, owned)
+				} else {
+					client.DummyResources = append(client.DummyResources, newMissingDeployment("owned", rel.Namespace))
+				}
+			}
+			output.Reset()
 			_, err = uninstall.Run(rel.Name)
 			require.NoError(t, err)
-			assert.Contains(t, output.String(), "owned")
 			assert.Contains(t, output.String(), "unavailable")
 			assert.NotContains(t, output.String(), "already-deleted")
+			assert.NotContains(t, output.String(), "foreign")
+			if tt.deleteError && !tt.noOwned {
+				assert.Contains(t, output.String(), "owned")
+			} else {
+				assert.NotContains(t, output.String(), "owned")
+			}
 			stored, err = config.Releases.Get(rel.Name, rel.Version)
 			if tt.keepHistory {
 				require.NoError(t, err)
