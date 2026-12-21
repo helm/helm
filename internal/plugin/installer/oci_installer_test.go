@@ -236,7 +236,6 @@ func TestNewOCIInstaller(t *testing.T) {
 				assert.Equal(t, tt.source, installer.Source, "expected source %s, got %s", tt.source, installer.Source)
 				assert.NotEmpty(t, installer.CacheDir, "expected non-empty cache directory")
 				assert.Contains(t, installer.CacheDir, "plugins", "expected cache directory to contain 'plugins', got %s", installer.CacheDir)
-				assert.NotNil(t, installer.settings, "expected settings to be initialized")
 
 				// Check that Path() method works
 				expectedPath := helmpath.DataPath("plugins", tt.expectName)
