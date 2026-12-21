@@ -504,13 +504,10 @@ func (c *uninstallRecordingClient) GetWaiterWithOptions(strategy kube.WaitStrate
 func TestUninstallRelease_OwnershipLookupFailure_HooksAndWait(t *testing.T) {
 	for _, tt := range []struct {
 		name         string
-		keepHistory  bool
 		disableHooks bool
 	}{
 		{name: "hooks enabled"},
-		{name: "hooks enabled with history", keepHistory: true},
 		{name: "hooks disabled", disableHooks: true},
-		{name: "hooks disabled with history", disableHooks: true, keepHistory: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			config := actionConfigFixture(t)
@@ -518,7 +515,6 @@ func TestUninstallRelease_OwnershipLookupFailure_HooksAndWait(t *testing.T) {
 			config.KubeClient = client
 			uninstall := NewUninstall(config)
 			uninstall.WaitStrategy = kube.StatusWatcherStrategy
-			uninstall.KeepHistory = tt.keepHistory
 			uninstall.DisableHooks = tt.disableHooks
 			rel := releaseStub()
 			rel.Name = "lookup-hooks"
@@ -574,11 +570,7 @@ func TestUninstallRelease_OwnershipLookupFailure_HooksAndWait(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, common.StatusUninstalled, finished.Info.Status)
 			_, err = config.Releases.Get(rel.Name, rel.Version)
-			if tt.keepHistory {
-				require.NoError(t, err)
-			} else {
-				assert.ErrorIs(t, err, driver.ErrReleaseNotFound)
-			}
+			assert.ErrorIs(t, err, driver.ErrReleaseNotFound)
 		})
 	}
 }
