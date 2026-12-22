@@ -497,6 +497,31 @@ func TestUninstallRelease_OwnershipLookupFailure(t *testing.T) {
 	}
 }
 
+func TestUninstallRelease_deleteRelease_KeptWithLookupFailure(t *testing.T) {
+	config := actionConfigFixture(t)
+	uninstall := NewUninstall(config)
+	rel := releaseStub()
+	rel.Namespace = "default"
+	rel.Manifest = "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: lookup-failure\n"
+
+	unavailable := newMissingDeployment("unavailable", rel.Namespace)
+	unavailable.Client = fakeClientWith(http.StatusInternalServerError, appsV1GV, "")
+	foreign := newDeploymentWithOwner("foreign", rel.Namespace,
+		map[string]string{appManagedByLabel: appManagedByHelm},
+		map[string]string{
+			helmReleaseNameAnnotation:      "another-release",
+			helmReleaseNamespaceAnnotation: rel.Namespace,
+		})
+	client := config.KubeClient.(*kubefake.FailingKubeClient)
+	client.DummyResources = kube.ResourceList{unavailable, foreign}
+
+	deleted, kept, errs := uninstall.deleteRelease(rel)
+	require.Len(t, errs, 1)
+	require.ErrorContains(t, errs[0], "unable to verify ownership of Deployment default/unavailable")
+	assert.Empty(t, deleted)
+	assert.Equal(t, "1 resource(s) were not deleted because they are not owned by this release:\n[Deployment] foreign\n", kept)
+}
+
 // Record hook completion and release deletion waits independently of resource output.
 type uninstallRecordingWaiter struct {
 	kube.Waiter
