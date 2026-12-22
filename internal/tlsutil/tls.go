@@ -45,6 +45,9 @@ func WithCertKeyPairFiles(certFile, keyFile string) TLSConfigOption {
 		if certFile == "" && keyFile == "" {
 			return nil
 		}
+		if certFile == "" || keyFile == "" {
+			return errors.New("certFile and keyFile must be provided together")
+		}
 
 		certPEMBlock, err := os.ReadFile(certFile)
 		if err != nil {
