@@ -50,7 +50,7 @@ func existingVCSRepo(location string) (Installer, error) {
 	}
 	// An existing plugin lives in the directory holding its location, which
 	// is not necessarily the first one of a HELM_PLUGINS list
-	i.PluginsDirectory = filepath.Dir(location)
+	i.installedIn = filepath.Dir(location)
 	return i, nil
 }
 

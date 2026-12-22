@@ -136,3 +136,38 @@ func TestPluginInstallThenList(t *testing.T) {
 		}
 	}
 }
+
+// TestPluginInstallAlreadyInstalledInAnotherDirectory checks that `helm
+// plugin install` refuses a plugin which already exists in a directory of the
+// HELM_PLUGINS list, even when it is not the one it would be installed into.
+func TestPluginInstallAlreadyInstalledInAnotherDirectory(t *testing.T) {
+	pluginsTestdata, err := filepath.Abs("../../internal/plugin/testdata/plugdir/good")
+	require.NoError(t, err)
+	source := filepath.Join(pluginsTestdata, "echo-v1")
+
+	// Registered first, so it runs once the environment is restored
+	t.Cleanup(func() { settings = cli.New() })
+
+	ensure.HelmHome(t)
+	tmp := t.TempDir()
+	first := filepath.Join(tmp, "first")
+	second := filepath.Join(tmp, "second")
+
+	// Install the plugin while the second directory is the only one
+	t.Setenv("HELM_PLUGINS", second)
+	settings = cli.New()
+	_, out, err := executeActionCommand(fmt.Sprintf("plugin install '%s'", source))
+	require.NoError(t, err, out)
+	require.FileExists(t, filepath.Join(second, "echo-v1", "plugin.yaml"))
+
+	// Then again, with a list which would send it into the first one
+	t.Setenv("HELM_PLUGINS", first+string(filepath.ListSeparator)+second)
+	settings = cli.New()
+	_, _, err = executeActionCommand(fmt.Sprintf("plugin install '%s'", source))
+	require.ErrorContains(t, err, "plugin already exists in "+second)
+	assert.NoDirExists(t, filepath.Join(first, "echo-v1"))
+
+	_, out, err = executeActionCommand("plugin list")
+	require.NoError(t, err, out)
+	assert.Equal(t, []string{"echo-v1"}, listedPluginNames(t, out))
+}
