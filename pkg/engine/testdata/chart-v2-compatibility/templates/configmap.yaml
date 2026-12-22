@@ -1,0 +1,10 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name | quote }}
+  namespace: {{ .Release.Namespace | quote }}
+data:
+  chart: {{ .Chart.Name | quote }}
+  greeting: {{ include "chart-v2-compatibility.greeting" . | quote }}
+  notice: |-
+    {{ .Files.Get "assets/notice.txt" | trim }}

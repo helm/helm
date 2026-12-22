@@ -1,0 +1,4 @@
+apiVersion: v2
+name: chart-v2-compatibility
+description: Chart v2 behavior fixture
+version: 1.0.0

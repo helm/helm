@@ -1,0 +1,9 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sample
+  namespace: example
+data:
+  chart: chart-v2-compatibility
+  greeting: overridden charts
+  notice: fixture asset
