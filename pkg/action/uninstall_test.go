@@ -18,6 +18,7 @@ package action
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -382,6 +383,8 @@ func TestUninstallRelease_OwnershipLookupFailure(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			config := actionConfigFixture(t)
+			var logOutput bytes.Buffer
+			config.SetLogger(slog.NewJSONHandler(&logOutput, &slog.HandlerOptions{Level: slog.LevelWarn}))
 			uninstall := NewUninstall(config)
 			uninstall.DisableHooks = true
 			uninstall.KeepHistory = tt.keepHistory
@@ -419,6 +422,28 @@ func TestUninstallRelease_OwnershipLookupFailure(t *testing.T) {
 			_, err := uninstall.Run(rel.Name)
 			require.Error(t, err)
 			require.ErrorContains(t, err, "unavailable")
+			logs := make(map[string]map[string]any)
+			decoder := json.NewDecoder(&logOutput)
+			for range 2 {
+				var entry map[string]any
+				require.NoError(t, decoder.Decode(&entry))
+				name, ok := entry["name"].(string)
+				require.True(t, ok)
+				logs[name] = entry
+			}
+			for name, message := range map[string]string{
+				"foreign":     "skipping delete of resource not owned by this release",
+				"unavailable": "skipping delete of resource because ownership could not be verified",
+			} {
+				assert.Subset(t, logs[name], map[string]any{
+					"level": "WARN", "msg": message, "kind": "Deployment",
+					"name": name, "namespace": rel.Namespace, "release": rel.Name,
+				})
+			}
+			lookupError, ok := logs["unavailable"]["error"].(string)
+			require.True(t, ok)
+			require.NotEmpty(t, lookupError)
+			assert.Contains(t, err.Error(), lookupError)
 			if tt.deleteError {
 				require.ErrorIs(t, err, deleteErr, "lookup and deletion errors must both be returned")
 			}

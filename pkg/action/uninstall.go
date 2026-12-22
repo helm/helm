@@ -379,6 +379,12 @@ func (u *Uninstall) deleteRelease(rel *release.Release) (kube.ResourceList, stri
 		// Continue cleaning up verified resources, but retain lookup failures so
 		// release history remains available for retry.
 		for _, ur := range unverifiableResources {
+			u.cfg.Logger().Warn("skipping delete of resource because ownership could not be verified",
+				"kind", ur.Info.Mapping.GroupVersionKind.Kind,
+				"name", ur.Info.Name,
+				"namespace", ur.Info.Namespace,
+				"release", rel.Name,
+				"error", ur.Err)
 			errs = append(errs, fmt.Errorf("unable to verify ownership of %s %s/%s: %w",
 				ur.Info.Mapping.GroupVersionKind.Kind, ur.Info.Namespace, ur.Info.Name, ur.Err))
 		}
