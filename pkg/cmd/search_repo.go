@@ -156,22 +156,40 @@ func (o *searchRepoOptions) applyConstraint(res []*search.Result) ([]*search.Res
 		return res, fmt.Errorf("an invalid version/constraint format: %w", err)
 	}
 
-	data := res[:0]
-	foundNames := map[string]bool{}
+	if o.versions {
+		data := res[:0]
+		for _, r := range res {
+			v, err := semver.NewVersion(r.Chart.Version)
+			if err != nil {
+				continue
+			}
+			if constraint.Check(v) {
+				data = append(data, r)
+			}
+		}
+		return data, nil
+	}
+
+	// Only show the latest version of each chart that matches the constraint.
+	latest := make(map[string]*semver.Version, len(res))
+	chosen := make(map[string]*search.Result, len(res))
 	for _, r := range res {
-		// if not returning all versions and already have found a result,
-		// you're done!
-		if !o.versions && foundNames[r.Name] {
-			continue
-		}
 		v, err := semver.NewVersion(r.Chart.Version)
-		if err != nil {
+		if err != nil || !constraint.Check(v) {
 			continue
 		}
-		if constraint.Check(v) {
-			data = append(data, r)
-			foundNames[r.Name] = true
+		if prev, ok := latest[r.Name]; !ok || v.GreaterThan(prev) {
+			latest[r.Name] = v
+			chosen[r.Name] = r
 		}
+	}
+
+	data := res[:0]
+	for _, r := range res {
+		if chosen[r.Name] != r {
+			continue
+		}
+		data = append(data, r)
 	}
 
 	return data, nil
