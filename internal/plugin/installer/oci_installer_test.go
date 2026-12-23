@@ -37,7 +37,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"helm.sh/helm/v4/internal/test/ensure"
-	"helm.sh/helm/v4/pkg/cli"
 	"helm.sh/helm/v4/pkg/getter"
 	"helm.sh/helm/v4/pkg/helmpath"
 )
@@ -237,7 +236,6 @@ func TestNewOCIInstaller(t *testing.T) {
 				assert.Equal(t, tt.source, installer.Source, "expected source %s, got %s", tt.source, installer.Source)
 				assert.NotEmpty(t, installer.CacheDir, "expected non-empty cache directory")
 				assert.Contains(t, installer.CacheDir, "plugins", "expected cache directory to contain 'plugins', got %s", installer.CacheDir)
-				assert.NotNil(t, installer.settings, "expected settings to be initialized")
 
 				// Check that Path() method works
 				expectedPath := helmpath.DataPath("plugins", tt.expectName)
@@ -248,34 +246,38 @@ func TestNewOCIInstaller(t *testing.T) {
 }
 
 func TestOCIInstaller_Path(t *testing.T) {
+	customPluginsDir := "/foo/bar"
+	otherPluginsDir := "/foo/baz"
+
 	tests := []struct {
-		name       string
-		source     string
-		pluginName string
-		expectPath string
+		name           string
+		source         string
+		helmPluginsDir string
+		expectPath     string
 	}{
 		{
-			name:       "valid plugin name",
-			source:     "oci://ghcr.io/user/plugin-name:v1.0.0",
-			pluginName: "plugin-name",
-			expectPath: helmpath.DataPath("plugins", "plugin-name"),
-		},
-		{
-			name:       "empty source",
-			source:     "",
-			pluginName: "",
-			expectPath: "",
+			name:           "default helm plugins dir",
+			source:         "oci://ghcr.io/user/plugin-name:v1.0.0",
+			helmPluginsDir: "",
+			expectPath:     helmpath.DataPath("plugins", "plugin-name"),
+		}, {
+			name:           "custom helm plugins dir",
+			source:         "oci://ghcr.io/user/plugin-name:v1.0.0",
+			helmPluginsDir: customPluginsDir,
+			expectPath:     filepath.Join(customPluginsDir, "plugin-name"),
+		}, {
+			name:           "list of helm plugins dirs",
+			source:         "oci://ghcr.io/user/plugin-name:v1.0.0",
+			helmPluginsDir: pluginsDirList(customPluginsDir, otherPluginsDir),
+			expectPath:     filepath.Join(customPluginsDir, "plugin-name"),
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			installer := &OCIInstaller{
-				PluginName: tt.pluginName,
-				base:       newBase(tt.source),
-				settings:   cli.New(),
-			}
-
+			setPluginsDir(t, tt.helmPluginsDir)
+			installer, err := NewOCIInstaller(tt.source)
+			require.NoError(t, err)
 			path := installer.Path()
 			assert.Equal(t, tt.expectPath, path, "expected path %s, got %s", tt.expectPath, path)
 		})
