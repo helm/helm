@@ -204,13 +204,13 @@ func (s scoreSorter) Less(a, b int) bool {
 		return true
 	}
 	if first.Name == second.Name {
-		v1, err := semver.NewVersion(first.Chart.Version)
-		if err != nil {
-			return true
-		}
-		v2, err := semver.NewVersion(second.Chart.Version)
-		if err != nil {
-			return true
+		v1, err1 := semver.NewVersion(first.Chart.Version)
+		v2, err2 := semver.NewVersion(second.Chart.Version)
+
+		// An unparseable version sorts after a valid one, and two unparseable
+		// versions compare equal, so Less stays a strict weak ordering.
+		if err1 != nil || err2 != nil {
+			return err1 == nil
 		}
 		// Sort so that the newest chart is higher than the oldest chart. This is
 		// the opposite of what you'd expect in a function called Less.
