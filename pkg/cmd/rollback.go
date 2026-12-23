@@ -80,7 +80,7 @@ func newRollbackCmd(cfg *action.Configuration, out io.Writer) *cobra.Command {
 			client.DryRunStrategy = dryRunStrategy
 
 			if err := client.Run(args[0]); err != nil {
-				return err
+				return withApplyConflictHint(err)
 			}
 
 			fmt.Fprint(out, "Rollback was a success! Happy Helming!\n")

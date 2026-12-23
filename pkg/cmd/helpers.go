@@ -17,6 +17,7 @@ limitations under the License.
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -24,6 +25,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"helm.sh/helm/v4/pkg/action"
+	"helm.sh/helm/v4/pkg/kube"
 )
 
 func addDryRunFlag(cmd *cobra.Command) {
@@ -79,4 +81,22 @@ func cmdGetDryRunFlagStrategy(cmd *cobra.Command, isTemplate bool) (action.DryRu
 	slog.Warn(fmt.Sprintf(`boolean '--dry-run=%v' flag is deprecated and must be replaced with '--dry-run=%s'`, v, result))
 
 	return result, nil
+}
+
+// withApplyConflictHint appends the flags that resolve a server-side apply
+// conflict when err contains one. The hint lives here rather than in pkg/kube
+// because flag names only make sense to CLI users. Other errors are returned
+// unchanged.
+func withApplyConflictHint(err error) error {
+	conflictErr, ok := errors.AsType[*kube.ServerSideApplyConflictError](err)
+	if !ok {
+		return err
+	}
+	hint := "another field manager owns this field; re-run with --force-conflicts to let the chart take ownership, or with --server-side=false to use client-side apply"
+	if conflictErr.ForceConflicts {
+		// --force-conflicts was already set, so field ownership is unlikely to be the cause;
+		// the object may have changed underneath the apply, which a retry can clear.
+		hint = "server-side apply reported a conflict even though --force-conflicts was set; the object may have been changed concurrently, so retrying may clear it, or re-run with --server-side=false to use client-side apply"
+	}
+	return fmt.Errorf("%w\nhint: %s", err, hint)
 }
