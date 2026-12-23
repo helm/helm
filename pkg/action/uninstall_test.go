@@ -21,7 +21,10 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net/http"
 	"testing"
+
+	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -357,4 +360,43 @@ data:
 	is.Contains(logOutput, "dry-run: would skip resource")
 	is.Contains(logOutput, "dryrun-unowned-deploy")
 	is.Contains(logOutput, "Deployment")
+}
+
+type buildStubKubeClient struct {
+	kubefake.PrintingKubeClient
+	resources kube.ResourceList
+	deleted   kube.ResourceList
+}
+
+func (b *buildStubKubeClient) Build(_ io.Reader, _ bool) (kube.ResourceList, error) {
+	return b.resources, nil
+}
+
+func (b *buildStubKubeClient) Delete(_ kube.ResourceList, _ v1.DeletionPropagation) (*kube.Result, []error) {
+	return nil, nil
+}
+
+func TestUninstallRelease_unverifiableOwnership_returnsError(t *testing.T) {
+	req := require.New(t)
+
+	unAction := uninstallAction(t)
+
+	// A resource whose ownership lookup fails with HTTP 500.
+	unverifiable := newDeploymentWithOwner("flaky", "ns-a", nil, nil)
+	unverifiable.Client = fakeClientWith(http.StatusInternalServerError, appsV1GV, "")
+
+	stub := &buildStubKubeClient{resources: kube.ResourceList{unverifiable}}
+	unAction.cfg.KubeClient = stub
+
+	rel := releaseStub()
+	rel.Name = "rel-a"
+	rel.Manifest = `{
+		"apiVersion": "apps/v1",
+		"kind": "Deployment",
+		"metadata": {"name": "flaky", "namespace": "ns-a"}
+	}`
+
+	_, _, errs := unAction.deleteRelease(rel)
+
+	req.NotEmpty(errs, "ownership lookup failure (HTTP 500) must fail the uninstall so the release record is kept and retryable")
 }
