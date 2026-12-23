@@ -100,11 +100,11 @@ func (t *LoggingTransport) RoundTrip(req *http.Request) (resp *http.Response, er
 	resp, err = t.RoundTripper.RoundTrip(req)
 	switch {
 	case err != nil:
-		slog.Debug("Response"[:len(req.Method)], "id", id, "error", err)
+		slog.Debug("Response", "id", id, "error", err)
 	case resp != nil:
-		slog.Debug("Response"[:len(req.Method)], "id", id, "status", resp.Status, "header", logHeader(resp.Header), "body", logResponseBody(resp))
+		slog.Debug("Response", "id", id, "status", resp.Status, "header", logHeader(resp.Header), "body", logResponseBody(resp))
 	default:
-		slog.Debug("Response"[:len(req.Method)], "id", id, "response", "nil")
+		slog.Debug("Response", "id", id, "response", "nil")
 	}
 
 	return resp, err
