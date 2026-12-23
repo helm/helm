@@ -26,7 +26,10 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"k8s.io/kubectl/pkg/cmd/get"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/cli-runtime/pkg/printers"
 
 	coloroutput "helm.sh/helm/v4/internal/cli/output"
 	"helm.sh/helm/v4/pkg/action"
@@ -161,9 +164,7 @@ func (s statusPrinter) WriteTable(out io.Writer) error {
 
 	if len(rel.Info.Resources) > 0 {
 		buf := new(bytes.Buffer)
-		printFlags := get.NewHumanPrintFlags()
-		typePrinter, _ := printFlags.ToPrinter("")
-		printer := &get.TablePrinter{Delegate: typePrinter}
+		printer := printers.NewTablePrinter(printers.PrintOptions{})
 
 		var keys []string
 		for key := range rel.Info.Resources {
@@ -175,7 +176,7 @@ func (s statusPrinter) WriteTable(out io.Writer) error {
 
 			vk := rel.Info.Resources[t]
 			for _, resource := range vk {
-				if err := printer.PrintObj(resource, buf); err != nil {
+				if err := printer.PrintObj(tableAsTypedObject(resource), buf); err != nil {
 					_, _ = fmt.Fprintf(buf, "failed to print object type %s: %v\n", t, err)
 				}
 			}
@@ -240,6 +241,25 @@ func (s statusPrinter) WriteTable(out io.Writer) error {
 		_, _ = fmt.Fprintf(out, "NOTES:\n%s\n", strings.TrimSpace(rel.Info.Notes))
 	}
 	return nil
+}
+
+// tableAsTypedObject converts a server-side Table, which the API returns as an
+// unstructured object, into the typed metav1.Table that the table printer
+// handles. Any other object is returned unchanged.
+func tableAsTypedObject(obj runtime.Object) runtime.Object {
+	unstr, ok := obj.(*unstructured.Unstructured)
+	if !ok {
+		return obj
+	}
+	gvk := unstr.GroupVersionKind()
+	if gvk.Group != "meta.k8s.io" || (gvk.Version != "v1" && gvk.Version != "v1beta1") || gvk.Kind != "Table" {
+		return obj
+	}
+	table := &metav1.Table{}
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(unstr.Object, table); err != nil {
+		return obj
+	}
+	return table
 }
 
 func executionsByHookEvent(rel *releasev1.Release) map[releasev1.HookEvent][]*releasev1.Hook {
