@@ -314,3 +314,67 @@ func sha256Sum(filePath string) (string, error) {
 
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
+
+// failAfterWriter accepts limit bytes and then fails every write, like a disk
+// that fills up part way through an archive.
+type failAfterWriter struct {
+	limit   int
+	written int
+}
+
+var errDiskFull = errors.New("no space left on device")
+
+func (w *failAfterWriter) Write(p []byte) (int, error) {
+	if w.written+len(p) > w.limit {
+		n := w.limit - w.written
+		w.written = w.limit
+		return n, errDiskFull
+	}
+	w.written += len(p)
+	return len(p), nil
+}
+
+func archiveTestChart() *chart.Chart {
+	return &chart.Chart{
+		Metadata: &chart.Metadata{
+			APIVersion: chart.APIVersionV3,
+			Name:       "ahab",
+			Version:    "1.2.3",
+		},
+		Files: []*common.File{
+			{Name: "scheherazade/shahryar.txt", ModTime: time.Now(), Data: []byte("1,001 Nights")},
+		},
+	}
+}
+
+func TestWriteArchive(t *testing.T) {
+	var buf bytes.Buffer
+	require.NoError(t, writeArchive(&buf, archiveTestChart()))
+
+	zr, err := gzip.NewReader(&buf)
+	require.NoError(t, err)
+	tr := tar.NewReader(zr)
+	var names []string
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		require.NoError(t, err, "archive must be complete, including the tar footer and gzip trailer")
+		names = append(names, hdr.Name)
+	}
+	assert.Contains(t, names, "ahab/Chart.yaml")
+	assert.Contains(t, names, "ahab/scheherazade/shahryar.txt")
+}
+
+// The gzip and tar writers buffer, so for a small chart the first write to the
+// destination happens when they are closed. A failure there must not be lost.
+func TestWriteArchiveReturnsWriteErrors(t *testing.T) {
+	var full bytes.Buffer
+	require.NoError(t, writeArchive(&full, archiveTestChart()))
+
+	for _, limit := range []int{0, 10, full.Len() - 1} {
+		err := writeArchive(&failAfterWriter{limit: limit}, archiveTestChart())
+		require.ErrorIs(t, err, errDiskFull, "limit %d", limit)
+	}
+}
