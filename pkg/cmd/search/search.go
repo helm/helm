@@ -204,12 +204,19 @@ func (s scoreSorter) Less(a, b int) bool {
 		return true
 	}
 	if first.Name == second.Name {
-		v1, err := semver.NewVersion(first.Chart.Version)
-		if err != nil {
+		v1, err1 := semver.NewVersion(first.Chart.Version)
+		v2, err2 := semver.NewVersion(second.Chart.Version)
+
+		// Both unparseable: equal, so neither is less (keeps strict weak ordering).
+		if err1 != nil && err2 != nil {
+			return false
+		}
+
+		if err1 != nil {
 			return true
 		}
-		v2, err := semver.NewVersion(second.Chart.Version)
-		if err != nil {
+
+		if err2 != nil {
 			return true
 		}
 		// Sort so that the newest chart is higher than the oldest chart. This is

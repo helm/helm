@@ -274,3 +274,14 @@ func TestCalcScore(t *testing.T) {
 	r = i.calcScore(14, matchline)
 	assert.Equalf(t, 3, r, "Expected 3, got %d", r)
 }
+
+func TestScoreSorterLess_bothInvalidSemver(t *testing.T) {
+	s := scoreSorter{
+		{Name: "same", Score: 0, Chart: &repo.ChartVersion{Metadata: &chart.Metadata{Version: "bad-a"}}},
+		{Name: "same", Score: 0, Chart: &repo.ChartVersion{Metadata: &chart.Metadata{Version: "bad-b"}}},
+	}
+
+	// Strict weak ordering: Less must not be true in both directions.
+	assert.False(t, s.Less(0, 1) && s.Less(1, 0),
+		"Less returned true in both directions for two invalid versions")
+}
