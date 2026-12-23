@@ -755,3 +755,33 @@ func TestParseSetNestedLevels(t *testing.T) {
 		})
 	}
 }
+
+func TestParseSetNestedLevelsViaListIndex(t *testing.T) {
+	errStr := fmt.Sprintf("value name nested level is greater than maximum supported nested level of %d", MaxNestedNameLevel)
+
+	// a[0].a[0].a[0]... nests through list indices instead of dots; the
+	// limit has to apply there too.
+	var viaIndex strings.Builder
+	for i := 0; i < MaxNestedNameLevel+2; i++ {
+		viaIndex.WriteString("a[0].")
+	}
+	viaIndex.WriteString("a=value")
+	_, err := Parse(viaIndex.String())
+	require.EqualError(t, err, errStr)
+
+	// Same for a[0][0][0]...
+	_, err = Parse("a" + strings.Repeat("[0]", MaxNestedNameLevel+2) + "=value")
+	require.EqualError(t, err, errStr)
+
+	// Exactly at the limit still parses; one past it errors.
+	_, err = Parse("a" + strings.Repeat("[0]", MaxNestedNameLevel) + "=value")
+	require.NoError(t, err)
+
+	_, err = Parse("a" + strings.Repeat("[0]", MaxNestedNameLevel+1) + "=value")
+	require.EqualError(t, err, errStr)
+
+	// Nesting within the limit still parses.
+	got, err := Parse("a[0].b[0].c=value")
+	require.NoError(t, err)
+	assert.Equal(t, map[string]any{"a": []any{map[string]any{"b": []any{map[string]any{"c": "value"}}}}}, got)
+}
