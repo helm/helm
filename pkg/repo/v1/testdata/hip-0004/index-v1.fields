@@ -1,0 +1,42 @@
+annotations	map[string]string,omitempty
+apiVersion	string
+entries	map[string][]*object
+entries.annotations	embedded-pointer map[string]string,omitempty
+entries.apiVersion	embedded-pointer string,omitempty
+entries.appVersion	embedded-pointer string,omitempty
+entries.checksum	string,omitempty
+entries.condition	embedded-pointer string,omitempty
+entries.created	time.Time
+entries.dependencies	embedded-pointer []*object,omitempty
+entries.dependencies.alias	string,omitempty
+entries.dependencies.condition	string,omitempty
+entries.dependencies.enabled	bool,omitempty
+entries.dependencies.import-values	[]any,omitempty
+entries.dependencies.name	string
+entries.dependencies.repository	string
+entries.dependencies.tags	[]string,omitempty
+entries.dependencies.version	string,omitempty
+entries.deprecated	embedded-pointer bool,omitempty
+entries.description	embedded-pointer string,omitempty
+entries.digest	string,omitempty
+entries.engine	string,omitempty
+entries.home	embedded-pointer string,omitempty
+entries.icon	embedded-pointer string,omitempty
+entries.keywords	embedded-pointer []string,omitempty
+entries.kubeVersion	embedded-pointer string,omitempty
+entries.maintainers	embedded-pointer []*object,omitempty
+entries.maintainers.email	string,omitempty
+entries.maintainers.name	string,omitempty
+entries.maintainers.url	string,omitempty
+entries.name	embedded-pointer string,omitempty
+entries.removed	bool,omitempty
+entries.sources	embedded-pointer []string,omitempty
+entries.tags	embedded-pointer string,omitempty
+entries.tillerVersion	string,omitempty
+entries.type	embedded-pointer string,omitempty
+entries.url	string,omitempty
+entries.urls	[]string
+entries.version	embedded-pointer string,omitempty
+generated	time.Time
+publicKeys	[]string,omitempty
+serverInfo	map[string]any,omitempty

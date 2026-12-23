@@ -1,0 +1,12 @@
+apiVersion	string
+generated	time.Time
+repositories	[]*object
+repositories.caFile	string
+repositories.certFile	string
+repositories.insecure_skip_tls_verify	bool
+repositories.keyFile	string
+repositories.name	string
+repositories.pass_credentials_all	bool
+repositories.password	string
+repositories.url	string
+repositories.username	string
