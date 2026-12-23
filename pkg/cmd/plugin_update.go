@@ -62,7 +62,9 @@ func (o *pluginUpdateOptions) complete(args []string) error {
 
 func (o *pluginUpdateOptions) run(out io.Writer) error {
 	slog.Debug("loading installed plugins", "path", settings.PluginsDirectory)
-	plugins, err := plugin.LoadAllDir(settings.PluginsDirectory, plugin.LogIgnorePluginLoadErrorFilterFunc)
+	// HELM_PLUGINS may hold a list of directories
+	dirs := filepath.SplitList(settings.PluginsDirectory)
+	plugins, err := plugin.FindPlugins(dirs, plugin.Descriptor{})
 	if err != nil {
 		return err
 	}

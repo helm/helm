@@ -126,3 +126,78 @@ command: $HELM_PLUGIN_DIR/test-plugin
 	_, err = os.Stat(otherVersionTarball)
 	assert.False(t, os.IsNotExist(err), "other version tarball should NOT be removed")
 }
+
+// TestPluginUninstall checks that `helm plugin uninstall` finds the plugin,
+// and removes it together with its versioned tarball and provenance file,
+// whatever HELM_PLUGINS holds.
+func TestPluginUninstall(t *testing.T) {
+	const pluginYAML = `name: test-plugin
+version: 1.2.3
+type: cli/v1
+apiVersion: v1
+runtime: subprocess
+runtimeConfig:
+  command: "echo Hello"
+`
+
+	// Each one receives a fresh temp directory, and returns the value to give
+	// to HELM_PLUGINS and the directory the plugin is installed into.
+	tests := []struct {
+		name  string
+		setup func(tmp string) (helmPluginsDir, pluginsDir string)
+	}{
+		{
+			name: "custom helm plugins dir",
+			setup: func(tmp string) (string, string) {
+				dir := filepath.Join(tmp, "custom")
+				return dir, dir
+			},
+		}, {
+			name: "first of a list of helm plugins dirs",
+			setup: func(tmp string) (string, string) {
+				first := filepath.Join(tmp, "first")
+				second := filepath.Join(tmp, "second")
+				return first + string(filepath.ListSeparator) + second, first
+			},
+		}, {
+			name: "second of a list of helm plugins dirs",
+			setup: func(tmp string) (string, string) {
+				first := filepath.Join(tmp, "first")
+				second := filepath.Join(tmp, "second")
+				return first + string(filepath.ListSeparator) + second, second
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Registered first, so it runs once the environment is restored
+			t.Cleanup(func() { settings = cli.New() })
+
+			ensure.HelmHome(t)
+			helmPluginsDir, pluginsDir := tt.setup(t.TempDir())
+			t.Setenv("HELM_PLUGINS", helmPluginsDir)
+			settings = cli.New()
+
+			pluginDir := filepath.Join(pluginsDir, "test-plugin")
+			require.NoError(t, os.MkdirAll(pluginDir, 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(pluginDir, "plugin.yaml"), []byte(pluginYAML), 0o644))
+
+			tarballFile := filepath.Join(pluginsDir, "test-plugin-1.2.3.tgz")
+			provFile := tarballFile + ".prov"
+			otherVersionTarball := filepath.Join(pluginsDir, "test-plugin-2.0.0.tgz")
+			require.NoError(t, os.WriteFile(tarballFile, []byte("fake tarball"), 0o644))
+			require.NoError(t, os.WriteFile(provFile, []byte("fake provenance"), 0o644))
+			require.NoError(t, os.WriteFile(otherVersionTarball, []byte("other version"), 0o644))
+
+			_, out, err := executeActionCommand("plugin uninstall test-plugin")
+			require.NoError(t, err, out)
+			assert.Contains(t, out, "Uninstalled plugin: test-plugin")
+
+			assert.NoDirExists(t, pluginDir, "plugin directory should be removed")
+			assert.NoFileExists(t, tarballFile, "versioned tarball file should be removed")
+			assert.NoFileExists(t, provFile, "versioned provenance file should be removed")
+			assert.FileExists(t, otherVersionTarball, "other version tarball should NOT be removed")
+		})
+	}
+}
