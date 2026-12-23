@@ -26,6 +26,10 @@ type base struct {
 	Source string
 	// PluginsDirectory is the directory where plugins are installed
 	PluginsDirectory string
+	// installedIn is the directory an already installed plugin lives in. It
+	// is a single directory, used as is: unlike PluginsDirectory, it is never
+	// split, even when its name holds a path list separator
+	installedIn string
 }
 
 func newBase(source string) base {
@@ -40,6 +44,9 @@ func newBase(source string) base {
 // HELM_PLUGINS contains a list of directories (separated by the OS path list
 // separator), the first non-empty directory is the install target.
 func (b *base) pluginsDir() string {
+	if b.installedIn != "" {
+		return b.installedIn
+	}
 	for _, dir := range filepath.SplitList(b.PluginsDirectory) {
 		if dir != "" {
 			return dir
