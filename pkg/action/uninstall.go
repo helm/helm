@@ -393,6 +393,10 @@ func (u *Uninstall) deleteRelease(rel *release.Release) (kube.ResourceList, stri
 			for _, ur := range unverifiableResources {
 				fmt.Fprintf(&kept, "[%s] %s: %s\n", ur.Info.Mapping.GroupVersionKind.Kind, ur.Info.Name, ur.Err)
 			}
+
+			// Fail the uninstall so the release record is preserved and cleanup can be
+			// retried once the lookup errors (e.g. HTTP 500) are resolved.
+			errs = append(errs, fmt.Errorf("%d resource(s) were not deleted because their ownership could not be verified", len(unverifiableResources)))
 		}
 
 		// Delete only owned resources
