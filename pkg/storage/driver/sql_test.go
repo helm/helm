@@ -323,11 +323,42 @@ func TestSqlUpdate(t *testing.T) {
 			body, err := encodeRelease(rel)
 			require.NoError(t, err)
 
+			mock.ExpectBegin()
 			expectation := mock.ExpectExec(regexp.QuoteMeta(query)).WithArgs(body, rel.Name, int(rel.Version), rel.Info.Status.String(), sqlReleaseDefaultOwner, recentUnixTimestamp(), key, namespace)
 			if tt.execErr != nil {
 				expectation.WillReturnError(tt.execErr)
 			} else {
 				expectation.WillReturnResult(tt.result)
+			}
+
+			if tt.wantErr != nil {
+				mock.ExpectRollback()
+			} else {
+				deleteLabelsQuery := fmt.Sprintf(
+					"DELETE FROM %s WHERE %s = $1 AND %s = $2",
+					sqlCustomLabelsTableName,
+					sqlCustomLabelsTableReleaseKeyColumn,
+					sqlCustomLabelsTableReleaseNamespaceColumn,
+				)
+				mock.ExpectExec(regexp.QuoteMeta(deleteLabelsQuery)).
+					WithArgs(key, namespace).
+					WillReturnResult(sqlmock.NewResult(0, 1))
+
+				insertLabelsQuery := fmt.Sprintf(
+					"INSERT INTO %s (%s,%s,%s,%s) VALUES ($1,$2,$3,$4)",
+					sqlCustomLabelsTableName,
+					sqlCustomLabelsTableReleaseKeyColumn,
+					sqlCustomLabelsTableReleaseNamespaceColumn,
+					sqlCustomLabelsTableKeyColumn,
+					sqlCustomLabelsTableValueColumn,
+				)
+				mock.ExpectExec(regexp.QuoteMeta(insertLabelsQuery)).
+					WithArgs(key, namespace, "key1", "val1").
+					WillReturnResult(sqlmock.NewResult(0, 1))
+				mock.ExpectExec(regexp.QuoteMeta(insertLabelsQuery)).
+					WithArgs(key, namespace, "key2", "val2").
+					WillReturnResult(sqlmock.NewResult(0, 1))
+				mock.ExpectCommit()
 			}
 
 			err = sqlDriver.Update(key, rel)
