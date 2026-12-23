@@ -451,3 +451,11 @@ func TestParseLiteralNestedLevels(t *testing.T) {
 		})
 	}
 }
+
+func TestParseLiteralEmptyKey(t *testing.T) {
+	for _, str := range []string{"=value", "[0]=x", ".a=1", "a.=1", "a[0].=1"} {
+		_, err := ParseLiteral(str)
+		require.Error(t, err, str)
+		require.Error(t, ParseLiteralInto(str, map[string]any{}), str)
+	}
+}
