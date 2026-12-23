@@ -825,3 +825,85 @@ func TestCoalesceValuesSubchartNilCleanedWhenUserPartiallyOverrides(t *testing.T
 	_, ok = keyMapping["password"]
 	is.False(ok, "Expected keyMapping.password (nil from chart defaults) to be removed even when user partially overrides the map")
 }
+
+// TestCoalesceValuesUserNullErasesParentValueForSubchart tests that a user-supplied
+// null erases a value the parent chart sets for its subchart.
+// Regression test for issue #31919.
+func TestCoalesceValuesUserNullErasesParentValueForSubchart(t *testing.T) {
+	newChart := func(name string, values map[string]any, deps ...*chart.Chart) *chart.Chart {
+		return withDeps(&chart.Chart{
+			Metadata: &chart.Metadata{Name: name},
+			Values:   values,
+		}, deps...)
+	}
+	nodeSelector := func(val any) map[string]any {
+		return map[string]any{"nodeSelector": map[string]any{"label": val}}
+	}
+
+	tests := []struct {
+		name     string
+		parent   *chart.Chart
+		vals     map[string]any
+		expected map[string]any
+	}{
+		{
+			name: "subchart default is an empty map",
+			parent: newChart("parent", map[string]any{"child": nodeSelector("parent")},
+				newChart("child", map[string]any{"nodeSelector": map[string]any{}})),
+			vals:     map[string]any{"child": nodeSelector(nil)},
+			expected: map[string]any{"nodeSelector": map[string]any{}},
+		},
+		{
+			name: "subchart has no default",
+			parent: newChart("parent", map[string]any{"child": nodeSelector("parent")},
+				newChart("child", nil)),
+			vals:     map[string]any{"child": nodeSelector(nil)},
+			expected: map[string]any{"nodeSelector": map[string]any{}},
+		},
+		{
+			name: "subchart sets its own default",
+			parent: newChart("parent", map[string]any{"child": nodeSelector("parent")},
+				newChart("child", nodeSelector("child"))),
+			vals:     map[string]any{"child": nodeSelector(nil)},
+			expected: map[string]any{"nodeSelector": map[string]any{}},
+		},
+		{
+			name: "whole map is erased",
+			parent: newChart("parent", map[string]any{"child": nodeSelector("parent")},
+				newChart("child", nil)),
+			vals:     map[string]any{"child": map[string]any{"nodeSelector": nil}},
+			expected: map[string]any{},
+		},
+		{
+			name: "parent sets the value for a nested subchart",
+			parent: newChart("parent", map[string]any{"child": map[string]any{"grandchild": nodeSelector("parent")}},
+				newChart("child", nil,
+					newChart("grandchild", nil))),
+			vals: map[string]any{"child": map[string]any{"grandchild": nodeSelector(nil)}},
+			expected: map[string]any{
+				"grandchild": map[string]any{
+					"global":       map[string]any{},
+					"nodeSelector": map[string]any{},
+				},
+			},
+		},
+		{
+			name: "null is kept when no chart sets the value",
+			parent: newChart("parent", map[string]any{"child": nodeSelector("parent")},
+				newChart("child", nil)),
+			vals:     map[string]any{"child": map[string]any{"nodeSelector": map[string]any{"other": nil}}},
+			expected: map[string]any{"nodeSelector": map[string]any{"label": "parent", "other": nil}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			v, err := CoalesceValues(tt.parent, tt.vals)
+			require.NoError(t, err)
+
+			child, err := v.Table("child")
+			require.NoError(t, err)
+			delete(child, "global")
+			assert.Equal(t, common.Values(tt.expected), child)
+		})
+	}
+}
