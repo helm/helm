@@ -21,6 +21,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"testing"
 
@@ -446,6 +447,79 @@ func Test_NewTransport(t *testing.T) {
 				assert.NotSame(t, conf, shared.TLSClientConfig,
 					"configuring Helm's transport must not reach the process-wide default transport")
 			}
+		})
+	}
+}
+
+type mockRoundTripper func(*http.Request) (*http.Response, error)
+
+func (m mockRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	return m(req)
+}
+
+func TestLoggingTransportRoundTripLongMethod(t *testing.T) {
+	prev := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	var logBuf bytes.Buffer
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+
+	tests := []struct {
+		name        string
+		method      string
+		wantRespMsg string
+		rt          http.RoundTripper
+	}{
+		{
+			name:        "long method with response",
+			method:      "MKACTIVITY",
+			wantRespMsg: "Response",
+			rt: mockRoundTripper(func(*http.Request) (*http.Response, error) {
+				return &http.Response{
+					Status:     "200 OK",
+					StatusCode: http.StatusOK,
+					Body:       http.NoBody,
+				}, nil
+			}),
+		},
+		{
+			name:        "long method with error",
+			method:      "VERSION-CONTROL",
+			wantRespMsg: "Response",
+			rt: mockRoundTripper(func(*http.Request) (*http.Response, error) {
+				return nil, errors.New("boom")
+			}),
+		},
+		{
+			name:        "long method with nil response and nil error",
+			method:      "BASELINE-CONTROL",
+			wantRespMsg: "Response",
+			rt: mockRoundTripper(func(*http.Request) (*http.Response, error) {
+				return nil, nil
+			}),
+		},
+		{
+			name:        "short method preserves truncated label",
+			method:      http.MethodGet,
+			wantRespMsg: "Res",
+			rt: mockRoundTripper(func(*http.Request) (*http.Response, error) {
+				return nil, nil
+			}),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			logBuf.Reset()
+			tr := &LoggingTransport{RoundTripper: tt.rt}
+			req, err := http.NewRequestWithContext(t.Context(), tt.method, "https://example.com/v2/", nil)
+			require.NoError(t, err)
+
+			assert.NotPanics(t, func() {
+				_, _ = tr.RoundTrip(req)
+			})
+			assert.Contains(t, logBuf.String(), "msg="+tt.method)
+			assert.Contains(t, logBuf.String(), "msg="+tt.wantRespMsg)
 		})
 	}
 }
