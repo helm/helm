@@ -137,6 +137,11 @@ func (p *ExtismV1PluginRuntime) Dir() string {
 	return p.dir
 }
 
+// closeExtismPlugin is a package-level hook so tests can observe Close calls and errors.
+var closeExtismPlugin = func(ctx context.Context, pe *extism.Plugin) error {
+	return pe.Close(ctx)
+}
+
 func (p *ExtismV1PluginRuntime) Invoke(ctx context.Context, input *Input) (*Output, error) {
 	var tmpDir string
 	if p.rc.FileSystem.CreateTempDir {
@@ -170,6 +175,11 @@ func (p *ExtismV1PluginRuntime) Invoke(ctx context.Context, input *Input) (*Outp
 	if err != nil {
 		return nil, fmt.Errorf("failed to create existing plugin: %w", err)
 	}
+	defer func() {
+		if err := closeExtismPlugin(context.WithoutCancel(ctx), pe); err != nil {
+			slog.Warn("failed to close extism plugin", slog.String("plugin", p.metadata.Name), slog.Any("error", err))
+		}
+	}()
 
 	pe.SetLogger(func(logLevel extism.LogLevel, s string) {
 		slog.Debug(s, slog.String("level", logLevel.String()), slog.String("plugin", p.metadata.Name))
@@ -187,7 +197,7 @@ func (p *ExtismV1PluginRuntime) Invoke(ctx context.Context, input *Input) (*Outp
 		entryFuncName = "helm_plugin_main"
 	}
 
-	exitCode, outputData, err := pe.Call(entryFuncName, inputData)
+	exitCode, outputData, err := pe.CallWithContext(ctx, entryFuncName, inputData)
 	if err != nil {
 		return nil, fmt.Errorf("plugin error: %w", err)
 	}

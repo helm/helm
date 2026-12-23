@@ -16,18 +16,22 @@ limitations under the License.
 package plugin
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 
 	extism "github.com/extism/go-sdk"
-
-	"helm.sh/helm/v4/internal/plugin/schema"
-
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tetratelabs/wazero"
+
+	"helm.sh/helm/v4/internal/plugin/schema"
 )
 
 type pluginRaw struct {
@@ -83,6 +87,86 @@ func TestRuntimeExtismV1InvokePlugin(t *testing.T) {
 
 	msg := output.Message.(schema.OutputMessageTestV1)
 	assert.Equal(t, "Hello, Phippy! (6)", msg.Greeting)
+}
+
+func TestRuntimeExtismV1InvokeContextCanceled(t *testing.T) {
+	r := RuntimeExtismV1{
+		CompilationCache: wazero.NewCompilationCache(),
+	}
+
+	pr := buildLoadExtismPlugin(t, "testdata/src/extismv1-test")
+	rc := pr.Metadata.RuntimeConfig.(*RuntimeConfigExtismV1)
+	rc.FileSystem.CreateTempDir = true
+
+	// Warm the compilation cache so NewPlugin finishes before the Invoke timeout.
+	pWarm, err := r.CreatePlugin(pr.Dir, &pr.Metadata)
+	require.NoError(t, err, "expected no error creating warm-up plugin")
+	_, err = pWarm.Invoke(t.Context(), &Input{
+		Message: schema.InputMessageTestV1{Name: "Phippy"},
+	})
+	require.NoError(t, err)
+
+	origClose := closeExtismPlugin
+	t.Cleanup(func() { closeExtismPlugin = origClose })
+
+	var (
+		closeCalls  int
+		closeCtxErr error
+	)
+	closeExtismPlugin = func(closeCtx context.Context, pe *extism.Plugin) error {
+		closeCalls++
+		closeCtxErr = closeCtx.Err()
+		return origClose(closeCtx, pe)
+	}
+
+	rc.EntryFuncName = "helm_plugin_loop"
+	p, err := r.CreatePlugin(pr.Dir, &pr.Metadata)
+	require.NoError(t, err, "expected no error creating plugin")
+
+	const timeout = time.Second
+	ctx, cancel := context.WithTimeout(t.Context(), timeout)
+	defer cancel()
+
+	start := time.Now()
+	output, err := p.Invoke(ctx, &Input{
+		Message: schema.InputMessageTestV1{
+			Name: "Phippy",
+		},
+	})
+	require.ErrorContains(t, err, "plugin error:")
+	require.ErrorContains(t, err, context.DeadlineExceeded.Error())
+	assert.Less(t, time.Since(start), 3*timeout)
+	assert.Nil(t, output)
+	assert.Equal(t, 1, closeCalls, "expected plugin Close to run once on canceled Invoke")
+	assert.NoError(t, closeCtxErr, "expected Close to receive a non-canceled context")
+
+	t.Run("logs warning without masking Invoke result when Close fails", func(t *testing.T) {
+		prevLogger := slog.Default()
+		t.Cleanup(func() { slog.SetDefault(prevLogger) })
+		var logBuf bytes.Buffer
+		slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, nil)))
+
+		closeErrCalls := 0
+		closeExtismPlugin = func(closeCtx context.Context, pe *extism.Plugin) error {
+			closeErrCalls++
+			_ = origClose(closeCtx, pe)
+			return errors.New("mock close error")
+		}
+
+		rc.EntryFuncName = "helm_plugin_main"
+		pOK, err := r.CreatePlugin(pr.Dir, &pr.Metadata)
+		require.NoError(t, err)
+
+		out, err := pOK.Invoke(t.Context(), &Input{
+			Message: schema.InputMessageTestV1{Name: "Phippy"},
+		})
+		require.NoError(t, err)
+		msg := out.Message.(schema.OutputMessageTestV1)
+		assert.Equal(t, "Hello, Phippy! (6)", msg.Greeting)
+		assert.Equal(t, 1, closeErrCalls)
+		assert.Contains(t, logBuf.String(), "failed to close extism plugin")
+		assert.Contains(t, logBuf.String(), "mock close error")
+	})
 }
 
 func TestBuildManifest(t *testing.T) {
