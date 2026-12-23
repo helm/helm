@@ -1,0 +1,49 @@
+name: CLI compatibility
+on:
+  pull_request:
+    branches:
+      - main
+      - "release-4.*"
+
+permissions:
+  contents: read
+
+jobs:
+  cli-compatibility:
+    runs-on: ubuntu-latest
+    env:
+      GOWORK: "off"
+    steps:
+      - name: Checkout proposed merge
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # pin@v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Add variables to environment file
+        run: cat ".github/env" >> "$GITHUB_ENV"
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # pin@7.1.0
+        with:
+          go-version: '${{ env.GOLANG_VERSION }}'
+          cache: false
+      - name: Build baseline CLI snapshot
+        run: |
+          base="$RUNNER_TEMP/helm-cli-base"
+          harness=pkg/cmd/cli_compatibility_test.go
+          git worktree add --detach "$base" HEAD^1
+          # Bootstrap the snapshot on branches that predate this test.
+          if [[ ! -f "$base/$harness" ]]; then
+            cp "$harness" "$base/$harness"
+          fi
+          cd "$base"
+          HELM_CLI_COMPAT_OUTPUT="$RUNNER_TEMP/helm-cli-baseline.json" go test ./pkg/cmd -run '^TestCLICompatibilitySnapshot$' -count=1
+          test -s "$RUNNER_TEMP/helm-cli-baseline.json"
+      - name: Build proposed CLI snapshot
+        run: |
+          HELM_CLI_COMPAT_OUTPUT="$RUNNER_TEMP/helm-cli-proposed.json" go test ./pkg/cmd -run '^TestCLICompatibilitySnapshot$' -count=1
+          test -s "$RUNNER_TEMP/helm-cli-proposed.json"
+      - name: Compare command and flag compatibility
+        run: |
+          export HELM_CLI_COMPAT_BASELINE="$RUNNER_TEMP/helm-cli-baseline.json"
+          export HELM_CLI_COMPAT_PROPOSED="$RUNNER_TEMP/helm-cli-proposed.json"
+          go test ./pkg/cmd -run '^Test(CLICompatibility|CompatibleCLIFlagType)' -count=1
