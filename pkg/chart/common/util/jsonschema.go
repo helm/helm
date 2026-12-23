@@ -84,7 +84,7 @@ var MaxRemoteSchemaRefs = 64
 
 // RemoteSchemaTimeout is the timeout for each remote $ref download. 0 or less
 // means no timeout.
-var RemoteSchemaTimeout = 15 * time.Second
+var RemoteSchemaTimeout = 60 * time.Second
 
 // RemoteSchemaTotalTimeout is how long all remote $ref downloads for one schema
 // file may take. 0 or less means no limit.
