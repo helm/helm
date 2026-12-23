@@ -17,9 +17,12 @@ package cmd
 
 import (
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -128,6 +131,46 @@ func TestDependencyBuildCmd(t *testing.T) {
 	expect = dir(ociChartName, "charts/oci-dependent-chart-0.1.0.tgz")
 	_, err = os.Stat(expect)
 	require.NoError(t, err)
+}
+
+func TestDependencyOnlyReferencedRepos(t *testing.T) {
+	srv := repotest.NewTempServer(t, repotest.WithChartSourceGlob("testdata/testcharts/*.tgz"))
+	defer srv.Stop()
+	var requests atomic.Int32
+	unused := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer unused.Close()
+
+	root := srv.Root()
+	conf := filepath.Join(root, "repositories.yaml")
+	repositories, err := repo.LoadFile(conf)
+	require.NoError(t, err)
+	// Put the unused repository first so a download that scans every cache fails.
+	repositories.Repositories = append([]*repo.Entry{{Name: "unused", URL: unused.URL}}, repositories.Repositories...)
+	require.NoError(t, repositories.WriteFile(conf, 0o600))
+	createTestingChart(t, root, "parent", "@test")
+	chartDir := filepath.Join(root, "parent")
+	args := fmt.Sprintf("%s --repository-config %s --repository-cache %s --content-cache %s", chartDir, conf, root, t.TempDir())
+	for _, op := range []string{"update", "build"} {
+		cmd := fmt.Sprintf("dependency %s %s --only-referenced-repos", op, args)
+		_, out, err := executeActionCommand(cmd)
+		require.NoError(t, err, out)
+		assert.Contains(t, out, `update from the "test" chart repository`)
+		require.FileExists(t, filepath.Join(chartDir, "Chart.lock"))
+		require.FileExists(t, filepath.Join(chartDir, "charts", "reqtest-0.1.0.tgz"))
+		require.NoError(t, os.Remove(filepath.Join(chartDir, "charts", "reqtest-0.1.0.tgz")))
+	}
+
+	_, out, err := executeActionCommand("dependency build " + args + " --only-referenced-repos --skip-refresh")
+	require.NoError(t, err, out)
+	assert.NotContains(t, out, "Successfully got an update")
+	assert.Zero(t, requests.Load())
+
+	// Without the opt-in the missing cache is still reported.
+	_, _, err = executeActionCommand("dependency build " + args + " --skip-refresh")
+	require.ErrorContains(t, err, "unused-index.yaml")
 }
 
 func TestDependencyBuildCmdWithHelmV2Hash(t *testing.T) {
