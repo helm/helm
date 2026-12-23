@@ -99,15 +99,16 @@ func (u *Uninstall) Run(name string) (*releasei.UninstallReleaseResponse, error)
 				builder.WriteString("\n---\n" + file.Content)
 			}
 
+			var plan uninstallPlan
 			resources, err := u.cfg.KubeClient.Build(strings.NewReader(builder.String()), false)
 			if err == nil && len(resources) > 0 {
-				ownedResources, unownedResources, unverifiableResources, err := verifyOwnershipBeforeDelete(resources, r.Name, r.Namespace)
+				plan, err = planUninstall(resources, r.Name, r.Namespace)
 				if err == nil {
-					if len(unownedResources) > 0 {
+					if len(plan.unowned) > 0 {
 						u.cfg.Logger().Warn("dry-run: resources would be skipped because they are not owned by this release",
 							"release", r.Name,
-							"count", len(unownedResources))
-						for _, info := range unownedResources {
+							"count", len(plan.unowned))
+						for _, info := range plan.unowned {
 							u.cfg.Logger().Warn("dry-run: would skip resource",
 								"kind", info.Mapping.GroupVersionKind.Kind,
 								"name", info.Name,
@@ -115,11 +116,11 @@ func (u *Uninstall) Run(name string) (*releasei.UninstallReleaseResponse, error)
 						}
 					}
 
-					if len(unverifiableResources) > 0 {
+					if len(plan.unverifiable) > 0 {
 						u.cfg.Logger().Warn("dry-run: resources would be skipped because their ownership could not be verified",
 							"release", r.Name,
-							"count", len(unverifiableResources))
-						for _, ur := range unverifiableResources {
+							"count", len(plan.unverifiable))
+						for _, ur := range plan.unverifiable {
 							u.cfg.Logger().Warn("dry-run: would skip resource (ownership could not be verified)",
 								"kind", ur.Info.Mapping.GroupVersionKind.Kind,
 								"name", ur.Info.Name,
@@ -128,11 +129,11 @@ func (u *Uninstall) Run(name string) (*releasei.UninstallReleaseResponse, error)
 						}
 					}
 
-					if len(ownedResources) > 0 {
+					if len(plan.toDelete) > 0 {
 						u.cfg.Logger().Debug("dry-run: resources would be deleted",
 							"release", r.Name,
-							"count", len(ownedResources))
-						for _, info := range ownedResources {
+							"count", len(plan.toDelete))
+						for _, info := range plan.toDelete {
 							u.cfg.Logger().Debug("dry-run: would delete resource",
 								"kind", info.Mapping.GroupVersionKind.Kind,
 								"name", info.Name,
@@ -143,11 +144,14 @@ func (u *Uninstall) Run(name string) (*releasei.UninstallReleaseResponse, error)
 			}
 
 			// Include kept resources in dry-run info
-			if len(filesToKeep) > 0 {
+			if len(filesToKeep) > 0 || len(plan.kept) > 0 {
 				var kept strings.Builder
 				kept.WriteString("These resources were kept due to the resource policy:\n")
 				for _, f := range filesToKeep {
 					fmt.Fprintf(&kept, "[%s] %s\n", f.Head.Kind, f.Head.Metadata.Name)
+				}
+				for _, info := range plan.kept {
+					fmt.Fprintf(&kept, "[%s] %s\n", info.Mapping.GroupVersionKind.Kind, info.Name)
 				}
 				res := &releasei.UninstallReleaseResponse{Release: r, Info: kept.String()}
 				return res, nil
@@ -316,6 +320,31 @@ func (e *joinedErrors) Unwrap() []error {
 	return e.errs
 }
 
+type uninstallPlan struct {
+	toDelete     kube.ResourceList
+	kept         kube.ResourceList
+	unowned      kube.ResourceList
+	unverifiable []unverifiableResource
+}
+
+// planUninstall checks stored policies after Build has flattened Lists.
+// Ownership verification replaces each owned object with its live version,
+// so a stored keep must take effect before that lookup.
+func planUninstall(resources kube.ResourceList, name, namespace string) (uninstallPlan, error) {
+	storedKept, remaining := filterResourcesToKeep(resources)
+	owned, unowned, unverifiable, err := verifyOwnershipBeforeDelete(remaining, name, namespace)
+	if err != nil {
+		return uninstallPlan{}, err
+	}
+	liveKept, toDelete := filterResourcesToKeep(owned)
+	return uninstallPlan{
+		toDelete:     toDelete,
+		kept:         append(storedKept, liveKept...),
+		unowned:      unowned,
+		unverifiable: unverifiable,
+	}, nil
+}
+
 // deleteRelease deletes the release and returns list of delete resources and manifests that were kept in the deletion process
 func (u *Uninstall) deleteRelease(rel *release.Release) (kube.ResourceList, string, []error) {
 	var errs []error
@@ -350,17 +379,28 @@ func (u *Uninstall) deleteRelease(rel *release.Release) (kube.ResourceList, stri
 	}
 
 	// Verify ownership before deleting resources
-	var ownedResources, unownedResources kube.ResourceList
-	var unverifiableResources []unverifiableResource
+	var plan uninstallPlan
 	if len(resources) > 0 {
-		ownedResources, unownedResources, unverifiableResources, err = verifyOwnershipBeforeDelete(resources, rel.Name, rel.Namespace)
+		plan, err = planUninstall(resources, rel.Name, rel.Namespace)
 		if err != nil {
 			return nil, "", []error{fmt.Errorf("unable to verify resource ownership: %w", err)}
 		}
 
+		if len(plan.kept) > 0 && kept.Len() == 0 {
+			kept.WriteString("These resources were kept due to the resource policy:\n")
+		}
+		for _, info := range plan.kept {
+			u.cfg.Logger().Debug("resource kept due to resource policy",
+				"kind", info.Mapping.GroupVersionKind.Kind,
+				"name", info.Name,
+				"namespace", info.Namespace,
+				"release", rel.Name)
+			fmt.Fprintf(&kept, "[%s] %s\n", info.Mapping.GroupVersionKind.Kind, info.Name)
+		}
+
 		// Log warnings for unowned resources
-		if len(unownedResources) > 0 {
-			for _, info := range unownedResources {
+		if len(plan.unowned) > 0 {
+			for _, info := range plan.unowned {
 				u.cfg.Logger().Warn("skipping delete of resource not owned by this release",
 					"kind", info.Mapping.GroupVersionKind.Kind,
 					"name", info.Name,
@@ -370,15 +410,15 @@ func (u *Uninstall) deleteRelease(rel *release.Release) (kube.ResourceList, stri
 			if kept.Len() > 0 {
 				kept.WriteString("\n")
 			}
-			fmt.Fprintf(&kept, "%d resource(s) were not deleted because they are not owned by this release:\n", len(unownedResources))
-			for _, info := range unownedResources {
+			fmt.Fprintf(&kept, "%d resource(s) were not deleted because they are not owned by this release:\n", len(plan.unowned))
+			for _, info := range plan.unowned {
 				fmt.Fprintf(&kept, "[%s] %s\n", info.Mapping.GroupVersionKind.Kind, info.Name)
 			}
 		}
 
 		// Log warnings for resources whose ownership could not be verified
-		if len(unverifiableResources) > 0 {
-			for _, ur := range unverifiableResources {
+		if len(plan.unverifiable) > 0 {
+			for _, ur := range plan.unverifiable {
 				u.cfg.Logger().Warn("skipping delete of resource because ownership could not be verified",
 					"kind", ur.Info.Mapping.GroupVersionKind.Kind,
 					"name", ur.Info.Name,
@@ -389,25 +429,25 @@ func (u *Uninstall) deleteRelease(rel *release.Release) (kube.ResourceList, stri
 			if kept.Len() > 0 {
 				kept.WriteString("\n")
 			}
-			fmt.Fprintf(&kept, "%d resource(s) were not deleted because their ownership could not be verified:\n", len(unverifiableResources))
-			for _, ur := range unverifiableResources {
+			fmt.Fprintf(&kept, "%d resource(s) were not deleted because their ownership could not be verified:\n", len(plan.unverifiable))
+			for _, ur := range plan.unverifiable {
 				fmt.Fprintf(&kept, "[%s] %s: %s\n", ur.Info.Mapping.GroupVersionKind.Kind, ur.Info.Name, ur.Err)
 			}
 		}
 
 		// Delete only owned resources
-		if len(ownedResources) > 0 {
-			for _, info := range ownedResources {
+		if len(plan.toDelete) > 0 {
+			for _, info := range plan.toDelete {
 				u.cfg.Logger().Debug("deleting resource owned by this release",
 					"kind", info.Mapping.GroupVersionKind.Kind,
 					"name", info.Name,
 					"namespace", info.Namespace,
 					"release", rel.Name)
 			}
-			_, errs = u.cfg.KubeClient.Delete(ownedResources, parseCascadingFlag(u.DeletionPropagation, u.cfg.Logger()))
+			_, errs = u.cfg.KubeClient.Delete(plan.toDelete, parseCascadingFlag(u.DeletionPropagation, u.cfg.Logger()))
 		}
 	}
-	return ownedResources, kept.String(), errs
+	return plan.toDelete, kept.String(), errs
 }
 
 func parseCascadingFlag(cascadingFlag string, logger *slog.Logger) v1.DeletionPropagation {
