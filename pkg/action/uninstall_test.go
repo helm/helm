@@ -18,10 +18,13 @@ package action
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
+	"net/http"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -29,6 +32,8 @@ import (
 	"helm.sh/helm/v4/pkg/kube"
 	kubefake "helm.sh/helm/v4/pkg/kube/fake"
 	"helm.sh/helm/v4/pkg/release/common"
+	release "helm.sh/helm/v4/pkg/release/v1"
+	"helm.sh/helm/v4/pkg/storage/driver"
 )
 
 func uninstallAction(t *testing.T) *Uninstall {
@@ -357,4 +362,265 @@ data:
 	is.Contains(logOutput, "dry-run: would skip resource")
 	is.Contains(logOutput, "dryrun-unowned-deploy")
 	is.Contains(logOutput, "Deployment")
+}
+
+func TestUninstallRelease_OwnershipLookupFailure(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		status      int
+		keepHistory bool
+		deleteError bool
+		noOwned     bool
+	}{
+		{name: "server error", status: http.StatusInternalServerError},
+		{name: "forbidden", status: http.StatusForbidden},
+		{name: "server error with history", status: http.StatusInternalServerError, keepHistory: true},
+		{name: "forbidden with history", status: http.StatusForbidden, keepHistory: true},
+		{name: "lookup and delete errors", status: http.StatusInternalServerError, deleteError: true},
+		{name: "lookup and delete errors with history", status: http.StatusInternalServerError, deleteError: true, keepHistory: true},
+		{name: "no verified resources", status: http.StatusInternalServerError, noOwned: true},
+		{name: "no verified resources with history", status: http.StatusInternalServerError, noOwned: true, keepHistory: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			config := actionConfigFixture(t)
+			var logOutput bytes.Buffer
+			config.SetLogger(slog.NewJSONHandler(&logOutput, &slog.HandlerOptions{Level: slog.LevelWarn}))
+			uninstall := NewUninstall(config)
+			uninstall.DisableHooks = true
+			uninstall.KeepHistory = tt.keepHistory
+			rel := releaseStub()
+			rel.Name = "lookup-failure"
+			rel.Namespace = "default"
+			rel.Manifest = "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: lookup-failure\n"
+			require.NoError(t, config.Releases.Create(rel))
+
+			labels := map[string]string{appManagedByLabel: appManagedByHelm}
+			annotations := map[string]string{
+				helmReleaseNameAnnotation:      rel.Name,
+				helmReleaseNamespaceAnnotation: rel.Namespace,
+			}
+			owned := newDeploymentWithOwner("owned", rel.Namespace, labels, annotations)
+			unavailable := newMissingDeployment("unavailable", rel.Namespace)
+			unavailable.Client = fakeClientWith(tt.status, appsV1GV, "")
+			missing := newMissingDeployment("already-deleted", rel.Namespace)
+			client := config.KubeClient.(*kubefake.FailingKubeClient)
+			foreign := newDeploymentWithOwner("foreign", rel.Namespace, labels, map[string]string{
+				helmReleaseNameAnnotation:      "another-release",
+				helmReleaseNamespaceAnnotation: rel.Namespace,
+			})
+			client.DummyResources = kube.ResourceList{unavailable, missing, foreign}
+			if !tt.noOwned {
+				client.DummyResources = append(client.DummyResources, owned)
+			}
+			deleteErr := errors.New("delete failed")
+			if tt.deleteError {
+				client.DeleteError = deleteErr
+			}
+			output := &bytes.Buffer{}
+			client.Out = output
+
+			_, err := uninstall.Run(rel.Name)
+			require.Error(t, err)
+			require.ErrorContains(t, err, "unavailable")
+			logs := make(map[string]map[string]any)
+			decoder := json.NewDecoder(&logOutput)
+			for range 2 {
+				var entry map[string]any
+				require.NoError(t, decoder.Decode(&entry))
+				name, ok := entry["name"].(string)
+				require.True(t, ok)
+				logs[name] = entry
+			}
+			for name, message := range map[string]string{
+				"foreign":     "skipping delete of resource not owned by this release",
+				"unavailable": "skipping delete of resource because ownership could not be verified",
+			} {
+				assert.Subset(t, logs[name], map[string]any{
+					"level": "WARN", "msg": message, "kind": "Deployment",
+					"name": name, "namespace": rel.Namespace, "release": rel.Name,
+				})
+			}
+			lookupError, ok := logs["unavailable"]["error"].(string)
+			require.True(t, ok)
+			require.NotEmpty(t, lookupError)
+			assert.Contains(t, err.Error(), lookupError)
+			if tt.deleteError {
+				require.ErrorIs(t, err, deleteErr, "lookup and deletion errors must both be returned")
+			}
+			if tt.noOwned || tt.deleteError {
+				assert.Empty(t, output.String())
+			} else {
+				assert.Contains(t, output.String(), "owned", "verified resources should still be deleted")
+			}
+			assert.NotContains(t, output.String(), "unavailable")
+			assert.NotContains(t, output.String(), "foreign")
+			assert.NotContains(t, output.String(), "already-deleted")
+			stored, err := config.Releases.Get(rel.Name, rel.Version)
+			require.NoError(t, err, "release history must remain available for retry")
+			storedRelease, err := releaserToV1Release(stored)
+			require.NoError(t, err)
+			assert.Equal(t, common.StatusUninstalling, storedRelease.Info.Status)
+
+			// Retry after recovery. Successfully deleted resources now return 404.
+			client.DeleteError = nil
+			client.DummyResources = kube.ResourceList{
+				newDeploymentWithOwner("unavailable", rel.Namespace, labels, annotations), missing, foreign,
+			}
+			if !tt.noOwned {
+				if tt.deleteError {
+					client.DummyResources = append(client.DummyResources, owned)
+				} else {
+					client.DummyResources = append(client.DummyResources, newMissingDeployment("owned", rel.Namespace))
+				}
+			}
+			output.Reset()
+			_, err = uninstall.Run(rel.Name)
+			require.NoError(t, err)
+			assert.Contains(t, output.String(), "unavailable")
+			assert.NotContains(t, output.String(), "already-deleted")
+			assert.NotContains(t, output.String(), "foreign")
+			if tt.deleteError && !tt.noOwned {
+				assert.Contains(t, output.String(), "owned")
+			} else {
+				assert.NotContains(t, output.String(), "owned")
+			}
+			stored, err = config.Releases.Get(rel.Name, rel.Version)
+			if tt.keepHistory {
+				require.NoError(t, err)
+				storedRelease, err = releaserToV1Release(stored)
+				require.NoError(t, err)
+				assert.Equal(t, common.StatusUninstalled, storedRelease.Info.Status)
+			} else {
+				assert.ErrorIs(t, err, driver.ErrReleaseNotFound)
+			}
+		})
+	}
+}
+
+func TestUninstallRelease_deleteRelease_KeptWithLookupFailure(t *testing.T) {
+	config := actionConfigFixture(t)
+	uninstall := NewUninstall(config)
+	rel := releaseStub()
+	rel.Namespace = "default"
+	rel.Manifest = "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: lookup-failure\n"
+
+	unavailable := newMissingDeployment("unavailable", rel.Namespace)
+	unavailable.Client = fakeClientWith(http.StatusInternalServerError, appsV1GV, "")
+	foreign := newDeploymentWithOwner("foreign", rel.Namespace,
+		map[string]string{appManagedByLabel: appManagedByHelm},
+		map[string]string{
+			helmReleaseNameAnnotation:      "another-release",
+			helmReleaseNamespaceAnnotation: rel.Namespace,
+		})
+	client := config.KubeClient.(*kubefake.FailingKubeClient)
+	client.DummyResources = kube.ResourceList{unavailable, foreign}
+
+	deleted, kept, errs := uninstall.deleteRelease(rel)
+	require.Len(t, errs, 1)
+	require.ErrorContains(t, errs[0], "unable to verify ownership of Deployment default/unavailable")
+	assert.Empty(t, deleted)
+	assert.Equal(t, "1 resource(s) were not deleted because they are not owned by this release:\n[Deployment] foreign\n", kept)
+}
+
+// Record hook completion and release deletion waits independently of resource output.
+type uninstallRecordingWaiter struct {
+	kube.Waiter
+	events *[]string
+}
+
+func (w *uninstallRecordingWaiter) WaitForDelete(resources kube.ResourceList, timeout time.Duration) error {
+	*w.events = append(*w.events, "wait-for-delete")
+	return w.Waiter.WaitForDelete(resources, timeout)
+}
+
+func (w *uninstallRecordingWaiter) WatchUntilReady(resources kube.ResourceList, timeout time.Duration) error {
+	*w.events = append(*w.events, "hook")
+	return w.Waiter.WatchUntilReady(resources, timeout)
+}
+
+type uninstallRecordingClient struct {
+	*kubefake.FailingKubeClient
+	events []string
+}
+
+func (c *uninstallRecordingClient) GetWaiterWithOptions(strategy kube.WaitStrategy, options ...kube.WaitOption) (kube.Waiter, error) {
+	waiter, err := c.FailingKubeClient.GetWaiterWithOptions(strategy, options...)
+	if err != nil {
+		return nil, err
+	}
+	return &uninstallRecordingWaiter{Waiter: waiter, events: &c.events}, nil
+}
+
+func TestUninstallRelease_OwnershipLookupFailure_HooksAndWait(t *testing.T) {
+	for _, tt := range []struct {
+		name         string
+		disableHooks bool
+	}{
+		{name: "hooks enabled"},
+		{name: "hooks disabled", disableHooks: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			config := actionConfigFixture(t)
+			client := &uninstallRecordingClient{FailingKubeClient: config.KubeClient.(*kubefake.FailingKubeClient)}
+			config.KubeClient = client
+			uninstall := NewUninstall(config)
+			uninstall.WaitStrategy = kube.StatusWatcherStrategy
+			uninstall.DisableHooks = tt.disableHooks
+			rel := releaseStub()
+			rel.Name = "lookup-hooks"
+			rel.Namespace = "default"
+			rel.Manifest = "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: lookup-hooks\n"
+			rel.Hooks = []*release.Hook{
+				{Name: "pre-delete", Manifest: rel.Manifest, Events: []release.HookEvent{release.HookPreDelete}, DeletePolicies: []release.HookDeletePolicy{release.HookFailed}},
+				{Name: "post-delete", Manifest: rel.Manifest, Events: []release.HookEvent{release.HookPostDelete}, DeletePolicies: []release.HookDeletePolicy{release.HookFailed}},
+			}
+			require.NoError(t, config.Releases.Create(rel))
+			labels := map[string]string{appManagedByLabel: appManagedByHelm}
+			annotations := map[string]string{
+				helmReleaseNameAnnotation:      rel.Name,
+				helmReleaseNamespaceAnnotation: rel.Namespace,
+			}
+			unavailable := newMissingDeployment("unavailable", rel.Namespace)
+			unavailable.Client = fakeClientWith(http.StatusInternalServerError, appsV1GV, "")
+			client.DummyResources = kube.ResourceList{
+				newDeploymentWithOwner("owned", rel.Namespace, labels, annotations), unavailable,
+			}
+
+			_, err := uninstall.Run(rel.Name)
+			require.ErrorContains(t, err, "unavailable")
+			if tt.disableHooks {
+				assert.Empty(t, client.events)
+			} else {
+				assert.Equal(t, []string{"hook"}, client.events, "only the pre-delete hook runs before the lookup failure")
+			}
+			stored, err := config.Releases.Get(rel.Name, rel.Version)
+			require.NoError(t, err)
+			storedRelease, err := releaserToV1Release(stored)
+			require.NoError(t, err)
+			assert.Equal(t, common.StatusUninstalling, storedRelease.Info.Status)
+			if !tt.disableHooks {
+				assert.Equal(t, release.HookPhaseSucceeded, storedRelease.Hooks[0].LastRun.Phase)
+				assert.Empty(t, storedRelease.Hooks[1].LastRun.Phase)
+			}
+
+			client.events = nil
+			client.DummyResources = kube.ResourceList{
+				newMissingDeployment("owned", rel.Namespace),
+				newDeploymentWithOwner("unavailable", rel.Namespace, labels, annotations),
+			}
+			response, err := uninstall.Run(rel.Name)
+			require.NoError(t, err)
+			if tt.disableHooks {
+				assert.Equal(t, []string{"wait-for-delete"}, client.events)
+			} else {
+				assert.Equal(t, []string{"hook", "wait-for-delete", "hook"}, client.events,
+					"retry reruns pre-delete, waits for deletion, then runs post-delete")
+			}
+			finished, err := releaserToV1Release(response.Release)
+			require.NoError(t, err)
+			assert.Equal(t, common.StatusUninstalled, finished.Info.Status)
+			_, err = config.Releases.Get(rel.Name, rel.Version)
+			assert.ErrorIs(t, err, driver.ErrReleaseNotFound)
+		})
+	}
 }
