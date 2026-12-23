@@ -17,11 +17,16 @@ limitations under the License.
 package registry
 
 import (
+	"fmt"
+	"net/url"
 	"os"
 	"testing"
 
 	"github.com/stretchr/testify/suite"
 	"oras.land/oras-go/v2/content"
+
+	chart "helm.sh/helm/v4/pkg/chart/v2"
+	chartutil "helm.sh/helm/v4/pkg/chart/v2/util"
 )
 
 type HTTPRegistryClientTestSuite struct {
@@ -74,6 +79,38 @@ func (suite *HTTPRegistryClientTestSuite) Test_5_ImageIndex() {
 
 	_, err := suite.RegistryClient.Pull(ref)
 	suite.Require().NoError(err)
+}
+
+// A chart whose version carries build metadata is pushed under a tag with "+"
+// replaced by "_", and pulling it back by that tag has to resolve.
+func (suite *HTTPRegistryClientTestSuite) Test_6_PushPullBuildMetadata() {
+	ch := &chart.Chart{
+		Metadata: &chart.Metadata{
+			APIVersion: chart.APIVersionV2,
+			Name:       "buildmeta",
+			Version:    "0.1.0+meta",
+		},
+	}
+	path, err := chartutil.Save(ch, suite.WorkspaceDir)
+	suite.Require().NoError(err, "no error saving a chart with build metadata")
+	data, err := os.ReadFile(path)
+	suite.Require().NoError(err, "no error reading the saved chart")
+
+	ref := fmt.Sprintf("%s/testrepo/buildmeta", suite.DockerRegistryHost)
+	_, err = suite.RegistryClient.Push(data, ref+":0.1.0+meta")
+	suite.Require().NoError(err, "no error pushing a chart with build metadata")
+
+	_, err = suite.RegistryClient.Pull(ref + ":0.1.0_meta")
+	suite.Require().NoError(err, "no error pulling a chart with build metadata by its tag")
+
+	// helm pull --version 0.1.0+meta hands the semver spelling to
+	// ValidateReference while the reference carries the tag spelling.
+	tagged := "oci://" + ref + ":0.1.0_meta"
+	u, err := url.Parse(tagged)
+	suite.Require().NoError(err)
+	_, gotURL, err := suite.RegistryClient.ValidateReference(tagged, "0.1.0+meta", u)
+	suite.Require().NoError(err, "no error validating a build metadata version against the tag")
+	suite.Equal("testrepo/buildmeta:0.1.0_meta", gotURL.Path)
 }
 
 func TestHTTPRegistryClientTestSuite(t *testing.T) {
