@@ -224,3 +224,44 @@ func TestPrepareCommandsNoExpand(t *testing.T) {
 	require.Equal(t, cmdMain, cmd, "Expected %q, got %q", cmdMain, cmd)
 	require.Equalf(t, args, cmdArgs, "Expected %v, got %v", cmdArgs, args)
 }
+
+func TestPrepareCommandsArchOnly(t *testing.T) {
+	// An entry that sets only arch (no os) should match on arch, and
+	// should win over a fully unspecified entry.
+	cmds := []PlatformCommand{
+		{OperatingSystem: "", Architecture: "", Command: "pwsh", Args: []string{"-c", "echo \"error\""}},
+		{OperatingSystem: "", Architecture: "no-arch", Command: "pwsh", Args: []string{"-c", "echo \"error\""}},
+		{OperatingSystem: "", Architecture: runtime.GOARCH, Command: "sh", Args: []string{"-c", "echo \"test\""}},
+	}
+
+	cmd, args, err := PrepareCommands(cmds, true, []string{}, map[string]string{})
+	require.NoError(t, err)
+	require.Equal(t, "sh", cmd)
+	require.Equal(t, []string{"-c", "echo \"test\""}, args)
+}
+
+func TestPrepareCommandsOsOnlyBeatsArchOnly(t *testing.T) {
+	cmds := []PlatformCommand{
+		{OperatingSystem: "", Architecture: runtime.GOARCH, Command: "pwsh", Args: []string{"-c", "echo \"error\""}},
+		{OperatingSystem: runtime.GOOS, Architecture: "", Command: "sh", Args: []string{"-c", "echo \"test\""}},
+	}
+
+	cmd, args, err := PrepareCommands(cmds, true, []string{}, map[string]string{})
+	require.NoError(t, err)
+	require.Equal(t, "sh", cmd)
+	require.Equal(t, []string{"-c", "echo \"test\""}, args)
+}
+
+func TestPrepareCommandsExactBeatsEarlierPartial(t *testing.T) {
+	// A later exact os+arch entry should beat earlier partial matches.
+	cmds := []PlatformCommand{
+		{OperatingSystem: "", Architecture: runtime.GOARCH, Command: "pwsh", Args: []string{"-c", "echo \"error\""}},
+		{OperatingSystem: runtime.GOOS, Architecture: "", Command: "pwsh", Args: []string{"-c", "echo \"error\""}},
+		{OperatingSystem: runtime.GOOS, Architecture: runtime.GOARCH, Command: "sh", Args: []string{"-c", "echo \"test\""}},
+	}
+
+	cmd, args, err := PrepareCommands(cmds, true, []string{}, map[string]string{})
+	require.NoError(t, err)
+	require.Equal(t, "sh", cmd)
+	require.Equal(t, []string{"-c", "echo \"test\""}, args)
+}
