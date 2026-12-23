@@ -82,3 +82,28 @@ func TestSubprocessPluginRuntime(t *testing.T) {
 
 	assert.Nil(t, output)
 }
+
+func TestRuntimeSubprocessCreatePluginInvalidRuntimeConfig(t *testing.T) {
+	r := &RuntimeSubprocess{}
+	var typedNil *RuntimeConfigSubprocess
+
+	tests := map[string]RuntimeConfig{
+		"nil":        nil,
+		"typed nil":  typedNil,
+		"wrong type": &RuntimeConfigExtismV1{},
+	}
+
+	for name, rc := range tests {
+		t.Run(name, func(t *testing.T) {
+			p, err := r.CreatePlugin(t.TempDir(), &Metadata{
+				Name:          "foo",
+				Version:       "1.0.0",
+				Type:          "cli/v1",
+				Runtime:       "subprocess",
+				RuntimeConfig: rc,
+			})
+			require.ErrorContains(t, err, "invalid subprocess plugin runtime config type")
+			assert.Nil(t, p)
+		})
+	}
+}
