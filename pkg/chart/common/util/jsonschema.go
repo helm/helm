@@ -25,6 +25,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
@@ -32,6 +33,7 @@ import (
 
 	chart "helm.sh/helm/v4/pkg/chart"
 	"helm.sh/helm/v4/pkg/chart/common"
+	"helm.sh/helm/v4/pkg/getter"
 )
 
 // HTTPURLLoader implements a loader for HTTP/HTTPS URLs
@@ -63,14 +65,85 @@ func (l *HTTPURLLoader) Load(urlStr string) (any, error) {
 	return jsonschema.UnmarshalJSON(resp.Body)
 }
 
-// deniedURLLoader rejects external schema $ref resolution. Resolving http/https
-// $ref targets from untrusted charts enabled server-side request forgery (SSRF) and
-// memory-exhaustion denial of service, and file $ref targets enabled arbitrary local
-// file reads. External resolution is therefore not supported.
+// deniedURLLoader rejects file $ref targets, and remote ones when remote $ref
+// is turned off.
 type deniedURLLoader struct{}
 
 func (deniedURLLoader) Load(urlStr string) (any, error) {
 	return nil, fmt.Errorf("external schema $ref resolution is not supported: %s", urlStr)
+}
+
+// MaxRemoteSchemaSize is the most bytes remote $ref downloads may use per
+// schema file. 0 turns off remote $ref.
+var MaxRemoteSchemaSize uint64 = 10 * 1024 * 1024 // 10 MiB
+
+// MaxRemoteSchemaRefs is the most remote $ref documents per schema file.
+// 0 or less turns off remote $ref.
+var MaxRemoteSchemaRefs = 64
+
+// RemoteSchemaTimeout is the timeout for each remote $ref download. 0 or less
+// means no timeout.
+var RemoteSchemaTimeout = 15 * time.Second
+
+// RemoteSchemaTotalTimeout is how long all remote $ref downloads for one schema
+// file may take. 0 or less means no limit.
+var RemoteSchemaTotalTimeout = RemoteSchemaTimeout * time.Duration(MaxRemoteSchemaRefs)
+
+// remoteSchemaTransport is shared so connections are reused. At most 16 idle
+// connections stay open, each for up to 30s. It also accepts gzip answers, and
+// the size limit counts the unpacked bytes.
+var remoteSchemaTransport = &http.Transport{
+	Proxy:           http.ProxyFromEnvironment,
+	MaxIdleConns:    16,
+	IdleConnTimeout: 30 * time.Second,
+}
+
+var remoteSchemaGetter = &getter.HTTPGetter{}
+
+// httpGetterLoader downloads remote $ref targets for one schema file within
+// the limits above.
+type httpGetterLoader struct {
+	limit     uint64
+	remaining uint64
+	maxRefs   int
+	fetches   int
+	timeout   time.Duration // per download, 0 or less means none
+	total     time.Duration // for all downloads, 0 or less means none
+	deadline  time.Time     // start time plus total
+}
+
+func (l *httpGetterLoader) Load(urlStr string) (any, error) {
+	if l.fetches >= l.maxRefs {
+		return nil, fmt.Errorf("schema has more than %d remote $ref documents", l.maxRefs)
+	}
+	l.fetches++
+	if l.remaining == 0 {
+		return nil, fmt.Errorf("remote $ref documents exceed the total size limit of %d bytes", l.limit)
+	}
+	// A download never gets more time than the total time that is left.
+	timeout := l.timeout
+	if l.total > 0 {
+		timeLeft := time.Until(l.deadline)
+		if timeLeft <= 0 {
+			return nil, fmt.Errorf("remote $ref downloads took longer than %s", l.total)
+		}
+		if timeout <= 0 || timeLeft < timeout {
+			timeout = timeLeft
+		}
+	}
+	buf, err := remoteSchemaGetter.Get(urlStr,
+		getter.WithMaxResponseBodySize(l.remaining),
+		getter.WithTimeout(timeout),
+		getter.WithTransport(remoteSchemaTransport),
+	)
+	if err != nil {
+		if l.total > 0 && time.Now().After(l.deadline) {
+			return nil, fmt.Errorf("remote $ref downloads took longer than %s: %w", l.total, err)
+		}
+		return nil, err
+	}
+	l.remaining -= uint64(buf.Len())
+	return jsonschema.UnmarshalJSON(buf)
 }
 
 // ValidateAgainstSchema checks that values does not violate the structure laid out in schema
@@ -137,16 +210,25 @@ func ValidateAgainstSingleSchema(values common.Values, schemaJSON []byte) (reter
 	}
 	slog.Debug("unmarshalled JSON schema", "schema", schemaJSON)
 
-	// Configure compiler with loaders for different URL schemes. External $ref
-	// resolution (file/http/https) is intentionally denied: resolving schema documents
-	// referenced by untrusted charts enabled SSRF, memory-exhaustion, and arbitrary
-	// local file reads. The chart's own schema is supplied in-memory via AddResource
-	// below, so denying these schemes does not affect same-document ($ref "#/...")
-	// resolution.
+	// Configure compiler with loaders for different URL schemes. File $ref
+	// targets are denied so charts can't read local files. The chart's own schema
+	// is added in memory below, so "#/..." refs still work.
+	var remote jsonschema.URLLoader = deniedURLLoader{}
+	if limit := MaxRemoteSchemaSize; limit > 0 && MaxRemoteSchemaRefs > 0 {
+		total := RemoteSchemaTotalTimeout
+		remote = &httpGetterLoader{
+			limit:     limit,
+			remaining: limit,
+			maxRefs:   MaxRemoteSchemaRefs,
+			timeout:   RemoteSchemaTimeout,
+			total:     total,
+			deadline:  time.Now().Add(total),
+		}
+	}
 	loader := jsonschema.SchemeURLLoader{
 		"file":  deniedURLLoader{},
-		"http":  deniedURLLoader{},
-		"https": deniedURLLoader{},
+		"http":  remote,
+		"https": remote,
 		"urn":   urnLoader{},
 	}
 
