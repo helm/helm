@@ -470,6 +470,21 @@ func TestCoalesceTables(t *testing.T) {
 	assert.Equal(t, "black", dst2["hole"].(string), "Expected hole string, got %v", dst2["boat"])
 }
 
+func TestCoalesceTables_DoesNotMutateSource(t *testing.T) {
+	dst := map[string]any{"hole": nil}
+	src := map[string]any{
+		"hole":  "black",
+		"other": "value",
+	}
+
+	got := CoalesceTables(dst, src)
+
+	assert.NotContains(t, got, "hole", "a nil in dst should remove the source key")
+	assert.Equal(t, "value", got["other"])
+	assert.Equal(t, map[string]any{"hole": "black", "other": "value"}, src,
+		"coalescing must not mutate the source values")
+}
+
 func TestMergeTables(t *testing.T) {
 	dst := map[string]any{
 		"name": "Ishmael",
@@ -824,4 +839,28 @@ func TestCoalesceValuesSubchartNilCleanedWhenUserPartiallyOverrides(t *testing.T
 
 	_, ok = keyMapping["password"]
 	is.False(ok, "Expected keyMapping.password (nil from chart defaults) to be removed even when user partially overrides the map")
+}
+
+func TestCoalesceTables_DoesNotAddAbsentKeysToSource(t *testing.T) {
+	dst := map[string]any{"hole": nil, "kept": 1}
+	src := map[string]any{"kept": 2}
+
+	got := CoalesceTables(dst, src)
+
+	assert.Equal(t, map[string]any{"hole": nil, "kept": 1}, got, "a nil destination key is authoritative and survives")
+	assert.Equal(t, map[string]any{"kept": 2}, src, "a destination key absent from the source must not be added to it")
+}
+
+func TestMergeTables_KeepsNilDestinationWithoutWarning(t *testing.T) {
+	var warnings []string
+	dst := map[string]any{"table": nil}
+	src := map[string]any{"table": map[string]any{"nested": "value"}}
+
+	got := coalesceTablesFullKey(func(format string, v ...any) {
+		warnings = append(warnings, format)
+	}, dst, src, "", true)
+
+	assert.Equal(t, map[string]any{"table": nil}, got, "merging keeps the nil destination")
+	assert.Empty(t, warnings, "a nil destination is authoritative, so the table shape is not a conflict")
+	assert.Equal(t, map[string]any{"table": map[string]any{"nested": "value"}}, src, "merging must not mutate the source")
 }
