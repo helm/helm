@@ -369,6 +369,7 @@ func TestRollback_FailureMarksReleaseFailed(t *testing.T) {
 		hookEvent       release.HookEvent
 		watchErr        error
 		waitErr         error
+		updateErr       error
 		buildErr        error
 		wantErr         string
 		wantDescription string
@@ -392,6 +393,12 @@ func TestRollback_FailureMarksReleaseFailed(t *testing.T) {
 			buildErr:        errors.New("build failed"),
 			wantErr:         "build failed",
 			wantDescription: `Rollback "rollback-fail" failed: unable to build kubernetes objects from current release manifest: build failed`,
+		},
+		{
+			name:            "update fails",
+			updateErr:       errors.New("update failed"),
+			wantErr:         "update failed",
+			wantDescription: `Rollback "rollback-fail" failed: update failed`,
 		},
 		{
 			// The wait failure path records its own status, which must be kept.
@@ -427,6 +434,7 @@ func TestRollback_FailureMarksReleaseFailed(t *testing.T) {
 			failer := rollAction.cfg.KubeClient.(*kubefake.FailingKubeClient)
 			failer.WatchUntilReadyError = tt.watchErr
 			failer.WaitError = tt.waitErr
+			failer.UpdateError = tt.updateErr
 			failer.BuildError = tt.buildErr
 
 			rollAction.Version = 1
