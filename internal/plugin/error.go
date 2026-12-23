@@ -15,6 +15,8 @@ limitations under the License.
 
 package plugin
 
+import "fmt"
+
 // InvokeExecError is returned when a plugin invocation returns a non-zero status/exit code
 // - subprocess plugin: child process exit code
 // - extism plugin: wasm function return code
@@ -25,5 +27,19 @@ type InvokeExecError struct {
 
 // Error implements the error interface
 func (e *InvokeExecError) Error() string {
-	return e.Err.Error()
+	if e == nil {
+		return "<nil>"
+	}
+	if e.Err != nil {
+		return e.Err.Error()
+	}
+	return fmt.Sprintf("plugin exited with error (exit code %d)", e.ExitCode)
+}
+
+// Unwrap returns the underlying error.
+func (e *InvokeExecError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
 }
