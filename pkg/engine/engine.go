@@ -236,8 +236,12 @@ func tplFun(parent *template.Template, includedNames map[string]int, strict bool
 	}
 }
 
-// initFunMap creates the Engine's FuncMap and adds context-specific functions.
 func (e Engine) initFunMap(ctx context.Context, t *template.Template) {
+	t.Funcs(e.templateFunctions(ctx, t))
+}
+
+// templateFunctions builds the function map for the current rendering context.
+func (e Engine) templateFunctions(ctx context.Context, t *template.Template) template.FuncMap {
 	funcMap := funcMap()
 	includedNames := make(map[string]int)
 
@@ -294,7 +298,7 @@ func (e Engine) initFunMap(ctx context.Context, t *template.Template) {
 	// Set custom template funcs
 	maps.Copy(funcMap, e.CustomTemplateFuncs)
 
-	t.Funcs(funcMap)
+	return funcMap
 }
 
 // render takes a map of templates/values and renders them.
