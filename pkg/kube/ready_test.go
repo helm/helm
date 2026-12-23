@@ -24,8 +24,8 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
-	apiextv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
-	apiextv1beta1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1beta1"
+	apiextv1 "k8s.io/apiextensions-api/pkg/apis/apiextensions/v1"
+	apiextv1beta1 "k8s.io/apiextensions-api/pkg/apis/apiextensions/v1beta1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -1316,7 +1316,7 @@ func newDaemonSet(name string, maxUnavailable, numberReady, desiredNumberSchedul
 			UpdateStrategy: appsv1.DaemonSetUpdateStrategy{
 				Type: appsv1.RollingUpdateDaemonSetStrategyType,
 				RollingUpdate: &appsv1.RollingUpdateDaemonSet{
-					MaxUnavailable: func() *intstr.IntOrString { i := intstr.FromInt(maxUnavailable); return &i }(),
+					MaxUnavailable: func() *intstr.IntOrString { i := intstr.FromInt32(int32(maxUnavailable)); return &i }(),
 				},
 			},
 			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"name": name}},
@@ -1396,8 +1396,8 @@ func newDeployment(name string, replicas, maxSurge, maxUnavailable int, generati
 			Strategy: appsv1.DeploymentStrategy{
 				Type: appsv1.RollingUpdateDeploymentStrategyType,
 				RollingUpdate: &appsv1.RollingUpdateDeployment{
-					MaxUnavailable: func() *intstr.IntOrString { i := intstr.FromInt(maxUnavailable); return &i }(),
-					MaxSurge:       func() *intstr.IntOrString { i := intstr.FromInt(maxSurge); return &i }(),
+					MaxUnavailable: func() *intstr.IntOrString { i := intstr.FromInt32(int32(maxUnavailable)); return &i }(),
+					MaxSurge:       func() *intstr.IntOrString { i := intstr.FromInt32(int32(maxSurge)); return &i }(),
 				},
 			},
 			Replicas: intToInt32(replicas),
