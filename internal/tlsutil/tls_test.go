@@ -80,3 +80,14 @@ func TestNewTLSConfig(t *testing.T) {
 		require.Nil(t, cfg.RootCAs, "mismatch tls RootCAs, expecting nil")
 	}
 }
+
+func TestNewTLSConfigPartialCertKeyPair(t *testing.T) {
+	certFile := testfile(t, testCertFile)
+	keyFile := testfile(t, testKeyFile)
+
+	_, err := NewTLSConfig(WithCertKeyPairFiles(certFile, ""))
+	require.ErrorContains(t, err, "certFile and keyFile must be provided together")
+
+	_, err = NewTLSConfig(WithCertKeyPairFiles("", keyFile))
+	require.ErrorContains(t, err, "certFile and keyFile must be provided together")
+}
