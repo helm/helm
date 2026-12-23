@@ -25,7 +25,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	chart "helm.sh/helm/v4/pkg/chart/v2"
 	"helm.sh/helm/v4/pkg/cli/output"
+	"helm.sh/helm/v4/pkg/cmd/search"
+	"helm.sh/helm/v4/pkg/repo/v1"
 )
 
 func TestSearchRepositoriesCmd(t *testing.T) {
@@ -160,4 +163,63 @@ generated: "2026-01-01T00:00:00Z"
 	require.NoError(t, o.run(&out, []string{"widget"}))
 	assert.Contains(t, out.String(), "2.0.0")
 	assert.NotContains(t, out.String(), "1.0.0")
+}
+
+func TestApplyConstraintPicksHighestMatchingVersion(t *testing.T) {
+	tests := []struct {
+		name     string
+		opts     searchRepoOptions
+		versions []string
+		want     []string
+	}{
+		{
+			name:     "highest version outside the constraint",
+			opts:     searchRepoOptions{version: "^1.0.0"},
+			versions: []string{"2.0.0", "1.0.0", "1.5.0"},
+			want:     []string{"1.5.0"},
+		},
+		{
+			name:     "highest version is a pre-release",
+			versions: []string{"2.0.0-alpha.1", "1.0.0", "1.5.0"},
+			want:     []string{"1.5.0"},
+		},
+		{
+			name:     "highest version is a pre-release with devel",
+			opts:     searchRepoOptions{devel: true},
+			versions: []string{"1.0.0", "2.0.0-alpha.1", "1.5.0"},
+			want:     []string{"2.0.0-alpha.1"},
+		},
+		{
+			name:     "no version matches",
+			opts:     searchRepoOptions{version: "^3.0.0"},
+			versions: []string{"2.0.0", "1.0.0"},
+		},
+		{
+			name:     "all matching versions keep their order",
+			opts:     searchRepoOptions{version: "^1.0.0", versions: true},
+			versions: []string{"2.0.0", "1.0.0", "1.5.0"},
+			want:     []string{"1.0.0", "1.5.0"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var res []*search.Result
+			for _, v := range tt.versions {
+				res = append(res, &search.Result{
+					Name:  "testing/demo",
+					Chart: &repo.ChartVersion{Metadata: &chart.Metadata{Name: "demo", Version: v}},
+				})
+			}
+
+			tt.opts.setupSearchedVersion()
+			got, err := tt.opts.applyConstraint(res)
+			require.NoError(t, err)
+
+			var versions []string
+			for _, r := range got {
+				versions = append(versions, r.Chart.Version)
+			}
+			assert.Equal(t, tt.want, versions)
+		})
+	}
 }
