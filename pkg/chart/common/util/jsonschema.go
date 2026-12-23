@@ -19,6 +19,7 @@ package util
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -74,7 +75,7 @@ func (deniedURLLoader) Load(urlStr string) (any, error) {
 }
 
 // MaxRemoteSchemaSize is the most bytes remote $ref downloads may use per
-// schema file. 0 turns off remote $ref.
+// schema file. It counts response bodies, not headers. 0 turns off remote $ref.
 var MaxRemoteSchemaSize uint64 = 10 * 1024 * 1024 // 10 MiB
 
 // MaxRemoteSchemaRefs is the most remote $ref documents per schema file.
@@ -90,15 +91,18 @@ var RemoteSchemaTimeout = 15 * time.Second
 var RemoteSchemaTotalTimeout = RemoteSchemaTimeout * time.Duration(MaxRemoteSchemaRefs)
 
 // remoteSchemaTransport is shared so connections are reused. At most 16 idle
-// connections stay open, each for up to 30s. It also accepts gzip answers, and
-// the size limit counts the unpacked bytes.
+// connections stay open, each for up to 30s. The empty TLS config keeps it on
+// HTTP/1.1, where the idle limit applies. Like the getter's own transport, it
+// does not ask for gzip, so the size limit counts the bytes downloaded. Response
+// headers are limited to 64 KiB.
 var remoteSchemaTransport = &http.Transport{
-	Proxy:           http.ProxyFromEnvironment,
-	MaxIdleConns:    16,
-	IdleConnTimeout: 30 * time.Second,
+	Proxy:                  http.ProxyFromEnvironment,
+	TLSClientConfig:        &tls.Config{},
+	DisableCompression:     true,
+	MaxIdleConns:           16,
+	IdleConnTimeout:        30 * time.Second,
+	MaxResponseHeaderBytes: 64 << 10,
 }
-
-var remoteSchemaGetter = &getter.HTTPGetter{}
 
 // httpGetterLoader downloads remote $ref targets for one schema file within
 // the limits above.
@@ -131,7 +135,7 @@ func (l *httpGetterLoader) Load(urlStr string) (any, error) {
 			timeout = timeLeft
 		}
 	}
-	buf, err := remoteSchemaGetter.Get(urlStr,
+	buf, err := (&getter.HTTPGetter{}).Get(urlStr,
 		getter.WithMaxResponseBodySize(l.remaining),
 		getter.WithTimeout(timeout),
 		getter.WithTransport(remoteSchemaTransport),

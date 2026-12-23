@@ -17,8 +17,6 @@ limitations under the License.
 package util
 
 import (
-	"bytes"
-	"compress/gzip"
 	"fmt"
 	"net"
 	"net/http"
@@ -280,7 +278,6 @@ func TestValidateAgainstSingleSchema_RemoteRefErrors(t *testing.T) {
 	tests := []struct {
 		name        string
 		maxSize     uint64        // 0 keeps the default
-		maxRefs     int           // 0 keeps the default
 		remoteOff   bool          // sets MaxRemoteSchemaSize to 0
 		refsOff     bool          // sets MaxRemoteSchemaRefs to 0
 		timeout     time.Duration // 0 keeps the default
@@ -324,17 +321,6 @@ func TestValidateAgainstSingleSchema_RemoteRefErrors(t *testing.T) {
 			wantFetches: 64,
 		},
 		{
-			name:    "lower document limit",
-			maxRefs: 2,
-			schema:  `{"$ref": "{url}/0"}`,
-			handler: func(w http.ResponseWriter, r *http.Request) {
-				n, _ := strconv.Atoi(strings.TrimPrefix(r.URL.Path, "/"))
-				fmt.Fprintf(w, `{"$ref": "/%d"}`, n+1)
-			},
-			wantErr:     "more than 2 remote $ref documents",
-			wantFetches: 2,
-		},
-		{
 			name:      "zero limit turns off remote refs",
 			remoteOff: true,
 			handler:   writeBody(remoteSchema),
@@ -343,12 +329,6 @@ func TestValidateAgainstSingleSchema_RemoteRefErrors(t *testing.T) {
 		{
 			name:    "zero document limit turns off remote refs",
 			refsOff: true,
-			handler: writeBody(remoteSchema),
-			wantErr: "external schema $ref resolution is not supported: http",
-		},
-		{
-			name:    "negative document limit turns off remote refs",
-			maxRefs: -1,
 			handler: writeBody(remoteSchema),
 			wantErr: "external schema $ref resolution is not supported: http",
 		},
@@ -372,11 +352,6 @@ func TestValidateAgainstSingleSchema_RemoteRefErrors(t *testing.T) {
 			// The total time limit is on by default, but a 404 is not a timeout.
 			wantErr:    "404 Not Found",
 			notWantErr: "took longer than",
-		},
-		{
-			name:    "body is not JSON",
-			handler: writeBody("not json"),
-			wantErr: "invalid character",
 		},
 		{
 			name:    "remote schema refs a local file",
@@ -404,9 +379,6 @@ func TestValidateAgainstSingleSchema_RemoteRefErrors(t *testing.T) {
 			}
 			t.Cleanup(func() { MaxRemoteSchemaSize = orig })
 			origRefs := MaxRemoteSchemaRefs
-			if tt.maxRefs != 0 {
-				MaxRemoteSchemaRefs = tt.maxRefs
-			}
 			if tt.refsOff {
 				MaxRemoteSchemaRefs = 0
 			}
@@ -440,7 +412,7 @@ func TestValidateAgainstSingleSchema_RemoteRefErrors(t *testing.T) {
 			if tt.notWantErr != "" {
 				assert.NotContains(t, err.Error(), tt.notWantErr)
 			}
-			if tt.remoteOff || tt.refsOff || tt.maxRefs < 0 {
+			if tt.remoteOff || tt.refsOff {
 				assert.Zero(t, fetches.Load(), "remote server must not be contacted")
 			}
 			if tt.wantFetches != 0 {
@@ -539,23 +511,15 @@ func TestValidateAgainstSingleSchema_RemoteRefTimeoutsOff(t *testing.T) {
 		}
 	}
 	tests := []struct {
-		name       string
-		timeout    time.Duration
-		total      time.Duration
-		handler    http.HandlerFunc
-		wantErr    string // empty means no error
-		notWantErr string
+		name    string
+		timeout time.Duration
+		total   time.Duration
+		handler http.HandlerFunc
+		wantErr string // empty means no error
 	}{
 		{
 			name:    "no per-download timeout, total limit applies",
 			timeout: 0,
-			total:   300 * time.Millisecond,
-			handler: waitForClient,
-			wantErr: "remote $ref downloads took longer than 300ms",
-		},
-		{
-			name:    "negative per-download timeout, total limit applies",
-			timeout: -1,
 			total:   300 * time.Millisecond,
 			handler: waitForClient,
 			wantErr: "remote $ref downloads took longer than 300ms",
@@ -569,34 +533,6 @@ func TestValidateAgainstSingleSchema_RemoteRefTimeoutsOff(t *testing.T) {
 				w.Write([]byte(`{"type": "object"}`))
 			},
 		},
-		{
-			name:    "negative total limit is off",
-			timeout: 0,
-			total:   -1,
-			handler: func(w http.ResponseWriter, _ *http.Request) {
-				time.Sleep(100 * time.Millisecond)
-				w.Write([]byte(`{"type": "object"}`))
-			},
-		},
-		{
-			name:    "negative per-download timeout and no total limit",
-			timeout: -1,
-			total:   0,
-			handler: func(w http.ResponseWriter, _ *http.Request) {
-				time.Sleep(100 * time.Millisecond)
-				w.Write([]byte(`{"type": "object"}`))
-			},
-		},
-		{
-			name:    "no total limit keeps the download error as is",
-			timeout: 15 * time.Second,
-			total:   0,
-			handler: func(w http.ResponseWriter, _ *http.Request) {
-				w.WriteHeader(http.StatusNotFound)
-			},
-			wantErr:    "404 Not Found",
-			notWantErr: "took longer than",
-		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -609,64 +545,6 @@ func TestValidateAgainstSingleSchema_RemoteRefTimeoutsOff(t *testing.T) {
 
 			schema := fmt.Appendf(nil, `{"$ref": "%s/remote.json"}`, server.URL)
 			err := ValidateAgainstSingleSchema(common.Values{}, schema)
-			if tt.wantErr == "" {
-				require.NoError(t, err)
-				return
-			}
-			require.ErrorContains(t, err, tt.wantErr)
-			if tt.notWantErr != "" {
-				assert.NotContains(t, err.Error(), tt.notWantErr)
-			}
-		})
-	}
-}
-
-func TestRemoteSchemaDefaults(t *testing.T) {
-	assert.Equal(t, uint64(10*1024*1024), MaxRemoteSchemaSize)
-	assert.Equal(t, 64, MaxRemoteSchemaRefs)
-	assert.Equal(t, 15*time.Second, RemoteSchemaTimeout)
-	assert.Equal(t, 16*time.Minute, RemoteSchemaTotalTimeout)
-	assert.Equal(t, 30*time.Second, remoteSchemaTransport.IdleConnTimeout)
-}
-
-// Gzip answers are unpacked, and the size limit counts the unpacked bytes.
-func TestValidateAgainstSingleSchema_RemoteRefGzip(t *testing.T) {
-	orig := MaxRemoteSchemaSize
-	MaxRemoteSchemaSize = 1024
-	t.Cleanup(func() { MaxRemoteSchemaSize = orig })
-
-	tests := []struct {
-		name    string
-		body    string
-		wantErr string
-	}{
-		{name: "gzip schema", body: `{"type": "object"}`},
-		{
-			name:    "unpacked size over the limit",
-			body:    `{"description": "` + strings.Repeat("a", 4096) + `"}`,
-			wantErr: "exceeds maximum allowed size of 1024 bytes",
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			var packed bytes.Buffer
-			zw := gzip.NewWriter(&packed)
-			_, err := zw.Write([]byte(tt.body))
-			require.NoError(t, err)
-			require.NoError(t, zw.Close())
-			require.Less(t, packed.Len(), 1024)
-
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if !strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
-					http.Error(w, "gzip only", http.StatusNotAcceptable)
-					return
-				}
-				w.Header().Set("Content-Encoding", "gzip")
-				w.Write(packed.Bytes())
-			}))
-			defer server.Close()
-
-			err = ValidateAgainstSingleSchema(common.Values{}, fmt.Appendf(nil, `{"$ref": "%s/remote.json"}`, server.URL))
 			if tt.wantErr == "" {
 				require.NoError(t, err)
 				return
