@@ -215,9 +215,10 @@ func envFloat32Or(name string, def float32) float32 {
 }
 
 func envCSV(name string) (ls []string) {
-	trimmed := strings.Trim(os.Getenv(name), ", ")
-	if trimmed != "" {
-		ls = strings.Split(trimmed, ",")
+	for v := range strings.SplitSeq(os.Getenv(name), ",") {
+		if v = strings.TrimSpace(v); v != "" {
+			ls = append(ls, v)
+		}
 	}
 	return ls
 }
