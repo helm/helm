@@ -18,9 +18,14 @@ package cmd
 
 import (
 	"bytes"
+	"encoding/pem"
+	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -138,4 +143,84 @@ func TestRootCmdLogger(t *testing.T) {
 	l2 := slog.Default()
 
 	assert.Equal(t, l2.Handler(), l1.Handler(), "expected actionConfig logger to be the slog default logger")
+}
+
+func TestNewRegistryClient(t *testing.T) {
+	prevRegistryConfig := settings.RegistryConfig
+	settings.RegistryConfig = filepath.Join(t.TempDir(), "config.json")
+	t.Cleanup(func() { settings.RegistryConfig = prevRegistryConfig })
+
+	t.Run("partial cert/key pair fails instead of skipping TLS config", func(t *testing.T) {
+		certPath := filepath.Join(t.TempDir(), "cert.pem")
+		require.NoError(t, os.WriteFile(certPath, []byte("cert"), 0o600))
+
+		_, err := newRegistryClient(io.Discard, certPath, "", "", false, false, nil, false, "", "")
+		require.ErrorContains(t, err, "can't create TLS config for client")
+		require.ErrorContains(t, err, "unable to read key file")
+
+		_, err = newRegistryClient(io.Discard, "", certPath, "", false, false, nil, false, "", "")
+		require.ErrorContains(t, err, "can't create TLS config for client")
+		require.ErrorContains(t, err, "unable to read cert file")
+	})
+
+	tagsHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v2/mychart/tags/list" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"name":"mychart","tags":["1.0.0"]}`)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	})
+
+	writeTestCAFile := func(t *testing.T, srv *httptest.Server) string {
+		t.Helper()
+		caPath := filepath.Join(t.TempDir(), "ca.pem")
+		caPEM := pem.EncodeToMemory(&pem.Block{
+			Type:  "CERTIFICATE",
+			Bytes: srv.Certificate().Raw,
+		})
+		require.NoError(t, os.WriteFile(caPath, caPEM, 0o600))
+		return caPath
+	}
+
+	t.Run("plainHTTP is respected when insecureSkipTLSVerify is set", func(t *testing.T) {
+		srv := httptest.NewServer(tagsHandler)
+		t.Cleanup(srv.Close)
+
+		rc, err := newRegistryClient(io.Discard, "", "", "", true, true, nil, false, "", "")
+		require.NoError(t, err)
+
+		tags, err := rc.Tags(strings.TrimPrefix(srv.URL, "http://") + "/mychart")
+		require.NoError(t, err)
+		assert.Equal(t, []string{"1.0.0"}, tags)
+	})
+
+	t.Run("plainHTTP is respected when CA file is set", func(t *testing.T) {
+		httpSrv := httptest.NewServer(tagsHandler)
+		t.Cleanup(httpSrv.Close)
+
+		tlsSrv := httptest.NewTLSServer(tagsHandler)
+		t.Cleanup(tlsSrv.Close)
+		caPath := writeTestCAFile(t, tlsSrv)
+
+		rc, err := newRegistryClient(io.Discard, "", "", caPath, false, true, nil, false, "", "")
+		require.NoError(t, err)
+
+		tags, err := rc.Tags(strings.TrimPrefix(httpSrv.URL, "http://") + "/mychart")
+		require.NoError(t, err)
+		assert.Equal(t, []string{"1.0.0"}, tags)
+	})
+
+	t.Run("TLS branch without plainHTTP uses CA file for HTTPS", func(t *testing.T) {
+		tlsSrv := httptest.NewTLSServer(tagsHandler)
+		t.Cleanup(tlsSrv.Close)
+		caPath := writeTestCAFile(t, tlsSrv)
+
+		rc, err := newRegistryClient(io.Discard, "", "", caPath, false, false, nil, false, "", "")
+		require.NoError(t, err)
+
+		tags, err := rc.Tags(strings.TrimPrefix(tlsSrv.URL, "https://") + "/mychart")
+		require.NoError(t, err)
+		assert.Equal(t, []string{"1.0.0"}, tags)
+	})
 }
