@@ -17,6 +17,7 @@ limitations under the License.
 package action
 
 import (
+	"errors"
 	"path"
 	"regexp"
 
@@ -147,6 +148,12 @@ func NewList(cfg *Configuration) *List {
 
 // Run executes the list command, returning a set of matches.
 func (l *List) Run() ([]ri.Releaser, error) {
+	if l.Offset < 0 {
+		return nil, errors.New("offset must not be negative")
+	}
+	if l.Limit < 0 {
+		return nil, errors.New("limit must not be negative")
+	}
 	if err := l.cfg.KubeClient.IsReachable(); err != nil {
 		return nil, err
 	}
