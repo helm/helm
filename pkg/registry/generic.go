@@ -18,6 +18,7 @@ package registry
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"slices"
@@ -54,6 +55,9 @@ type GenericPullOptions struct {
 	SkipMediaTypes []string
 	// Custom PreCopy function for filtering
 	PreCopy func(context.Context, ocispec.Descriptor) error
+	// MaxBytes caps the declared size of any single descriptor copied into
+	// memory. A value <= 0 means no limit.
+	MaxBytes int64
 }
 
 // GenericPullResult contains the result of a generic pull operation
@@ -129,6 +133,10 @@ func (c *GenericClient) PullGeneric(ref string, options GenericPullOptions) (*Ge
 				if i := sort.SearchStrings(allowedMediaTypes, mediaType); i >= len(allowedMediaTypes) || allowedMediaTypes[i] != mediaType {
 					return oras.SkipNode
 				}
+			}
+
+			if options.MaxBytes > 0 && desc.Size > options.MaxBytes {
+				return fmt.Errorf("descriptor %s of size %d bytes exceeds maximum allowed size of %d bytes", desc.Digest, desc.Size, options.MaxBytes)
 			}
 
 			mu.Lock()

@@ -495,6 +495,28 @@ func testPush(suite *TestRegistry) {
 		result.Prov.Digest)
 }
 
+func testPullMaxBytes(suite *TestRegistry) {
+	// Reuse the chart that testPush uploaded under its good ref.
+	chartData, err := os.ReadFile("../downloader/testdata/local-subchart-0.1.0.tgz")
+	suite.Require().NoError(err, "no error loading test chart")
+	meta, err := extractChartMeta(chartData)
+	suite.Require().NoError(err, "no error extracting chart meta")
+	ref := fmt.Sprintf("%s/testrepo/%s:%s", suite.DockerRegistryHost, meta.Name, meta.Version)
+
+	// A cap below the content stops the pull before any blob is read into memory.
+	_, err = suite.RegistryClient.Pull(ref, PullOptWithMaxBytes(10))
+	suite.Require().Error(err, "error pulling a chart larger than the max pull size")
+	suite.Require().Contains(err.Error(), "exceeds maximum allowed size")
+
+	// A generous cap leaves ordinary pulls working.
+	_, err = suite.RegistryClient.Pull(ref, PullOptWithMaxBytes(50*1024*1024))
+	suite.Require().NoError(err, "no error pulling a chart within the max pull size")
+
+	// The option is additive: a pull with no cap is unchanged.
+	_, err = suite.RegistryClient.Pull(ref)
+	suite.Require().NoError(err, "no error pulling a chart with no max pull size")
+}
+
 func testPull(suite *TestRegistry) {
 	// bad/missing ref
 	ref := suite.DockerRegistryHost + "/testrepo/no-existy:1.2.3"
