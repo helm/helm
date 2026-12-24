@@ -33,6 +33,12 @@ func TestPath(t *testing.T) {
 			source:         "https://github.com/jkroepke/helm-secrets",
 			helmPluginsDir: "/helm/data/plugins",
 			expectPath:     "/helm/data/plugins/helm-secrets",
+		}, {
+			// HELM_PLUGINS is a list; install into the leftmost directory so the
+			// plugin is discoverable on the next load.
+			source:         "https://github.com/jkroepke/helm-secrets",
+			helmPluginsDir: "/home/user/.local/share/helm/plugins:/nfs/apps/kubernetes/helm/plugins",
+			expectPath:     "/home/user/.local/share/helm/plugins/helm-secrets",
 		},
 	}
 

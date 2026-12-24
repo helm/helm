@@ -37,9 +37,20 @@ func newBase(source string) base {
 }
 
 // Path is where the plugin will be installed.
+//
+// PluginsDirectory (HELM_PLUGINS) may hold a list of directories separated by
+// the OS path list separator (e.g. "/a:/b"). Plugins are loaded from every
+// directory in that list, but a newly installed plugin must go into a single
+// directory -- the leftmost one -- so it is discoverable on the next load.
+// Using the raw, unsplit string as a path installs into a non-existent,
+// unsearchable literal path such as "/a:/b/helm-secrets".
 func (b *base) Path() string {
 	if b.Source == "" {
 		return ""
 	}
-	return filepath.Join(b.PluginsDirectory, filepath.Base(b.Source))
+	dirs := filepath.SplitList(b.PluginsDirectory)
+	if len(dirs) == 0 {
+		return ""
+	}
+	return filepath.Join(dirs[0], filepath.Base(b.Source))
 }
