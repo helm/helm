@@ -337,8 +337,16 @@ func TestParseSet(t *testing.T) {
 			err: true,
 		},
 		{
-			str:    "noval[0]",
-			expect: map[string]any{"noval": []any{}},
+			str: "noval[0]",
+			err: true,
+		},
+		{
+			str: "noval[0][1]",
+			err: true,
+		},
+		{
+			str: "nested.noval[3]",
+			err: true,
 		},
 		{
 			str:    "noval[0]=",
@@ -617,6 +625,12 @@ func TestParseJSON(t *testing.T) {
 				},
 			},
 			err: false,
+		},
+		{ // closed list index without a value
+			input:  "a[1]",
+			got:    map[string]any{},
+			expect: nil,
+			err:    true,
 		},
 		{ // syntax error
 			input:  "outer.inner1={\"a\":\"1\",\"b\":2,\"c\":[1,2,3]},outer.inner3=[\"new value 1\",\"new value 2\"],outer.inner4={\"aa\":\"1\",\"bb\":2,\"cc\":[1,2,3]},outer.inner5={\"A\":\"1\",\"B\":2,\"C\":[1,2,3]}]",
