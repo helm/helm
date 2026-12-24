@@ -462,6 +462,11 @@ func (t *parser) val() ([]rune, error) {
 
 func (t *parser) valList() ([]any, error) {
 	r, _, e := t.sc.ReadRune()
+	if e == io.EOF {
+		// A trailing '=' is an empty scalar. Let the value reader handle it
+		// just as it would before a comma (in particular, for --set-file).
+		return nil, ErrNotList
+	}
 	if e != nil {
 		return []any{}, e
 	}
