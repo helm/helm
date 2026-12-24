@@ -18,16 +18,20 @@ package repo
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"helm.sh/helm/v4/internal/fileutil"
 	"helm.sh/helm/v4/pkg/getter"
@@ -40,6 +44,7 @@ type Entry struct {
 	URL                   string `json:"url"`
 	Username              string `json:"username"`
 	Password              string `json:"password"`
+	PasswordCommand       string `json:"password_command,omitempty"`
 	CertFile              string `json:"certFile"`
 	KeyFile               string `json:"keyFile"`
 	CAFile                string `json:"caFile"`
@@ -59,6 +64,52 @@ type Entry struct {
 //
 // Also see MaxIndexEntries for the limit on the number of entries in the index.
 var MaxIndexGetSize uint64 = 100 * 1024 * 1024 // 100 MiB
+
+const (
+	defaultPasswordCommandTimeout   = 30 * time.Second
+	defaultPasswordCommandWaitDelay = 2 * time.Second
+)
+
+// GetPassword returns the entry's password.
+// If Password is set, it is returned directly.
+// If Password is empty and PasswordCommand is set, the command is executed
+// with a timeout derived from ctx and its standard output (trimmed of trailing
+// newlines) is returned.
+func (e *Entry) GetPassword(ctx context.Context) (string, error) {
+	if e == nil {
+		return "", nil
+	}
+	if e.Password != "" {
+		return e.Password, nil
+	}
+	if e.PasswordCommand == "" {
+		return "", nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	cmdCtx, cancel := context.WithTimeout(ctx, defaultPasswordCommandTimeout)
+	defer cancel()
+
+	cmd := newPasswordCommand(cmdCtx, e.PasswordCommand, defaultPasswordCommandWaitDelay)
+
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
+
+	if err := cmd.Run(); err != nil {
+		if cmdCtx.Err() != nil {
+			return "", fmt.Errorf("password command failed: %w", cmdCtx.Err())
+		}
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			return "", fmt.Errorf("password command failed with exit code %d", exitErr.ExitCode())
+		}
+		return "", fmt.Errorf("password command failed: %w", err)
+	}
+
+	return strings.TrimRight(stdout.String(), "\r\n"), nil
+}
 
 // ChartRepository represents a chart repository
 type ChartRepository struct {
@@ -95,11 +146,16 @@ func (r *ChartRepository) DownloadIndexFile() (string, error) {
 		return "", err
 	}
 
+	password, err := r.Config.GetPassword(context.Background())
+	if err != nil {
+		return "", err
+	}
+
 	resp, err := r.Client.Get(indexURL,
 		getter.WithURL(r.Config.URL),
 		getter.WithInsecureSkipVerifyTLS(r.Config.InsecureSkipTLSVerify),
 		getter.WithTLSClientConfig(r.Config.CertFile, r.Config.KeyFile, r.Config.CAFile),
-		getter.WithBasicAuth(r.Config.Username, r.Config.Password),
+		getter.WithBasicAuth(r.Config.Username, password),
 		getter.WithPassCredentialsAll(r.Config.PassCredentialsAll),
 		getter.WithMaxResponseBodySize(MaxIndexGetSize),
 	)
