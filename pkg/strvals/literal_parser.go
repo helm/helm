@@ -151,6 +151,9 @@ func (t *literalParser) key(data map[string]any, nestedNameLevel int) (reterr er
 
 			// now we need to get the value after the ]
 			list, err = t.listItem(list, i, nestedNameLevel)
+			if errors.Is(err, io.EOF) {
+				return fmt.Errorf("key %q has no value", kk)
+			}
 			set(data, kk, list)
 			return err
 		}
