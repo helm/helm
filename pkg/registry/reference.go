@@ -19,11 +19,11 @@ package registry
 import (
 	"strings"
 
-	"oras.land/oras-go/v2/registry"
+	"github.com/oras-project/oras-go/v3/registry/remote/properties"
 )
 
 type reference struct {
-	orasReference registry.Reference
+	orasReference properties.Reference
 	Registry      string
 	Repository    string
 	Tag           string
@@ -57,21 +57,27 @@ func newReference(raw string) (result reference, err error) {
 			// Replace any plus (+) signs with known underscore (_) conversion
 			newTag := strings.ReplaceAll(tag, "+", "_")
 			raw = strings.ReplaceAll(raw, tag, newTag)
+		} else {
+			// The reference parser rejects a dangling tag delimiter, so drop
+			// the empty tag (e.g. "repo:") to keep accepting it.
+			raw = strings.TrimSuffix(raw, ":")
 		}
 	}
 
-	result.orasReference, err = registry.ParseReference(raw)
+	result.orasReference, err = properties.NewReference(raw)
 	if err != nil {
 		return result, err
 	}
 	result.Registry = result.orasReference.Registry
 	result.Repository = result.orasReference.Repository
-	result.Tag = result.orasReference.Reference
+	result.Tag = result.orasReference.Tag
 	return result, nil
 }
 
 func (r *reference) String() string {
-	if r.Tag == "" {
+	// oras-go v3 rejects an empty digest after "@", so a reference with
+	// neither a tag nor a digest is returned without the delimiter.
+	if r.Tag == "" && r.Digest != "" {
 		return r.orasReference.String() + "@" + r.Digest
 	}
 	return r.orasReference.String()
@@ -81,7 +87,7 @@ func (r *reference) String() string {
 // optional oci:// prefix) and returns just the registry component -- the
 // host, with a port only where the reference carries one. This is exactly
 // what remote.NewRepository derives from a reference and what
-// auth.StaticCredential compares against, so callers that need to scope
+// credentials.StaticCredentialFunc compares against, so callers that need to scope
 // ad-hoc credentials to the registry named in a reference should derive the
 // host this way rather than slicing the raw string themselves.
 func GetRegistryHost(ref string) (string, error) {
