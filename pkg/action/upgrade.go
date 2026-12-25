@@ -130,7 +130,8 @@ type Upgrade struct {
 	// Get missing dependencies
 	DependencyUpdate bool
 	// Lock to control raceconditions when the process receives a SIGTERM
-	Lock sync.Mutex
+	Lock     sync.Mutex
+	reported bool
 	// Enable DNS lookups when rendering templates
 	EnableDNS bool
 	// TakeOwnership will skip the check for helm annotations and adopt all existing resources.
@@ -409,8 +410,11 @@ func (u *Upgrade) performUpgrade(ctx context.Context, originalRelease, upgradedR
 	if err := u.cfg.Releases.Create(upgradedRelease); err != nil {
 		return nil, err
 	}
-	rChan := make(chan resultMessage)
-	ctxChan := make(chan resultMessage)
+	u.Lock.Lock()
+	u.reported = false
+	u.Lock.Unlock()
+	rChan := make(chan resultMessage, 1)
+	ctxChan := make(chan resultMessage, 1)
 	doneChan := make(chan any)
 	defer close(doneChan)
 	go u.releasingUpgrade(rChan, upgradedRelease, current, target, originalRelease, serverSideApply)
@@ -429,11 +433,15 @@ func (u *Upgrade) performUpgrade(ctx context.Context, originalRelease, upgradedR
 // The rollback will be trigger by the function failRelease
 func (u *Upgrade) reportToPerformUpgrade(c chan<- resultMessage, rel *release.Release, created kube.ResourceList, err error) {
 	u.Lock.Lock()
+	defer u.Lock.Unlock()
+	if u.reported {
+		return
+	}
+	u.reported = true
 	if err != nil {
 		rel, err = u.failRelease(rel, created, err)
 	}
 	c <- resultMessage{r: rel, e: err}
-	u.Lock.Unlock()
 }
 
 // Setup listener for SIGINT and SIGTERM
