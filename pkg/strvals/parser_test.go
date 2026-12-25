@@ -27,6 +27,32 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
+func TestTrailingEscape(t *testing.T) {
+	for _, input := range []string{`path=dir\`, `path[0]=dir\`, `path=\`} {
+		t.Run(input, func(t *testing.T) {
+			_, err := Parse(input)
+			assert.ErrorContains(t, err, "unterminated escape sequence")
+
+			_, err = ParseString(input)
+			assert.ErrorContains(t, err, "unterminated escape sequence")
+
+			_, err = ParseFile(input, func(path []rune) (any, error) {
+				t.Errorf("unexpected read of %q", string(path))
+				return nil, nil
+			})
+			assert.ErrorContains(t, err, "unterminated escape sequence")
+		})
+	}
+
+	got, err := Parse(`path=dir\\`)
+	require.NoError(t, err)
+	assert.Equal(t, `dir\`, got["path"])
+
+	got, err = ParseLiteral(`path=dir\`)
+	require.NoError(t, err)
+	assert.Equal(t, `dir\`, got["path"])
+}
+
 func TestSetIndex(t *testing.T) {
 	tests := []struct {
 		name    string
