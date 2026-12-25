@@ -523,6 +523,39 @@ func TestInstallReleaseIncorrectTemplate_DryRun(t *testing.T) {
 	is.ErrorContains(err, expectedErr)
 }
 
+func TestInstallRelease_ClientSideValidationOnlyWithClientSideApply(t *testing.T) {
+	tests := []struct {
+		name                       string
+		serverSideApply            bool
+		expectClientSideValidation bool
+	}{
+		{name: "server-side apply", serverSideApply: true, expectClientSideValidation: false},
+		{name: "client-side apply", serverSideApply: false, expectClientSideValidation: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			instAction := installAction(t)
+			kubeClient := &validationRecordingKubeClient{FailingKubeClient: &kubefake.FailingKubeClient{Out: io.Discard}}
+			instAction.cfg.KubeClient = kubeClient
+			instAction.ServerSideApply = tt.serverSideApply
+			instAction.CreateNamespace = true
+
+			resi, err := instAction.Run(buildChart(), map[string]any{})
+			require.NoError(t, err)
+			res, err := releaserToV1Release(resi)
+			require.NoError(t, err)
+
+			var expectedValidatedManifests []string
+			if tt.expectClientSideValidation {
+				namespaceManifest := "apiVersion: v1\nkind: Namespace\nmetadata:\n  labels:\n    name: spaced\n  name: spaced\nspec: {}\nstatus: {}\n"
+				expectedValidatedManifests = []string{res.Manifest, namespaceManifest, manifestWithHook}
+			}
+			assert.Equal(t, expectedValidatedManifests, kubeClient.validatedManifests)
+		})
+	}
+}
+
 func TestInstallRelease_NoHooks(t *testing.T) {
 	is := assert.New(t)
 	req := require.New(t)
