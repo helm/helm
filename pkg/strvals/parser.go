@@ -508,6 +508,9 @@ func runesUntil(in io.RuneReader, stop map[rune]bool) ([]rune, rune, error) {
 			return v, r, nil
 		case r == '\\':
 			next, _, e := in.ReadRune()
+			if errors.Is(e, io.EOF) {
+				return v, next, errors.New("unterminated escape sequence")
+			}
 			if e != nil {
 				return v, next, e
 			}
