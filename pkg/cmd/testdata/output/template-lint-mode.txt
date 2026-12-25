@@ -1,0 +1,10 @@
+---
+# Source: lint-mode/templates/configmap.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: demo
+data:
+  required: ""
+  failed: ""
+  lookup: "{}"
