@@ -18,10 +18,15 @@ package util
 
 import (
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -230,26 +235,347 @@ func TestHTTPURLLoader_Load(t *testing.T) {
 	})
 }
 
-// A remote http/https $ref must not be fetched: it fails closed and the remote
-// server is never contacted (guards against SSRF and remote-fetch DoS).
-func TestValidateAgainstSingleSchema_RemoteRefDenied(t *testing.T) {
-	var hits int
+// A remote http/https $ref is downloaded and its schema is applied to the values.
+func TestValidateAgainstSingleSchema_RemoteRef(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		hits++
-		w.WriteHeader(http.StatusOK)
-		w.Write([]byte(`{"type": "object"}`))
+		w.Write([]byte(`{"type": "object", "properties": {"name": {"type": "string"}}}`))
 	}))
 	defer server.Close()
 
 	schema := fmt.Appendf(nil,
-		`{"$schema":"https://json-schema.org/draft-07/schema#","$ref":"%s/evil.json"}`,
+		`{"$schema":"https://json-schema.org/draft-07/schema#","$ref":"%s/remote.json"}`,
 		server.URL,
 	)
 
-	err := ValidateAgainstSingleSchema(common.Values{"any": "value"}, schema)
-	require.Error(t, err, "expected remote $ref resolution to be denied")
-	require.ErrorContains(t, err, "external schema $ref resolution is not supported")
-	assert.Equal(t, 0, hits, "remote server must not be contacted")
+	tests := []struct {
+		name    string
+		values  common.Values
+		wantErr string
+	}{
+		{name: "valid values", values: common.Values{"name": "helm"}},
+		{name: "invalid values", values: common.Values{"name": 1}, wantErr: "got number, want string"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := ValidateAgainstSingleSchema(tt.values, schema)
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tt.wantErr)
+		})
+	}
+}
+
+// A remote http/https $ref fails when the download breaks a limit or the
+// server sends a bad answer.
+func TestValidateAgainstSingleSchema_RemoteRefErrors(t *testing.T) {
+	const remoteSchema = `{"type": "object", "properties": {"name": {"type": "string"}}}`
+	writeBody := func(body string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte(body)) }
+	}
+
+	tests := []struct {
+		name        string
+		maxSize     uint64        // 0 keeps the default
+		remoteOff   bool          // sets MaxRemoteSchemaSize to 0
+		refsOff     bool          // sets MaxRemoteSchemaRefs to 0
+		timeout     time.Duration // 0 keeps the default
+		tls         bool
+		schema      string // {url} is replaced with the server URL
+		handler     http.HandlerFunc
+		wantErr     string
+		notWantErr  string
+		wantFetches int32 // 0 skips the check
+	}{
+		{
+			name:    "body larger than limit",
+			maxSize: 16,
+			handler: writeBody(remoteSchema),
+			wantErr: "exceeds maximum allowed size of 16 bytes",
+		},
+		{
+			name:    "refs together larger than limit",
+			maxSize: uint64(len(remoteSchema)) + 10,
+			schema:  `{"properties": {"a": {"$ref": "{url}/a.json"}, "b": {"$ref": "{url}/b.json"}}}`,
+			handler: writeBody(remoteSchema),
+			wantErr: "exceeds maximum allowed size of 10 bytes",
+		},
+		{
+			name:        "no budget left for the next ref",
+			maxSize:     uint64(len(remoteSchema)),
+			schema:      `{"properties": {"a": {"$ref": "{url}/a.json"}, "b": {"$ref": "{url}/b.json"}}}`,
+			handler:     writeBody(remoteSchema),
+			wantErr:     fmt.Sprintf("exceed the total size limit of %d bytes", len(remoteSchema)),
+			wantFetches: 1,
+		},
+		{
+			name:    "endless chain of refs",
+			maxSize: 4096,
+			schema:  `{"$ref": "{url}/0"}`,
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				n, _ := strconv.Atoi(strings.TrimPrefix(r.URL.Path, "/"))
+				fmt.Fprintf(w, `{"$ref": "/%d"}`, n+1)
+			},
+			wantErr:     "more than 64 remote $ref documents",
+			wantFetches: 64,
+		},
+		{
+			name:      "zero limit turns off remote refs",
+			remoteOff: true,
+			handler:   writeBody(remoteSchema),
+			wantErr:   "external schema $ref resolution is not supported: http",
+		},
+		{
+			name:    "zero document limit turns off remote refs",
+			refsOff: true,
+			handler: writeBody(remoteSchema),
+			wantErr: "external schema $ref resolution is not supported: http",
+		},
+		{
+			name:    "download takes too long",
+			timeout: 200 * time.Millisecond,
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				select {
+				case <-r.Context().Done():
+				case <-time.After(10 * time.Second):
+				}
+				w.Write([]byte(remoteSchema))
+			},
+			wantErr: "Client.Timeout exceeded",
+		},
+		{
+			name: "non-200 status",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusNotFound)
+			},
+			// The total time limit is on by default, but a 404 is not a timeout.
+			wantErr:    "404 Not Found",
+			notWantErr: "took longer than",
+		},
+		{
+			name:    "remote schema refs a local file",
+			handler: writeBody(`{"$ref": "file:///etc/hosts"}`),
+			wantErr: "external schema $ref resolution is not supported: file:///etc/hosts",
+		},
+		{
+			// The getter does not trust the test certificate. This proves https
+			// goes to the getter and is not denied.
+			name:       "https uses the getter",
+			tls:        true,
+			handler:    writeBody(remoteSchema),
+			wantErr:    "certificate",
+			notWantErr: "not supported",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			orig := MaxRemoteSchemaSize
+			if tt.maxSize != 0 {
+				MaxRemoteSchemaSize = tt.maxSize
+			}
+			if tt.remoteOff {
+				MaxRemoteSchemaSize = 0
+			}
+			t.Cleanup(func() { MaxRemoteSchemaSize = orig })
+			origRefs := MaxRemoteSchemaRefs
+			if tt.refsOff {
+				MaxRemoteSchemaRefs = 0
+			}
+			t.Cleanup(func() { MaxRemoteSchemaRefs = origRefs })
+			if tt.timeout != 0 {
+				origTimeout := RemoteSchemaTimeout
+				RemoteSchemaTimeout = tt.timeout
+				t.Cleanup(func() { RemoteSchemaTimeout = origTimeout })
+			}
+
+			var fetches atomic.Int32
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				fetches.Add(1)
+				tt.handler(w, r)
+			})
+			server := httptest.NewServer(handler)
+			if tt.tls {
+				server.Close()
+				server = httptest.NewTLSServer(handler)
+			}
+			defer server.Close()
+
+			schema := tt.schema
+			if schema == "" {
+				schema = `{"$ref": "{url}/remote.json"}`
+			}
+			schema = strings.ReplaceAll(schema, "{url}", server.URL)
+
+			err := ValidateAgainstSingleSchema(common.Values{"name": "helm"}, []byte(schema))
+			require.ErrorContains(t, err, tt.wantErr)
+			if tt.notWantErr != "" {
+				assert.NotContains(t, err.Error(), tt.notWantErr)
+			}
+			if tt.remoteOff || tt.refsOff {
+				assert.Zero(t, fetches.Load(), "remote server must not be contacted")
+			}
+			if tt.wantFetches != 0 {
+				assert.Equal(t, tt.wantFetches, fetches.Load())
+			}
+		})
+	}
+}
+
+// Repeated validations share one transport, so they reuse the same connection.
+// Each run also gets its own size budget, so later runs do not fail.
+func TestValidateAgainstSingleSchema_RemoteRefRepeated(t *testing.T) {
+	const body = `{"type": "object"}`
+	orig := MaxRemoteSchemaSize
+	MaxRemoteSchemaSize = uint64(len(body)) + 1
+	t.Cleanup(func() { MaxRemoteSchemaSize = orig })
+
+	var newConns atomic.Int32
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Write([]byte(body))
+	}))
+	server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			newConns.Add(1)
+		}
+	}
+	server.Start()
+	defer server.Close()
+
+	schema := fmt.Appendf(nil, `{"$ref": "%s/remote.json"}`, server.URL)
+	for range 2 {
+		require.NoError(t, ValidateAgainstSingleSchema(common.Values{}, schema))
+	}
+	assert.Equal(t, int32(1), newConns.Load())
+}
+
+// The total time limit covers all downloads of one schema file. Each answer
+// takes 250ms and the limit is 400ms. The second download gets only the time
+// that is left.
+func TestValidateAgainstSingleSchema_RemoteRefTotalTimeout(t *testing.T) {
+	orig := RemoteSchemaTotalTimeout
+	RemoteSchemaTotalTimeout = 400 * time.Millisecond
+	t.Cleanup(func() { RemoteSchemaTotalTimeout = orig })
+
+	var fetches atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fetches.Add(1)
+		select {
+		case <-r.Context().Done():
+			return
+		case <-time.After(250 * time.Millisecond):
+		}
+		n, _ := strconv.Atoi(strings.TrimPrefix(r.URL.Path, "/"))
+		fmt.Fprintf(w, `{"$ref": "/%d"}`, n+1)
+	}))
+	defer server.Close()
+
+	schema := fmt.Appendf(nil, `{"$ref": "%s/0"}`, server.URL)
+	start := time.Now()
+	err := ValidateAgainstSingleSchema(common.Values{}, schema)
+	elapsed := time.Since(start)
+	require.ErrorContains(t, err, "remote $ref downloads took longer than 400ms")
+	// Only two downloads can start within 400ms, and the validation must not
+	// stop before the limit.
+	assert.LessOrEqual(t, fetches.Load(), int32(2))
+	assert.GreaterOrEqual(t, elapsed, 400*time.Millisecond)
+}
+
+// A loader whose total time is used up fails without contacting the server.
+func TestHTTPGetterLoader_DeadlinePassed(t *testing.T) {
+	var fetches atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fetches.Add(1)
+		w.Write([]byte(`{"type": "object"}`))
+	}))
+	defer server.Close()
+
+	l := &httpGetterLoader{
+		limit: 100, remaining: 100, maxRefs: 1,
+		total: time.Second, deadline: time.Now().Add(-time.Second),
+	}
+	_, err := l.Load(server.URL + "/x")
+	require.ErrorContains(t, err, "took longer than 1s")
+	assert.Zero(t, fetches.Load(), "remote server must not be contacted")
+}
+
+// Each time limit can be turned off with 0 or less. The total limit still
+// applies when the per-download timeout is off.
+func TestValidateAgainstSingleSchema_RemoteRefTimeoutsOff(t *testing.T) {
+	// waitForClient answers only after the client gives up. The 10s cap turns a
+	// broken time limit into a test failure instead of a hang.
+	waitForClient := func(_ http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(10 * time.Second):
+		}
+	}
+	tests := []struct {
+		name    string
+		timeout time.Duration
+		total   time.Duration
+		handler http.HandlerFunc
+		wantErr string // empty means no error
+	}{
+		{
+			name:    "no per-download timeout, total limit applies",
+			timeout: 0,
+			total:   300 * time.Millisecond,
+			handler: waitForClient,
+			wantErr: "remote $ref downloads took longer than 300ms",
+		},
+		{
+			name:    "no time limits",
+			timeout: 0,
+			total:   0,
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				time.Sleep(100 * time.Millisecond)
+				w.Write([]byte(`{"type": "object"}`))
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			origTimeout, origTotal := RemoteSchemaTimeout, RemoteSchemaTotalTimeout
+			t.Cleanup(func() { RemoteSchemaTimeout, RemoteSchemaTotalTimeout = origTimeout, origTotal })
+			RemoteSchemaTimeout, RemoteSchemaTotalTimeout = tt.timeout, tt.total
+
+			server := httptest.NewServer(tt.handler)
+			defer server.Close()
+
+			schema := fmt.Appendf(nil, `{"$ref": "%s/remote.json"}`, server.URL)
+			err := ValidateAgainstSingleSchema(common.Values{}, schema)
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tt.wantErr)
+		})
+	}
+}
+
+// At most 16 idle connections stay open. With 20 hosts, the transport closes
+// the extra ones after validation.
+func TestValidateAgainstSingleSchema_RemoteRefIdleConnLimit(t *testing.T) {
+	var closed atomic.Int32
+	var props []string
+	for i := range 20 {
+		server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Write([]byte(`{"type": "string"}`))
+		}))
+		server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+			if state == http.StateClosed {
+				closed.Add(1)
+			}
+		}
+		server.Start()
+		defer server.Close()
+		props = append(props, fmt.Sprintf(`"p%d": {"$ref": "%s/remote.json"}`, i, server.URL))
+	}
+
+	schema := []byte(`{"properties": {` + strings.Join(props, ",") + `}}`)
+	require.NoError(t, ValidateAgainstSingleSchema(common.Values{}, schema))
+	assert.Eventually(t, func() bool { return closed.Load() >= 4 }, 2*time.Second, 10*time.Millisecond)
 }
 
 // A file:// $ref must not be resolved: it fails closed without reading local files
