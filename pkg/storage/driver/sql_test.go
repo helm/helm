@@ -519,6 +519,128 @@ func TestSqlDelete(t *testing.T) {
 	assert.Equalf(t, rel, deletedRelease, "Expected release {%v}, got {%v}", rel, deletedRelease)
 }
 
+func TestSqlCreateCommitError(t *testing.T) {
+	key := testKey("smug-pigeon", 1)
+	rel := releaseStub("smug-pigeon", 1, "default", common.StatusDeployed)
+	rel.Labels = nil
+	commitErr := errors.New("connection reset by peer")
+
+	sqlDriver, mock := newTestFixtureSQL(t)
+	mock.ExpectBegin()
+	mock.
+		ExpectExec(regexp.QuoteMeta("INSERT INTO " + sqlReleaseTableName)).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit().WillReturnError(commitErr)
+
+	require.ErrorIs(t, sqlDriver.Create(key, rel), commitErr)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// TestSqlDeleteErrors checks that a delete which cannot complete reports the
+// error and leaves the release in place. In particular, every failure before
+// the commit has to end in a rollback: a commit would persist a partial delete,
+// and doing neither would leak the transaction's connection.
+func TestSqlDeleteErrors(t *testing.T) {
+	const namespace = "default"
+	key := testKey("smug-pigeon", 1)
+	rel := releaseStub("smug-pigeon", 1, namespace, common.StatusDeployed)
+	body, err := encodeRelease(rel)
+	require.NoError(t, err)
+	dbErr := errors.New("database unavailable")
+
+	expectSelect := func(mock sqlmock.Sqlmock) *sqlmock.ExpectedQuery {
+		return mock.
+			ExpectQuery(regexp.QuoteMeta(fmt.Sprintf("SELECT %s FROM %s", sqlReleaseTableBodyColumn, sqlReleaseTableName))).
+			WithArgs(key, namespace)
+	}
+	expectDelete := func(mock sqlmock.Sqlmock, table string) *sqlmock.ExpectedExec {
+		return mock.
+			ExpectExec(regexp.QuoteMeta("DELETE FROM "+table)).
+			WithArgs(key, namespace)
+	}
+	expectSelectLabels := func(mock sqlmock.Sqlmock) *sqlmock.ExpectedQuery {
+		return mock.
+			ExpectQuery(regexp.QuoteMeta(fmt.Sprintf("SELECT %s, %s FROM %s", sqlCustomLabelsTableKeyColumn, sqlCustomLabelsTableValueColumn, sqlCustomLabelsTableName))).
+			WithArgs(key, namespace)
+	}
+	bodyRow := func() *sqlmock.Rows {
+		return sqlmock.NewRows([]string{sqlReleaseTableBodyColumn}).AddRow(body)
+	}
+	noLabels := func() *sqlmock.Rows {
+		return sqlmock.NewRows([]string{sqlCustomLabelsTableKeyColumn, sqlCustomLabelsTableValueColumn})
+	}
+	deleted := sqlmock.NewResult(0, 1)
+
+	tests := []struct {
+		name    string
+		expect  func(mock sqlmock.Sqlmock)
+		wantErr error
+	}{
+		{
+			name: "release not found",
+			expect: func(mock sqlmock.Sqlmock) {
+				expectSelect(mock).WillReturnRows(sqlmock.NewRows([]string{sqlReleaseTableBodyColumn}))
+				mock.ExpectRollback()
+			},
+			wantErr: ErrReleaseNotFound,
+		},
+		{
+			name: "deleting the release fails",
+			expect: func(mock sqlmock.Sqlmock) {
+				expectSelect(mock).WillReturnRows(bodyRow())
+				expectDelete(mock, sqlReleaseTableName).WillReturnError(dbErr)
+				mock.ExpectRollback()
+			},
+			wantErr: dbErr,
+		},
+		{
+			name: "reading the custom labels fails",
+			expect: func(mock sqlmock.Sqlmock) {
+				expectSelect(mock).WillReturnRows(bodyRow())
+				expectDelete(mock, sqlReleaseTableName).WillReturnResult(deleted)
+				expectSelectLabels(mock).WillReturnError(dbErr)
+				mock.ExpectRollback()
+			},
+			wantErr: dbErr,
+		},
+		{
+			name: "deleting the custom labels fails",
+			expect: func(mock sqlmock.Sqlmock) {
+				expectSelect(mock).WillReturnRows(bodyRow())
+				expectDelete(mock, sqlReleaseTableName).WillReturnResult(deleted)
+				expectSelectLabels(mock).WillReturnRows(noLabels())
+				expectDelete(mock, sqlCustomLabelsTableName).WillReturnError(dbErr)
+				mock.ExpectRollback()
+			},
+			wantErr: dbErr,
+		},
+		{
+			name: "commit fails",
+			expect: func(mock sqlmock.Sqlmock) {
+				expectSelect(mock).WillReturnRows(bodyRow())
+				expectDelete(mock, sqlReleaseTableName).WillReturnResult(deleted)
+				expectSelectLabels(mock).WillReturnRows(noLabels())
+				expectDelete(mock, sqlCustomLabelsTableName).WillReturnResult(deleted)
+				mock.ExpectCommit().WillReturnError(dbErr)
+			},
+			wantErr: dbErr,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sqlDriver, mock := newTestFixtureSQL(t)
+			mock.ExpectBegin()
+			tt.expect(mock)
+
+			deletedRelease, err := sqlDriver.Delete(key)
+			require.ErrorIs(t, err, tt.wantErr)
+			assert.Nil(t, deletedRelease)
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
+
 func mockGetReleaseCustomLabels(mock sqlmock.Sqlmock, key, namespace string, labels map[string]string) {
 	query := fmt.Sprintf(
 		regexp.QuoteMeta("SELECT %s, %s FROM %s WHERE %s = $1 AND %s = $2"),
