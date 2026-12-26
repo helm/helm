@@ -16,11 +16,20 @@ limitations under the License.
 package getter
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/opencontainers/go-digest"
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -98,4 +107,91 @@ func TestOCIHTTPTransportReuse(t *testing.T) {
 	transport2 := g.transport
 
 	require.Equal(t, transport2, transport1, "Expected default transport to be reused")
+}
+
+func TestOCIGetterGetPluginReferences(t *testing.T) {
+	layerBytes := []byte("fake-plugin-tarball")
+	layerSum := sha256.Sum256(layerBytes)
+	layerDigest := digest.Digest("sha256:" + hex.EncodeToString(layerSum[:]))
+
+	configBytes := []byte(`{}`)
+	configSum := sha256.Sum256(configBytes)
+	configDigest := digest.Digest("sha256:" + hex.EncodeToString(configSum[:]))
+
+	manifest := ocispec.Manifest{
+		MediaType:    ocispec.MediaTypeImageManifest,
+		ArtifactType: registry.PluginArtifactType,
+		Config: ocispec.Descriptor{
+			MediaType: ocispec.MediaTypeEmptyJSON,
+			Digest:    configDigest,
+			Size:      int64(len(configBytes)),
+		},
+		Layers: []ocispec.Descriptor{
+			{
+				MediaType: "application/vnd.oci.image.layer.v1.tar+gzip",
+				Digest:    layerDigest,
+				Size:      int64(len(layerBytes)),
+				Annotations: map[string]string{
+					ocispec.AnnotationTitle: "myplugin-1.0.0.tgz",
+				},
+			},
+		},
+	}
+	manifest.SchemaVersion = 2
+	manifestBytes, err := json.Marshal(manifest)
+	require.NoError(t, err)
+	manifestSum := sha256.Sum256(manifestBytes)
+	manifestDigest := "sha256:" + hex.EncodeToString(manifestSum[:])
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/v2/user/myplugin/manifests/"):
+			w.Header().Set("Content-Type", ocispec.MediaTypeImageManifest)
+			w.Header().Set("Docker-Content-Digest", manifestDigest)
+			w.Header().Set("Content-Length", fmt.Sprintf("%d", len(manifestBytes)))
+			if r.Method != http.MethodHead {
+				_, _ = w.Write(manifestBytes)
+			}
+		case r.URL.Path == "/v2/user/myplugin/blobs/"+layerDigest.String():
+			w.Header().Set("Content-Type", "application/vnd.oci.image.layer.v1.tar+gzip")
+			w.Header().Set("Docker-Content-Digest", layerDigest.String())
+			w.Header().Set("Content-Length", fmt.Sprintf("%d", len(layerBytes)))
+			if r.Method != http.MethodHead {
+				_, _ = w.Write(layerBytes)
+			}
+		case r.URL.Path == "/v2/user/myplugin/blobs/"+configDigest.String():
+			w.Header().Set("Content-Type", ocispec.MediaTypeEmptyJSON)
+			w.Header().Set("Docker-Content-Digest", configDigest.String())
+			w.Header().Set("Content-Length", fmt.Sprintf("%d", len(configBytes)))
+			if r.Method != http.MethodHead {
+				_, _ = w.Write(configBytes)
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	u, err := url.Parse(srv.URL)
+	require.NoError(t, err)
+
+	tests := []struct {
+		name string
+		ref  string
+	}{
+		{name: "tag only", ref: fmt.Sprintf("oci://%s/user/myplugin:v1.0.0", u.Host)},
+		{name: "digest only", ref: fmt.Sprintf("oci://%s/user/myplugin@%s", u.Host, manifestDigest)},
+		{name: "tag and digest", ref: fmt.Sprintf("oci://%s/user/myplugin:v1.0.0@%s", u.Host, manifestDigest)},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			g, err := NewOCIGetter(WithArtifactType("plugin"), WithPlainHTTP(true))
+			require.NoError(t, err)
+
+			buf, err := g.Get(tc.ref)
+			require.NoError(t, err)
+			assert.Equal(t, layerBytes, buf.Bytes())
+		})
+	}
 }
