@@ -205,7 +205,9 @@ func (t *parser) key(data map[string]any, nestedNameLevel int) (reterr error) {
 
 			// Now we need to get the value after the ].
 			list, err = t.listItem(list, i, nestedNameLevel)
-			set(data, kk, list)
+			if err == nil || errors.Is(err, io.EOF) {
+				set(data, kk, list)
+			}
 			return err
 		case last == '=':
 			if t.isjsonval {
@@ -251,8 +253,11 @@ func (t *parser) key(data map[string]any, nestedNameLevel int) (reterr error) {
 					return e
 				}
 				v, e := t.reader(rs)
+				if e != nil {
+					return e
+				}
 				set(data, string(k), v)
-				return e
+				return nil
 			default:
 				return e
 			}
@@ -412,12 +417,8 @@ func (t *parser) listItem(list []any, i, nestedNameLevel int) ([]any, error) {
 		// We have a nested object. Send to t.key
 		inner := map[string]any{}
 		if len(list) > i {
-			var ok bool
-			inner, ok = list[i].(map[string]any)
-			if !ok {
-				// We have indices out of order. Initialize empty value.
-				list[i] = map[string]any{}
-				inner = list[i].(map[string]any)
+			if existing, ok := list[i].(map[string]any); ok {
+				inner = existing
 			}
 		}
 
