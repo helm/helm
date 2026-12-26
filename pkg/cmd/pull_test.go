@@ -40,7 +40,8 @@ func TestPullCmd(t *testing.T) {
 
 	ociSrv, err := repotest.NewOCIServer(t, srv.Root())
 	require.NoError(t, err)
-	ociSrv.Run(t)
+	ociResult := ociSrv.RunWithReturn(t)
+	ociDigest := ociResult.PushedChart.Manifest.Digest
 
 	require.NoError(t, srv.LinkIndices())
 
@@ -59,6 +60,7 @@ func TestPullCmd(t *testing.T) {
 		failExpect   string
 		expectFile   string
 		expectDir    bool
+		expectAbsent string
 		expectVerify bool
 		expectSha    string
 	}{
@@ -184,10 +186,11 @@ func TestPullCmd(t *testing.T) {
 			wantErrorMsg: fmt.Sprintf("failed to untar: a file or directory with the name %s already exists", filepath.Join(srv.Root(), "ocitest2", "oci-dependent-chart")),
 		},
 		{
-			name:       "Fetch OCI Chart with tag and untar",
-			args:       fmt.Sprintf("oci://%s/u/ocitestuser/oci-dependent-chart:0.1.0 --untar --untardir ocitest-tag", ociSrv.RegistryURL),
-			expectFile: "./ocitest-tag/oci-dependent-chart",
-			expectDir:  true,
+			name:         "Fetch OCI Chart with tag and untar",
+			args:         fmt.Sprintf("oci://%s/u/ocitestuser/oci-dependent-chart:0.1.0 --untar --untardir ocitest-tag", ociSrv.RegistryURL),
+			expectFile:   "./ocitest-tag/oci-dependent-chart",
+			expectDir:    true,
+			expectAbsent: "./ocitest-tag/oci-dependent-chart:0.1.0",
 		},
 		{
 			name:         "OCI Fetch with tag untar when dir with same name existed",
@@ -195,6 +198,20 @@ func TestPullCmd(t *testing.T) {
 			existDir:     "ocitest3/oci-dependent-chart",
 			wantError:    true,
 			wantErrorMsg: fmt.Sprintf("failed to untar: a file or directory with the name %s already exists", filepath.Join(srv.Root(), "ocitest3", "oci-dependent-chart")),
+		},
+		{
+			name:         "Fetch OCI Chart with digest and untar",
+			args:         fmt.Sprintf("oci://%s/u/ocitestuser/oci-dependent-chart@%s --untar --untardir ocitest-digest", ociSrv.RegistryURL, ociDigest),
+			expectFile:   "./ocitest-digest/oci-dependent-chart",
+			expectDir:    true,
+			expectAbsent: "./ocitest-digest/oci-dependent-chart@" + ociDigest,
+		},
+		{
+			name:         "OCI Fetch with digest untar when dir with same name existed",
+			args:         fmt.Sprintf("oci://%s/u/ocitestuser/oci-dependent-chart@%s --untar --untardir ocitest4", ociSrv.RegistryURL, ociDigest),
+			existDir:     "ocitest4/oci-dependent-chart",
+			wantError:    true,
+			wantErrorMsg: fmt.Sprintf("failed to untar: a file or directory with the name %s already exists", filepath.Join(srv.Root(), "ocitest4", "oci-dependent-chart")),
 		},
 		{
 			name:       "Fail fetching non-existent OCI chart",
@@ -266,6 +283,11 @@ func TestPullCmd(t *testing.T) {
 				fi, err := os.Stat(ef)
 				require.NoError(t, err, "%q: expected a file at %s.", tt.name, ef)
 				assert.Equal(t, tt.expectDir, fi.IsDir(), "%q: expected directory=%t, but it's not.", tt.name, tt.expectDir)
+
+				if tt.expectAbsent != "" {
+					assert.NoFileExists(t, filepath.Join(outdir, tt.expectAbsent))
+					assert.NoDirExists(t, filepath.Join(outdir, tt.expectAbsent))
+				}
 			}
 		})
 	}
