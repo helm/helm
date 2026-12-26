@@ -209,31 +209,12 @@ func (t *parser) key(data map[string]any, nestedNameLevel int) (reterr error) {
 			return err
 		case last == '=':
 			if t.isjsonval {
-				empval, err := t.emptyVal()
+				value, err := t.jsonValue()
 				if err != nil {
 					return err
 				}
-				if empval {
-					set(data, string(k), nil)
-					return nil
-				}
-				// parse jsonvals by using Go’s JSON standard library
-				// Decode is preferred to Unmarshal in order to parse just the json parts of the list key1=jsonval1,key2=jsonval2,...
-				// Since Decode has its own buffer that consumes more characters (from underlying t.sc) than the ones actually decoded,
-				// we invoke Decode on a separate reader built with a copy of what is left in t.sc. After Decode is executed, we
-				// discard in t.sc the chars of the decoded json value (the number of those characters is returned by InputOffset).
-				var jsonval any
-				dec := json.NewDecoder(strings.NewReader(t.sc.String()))
-				if err := dec.Decode(&jsonval); err != nil {
-					return err
-				}
-				set(data, string(k), jsonval)
-				if _, err = io.CopyN(io.Discard, t.sc, dec.InputOffset()); err != nil {
-					return err
-				}
-				// skip possible blanks and comma
-				_, err = t.emptyVal()
-				return err
+				set(data, string(k), value)
+				return nil
 			}
 			// End of key. Consume =, Get value.
 			// FIXME: Get value list first
@@ -342,32 +323,11 @@ func (t *parser) listItem(list []any, i, nestedNameLevel int) ([]any, error) {
 		return list, err
 	case last == '=':
 		if t.isjsonval {
-			empval, err := t.emptyVal()
+			value, err := t.jsonValue()
 			if err != nil {
 				return list, err
 			}
-			if empval {
-				return setIndex(list, i, nil)
-			}
-			// parse jsonvals by using Go’s JSON standard library
-			// Decode is preferred to Unmarshal in order to parse just the json parts of the list key1=jsonval1,key2=jsonval2,...
-			// Since Decode has its own buffer that consumes more characters (from underlying t.sc) than the ones actually decoded,
-			// we invoke Decode on a separate reader built with a copy of what is left in t.sc. After Decode is executed, we
-			// discard in t.sc the chars of the decoded json value (the number of those characters is returned by InputOffset).
-			var jsonval any
-			dec := json.NewDecoder(strings.NewReader(t.sc.String()))
-			if err := dec.Decode(&jsonval); err != nil {
-				return list, err
-			}
-			if list, err = setIndex(list, i, jsonval); err != nil {
-				return list, err
-			}
-			if _, err = io.CopyN(io.Discard, t.sc, dec.InputOffset()); err != nil {
-				return list, err
-			}
-			// skip possible blanks and comma
-			_, err = t.emptyVal()
-			return list, err
+			return setIndex(list, i, value)
 		}
 		vl, e := t.valList()
 		switch {
@@ -430,6 +390,25 @@ func (t *parser) listItem(list []any, i, nestedNameLevel int) ([]any, error) {
 	default:
 		return nil, fmt.Errorf("parse error: unexpected token %v", last)
 	}
+}
+
+func (t *parser) jsonValue() (any, error) {
+	empty, err := t.emptyVal()
+	if err != nil || empty {
+		return nil, err
+	}
+
+	// Decode may read ahead into the next assignment. Give it a separate
+	// cursor over the unread bytes and advance the buffer only by the
+	// number of bytes consumed by this value.
+	dec := json.NewDecoder(bytes.NewReader(t.sc.Bytes()))
+	var value any
+	if err := dec.Decode(&value); err != nil {
+		return nil, err
+	}
+	t.sc.Next(int(dec.InputOffset()))
+	_, err = t.emptyVal() // consume optional whitespace and comma
+	return value, err
 }
 
 // check for an empty value
