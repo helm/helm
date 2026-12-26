@@ -73,3 +73,36 @@ func TestNewReference(t *testing.T) {
 	require.NoError(t, err)
 	verify(t, actual, "registry.example.com", "the/repository", "", "sha256:c6841b3a895f1444a6738b5d04564a57e860ce42f8519c3be807fb6d9bee7888")
 }
+
+func TestGetRegistryHost(t *testing.T) {
+	tests := []struct {
+		name    string
+		ref     string
+		want    string
+		wantErr bool
+	}{
+		{name: "full oci reference", ref: "oci://registry.example.com/charts/mychart:1.0.0", want: "registry.example.com"},
+		{name: "oci repository path", ref: "oci://registry.example.com/charts", want: "registry.example.com"},
+		{name: "oci registry root with port", ref: "oci://127.0.0.1:1", want: "127.0.0.1:1"},
+		{name: "oci registry root with port and trailing slash", ref: "oci://127.0.0.1:1/", want: "127.0.0.1:1"},
+		{name: "oci registry root without port", ref: "oci://123456789012.dkr.ecr.us-east-1.amazonaws.com", want: "123456789012.dkr.ecr.us-east-1.amazonaws.com"},
+		{name: "oci registry root without port and trailing slash", ref: "oci://123456789012.dkr.ecr.us-east-1.amazonaws.com/", want: "123456789012.dkr.ecr.us-east-1.amazonaws.com"},
+		{name: "bare registry root", ref: "localhost:5000", want: "localhost:5000"},
+		{name: "empty reference", ref: "", wantErr: true},
+		{name: "oci scheme only", ref: "oci://", wantErr: true},
+		{name: "invalid host", ref: "oci://invalid host/", wantErr: true},
+		{name: "double trailing slash", ref: "oci://127.0.0.1:1//", wantErr: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := GetRegistryHost(tc.ref)
+			if tc.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}

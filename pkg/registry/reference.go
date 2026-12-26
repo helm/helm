@@ -86,10 +86,19 @@ func (r *reference) String() string {
 // host this way rather than slicing the raw string themselves.
 func GetRegistryHost(ref string) (string, error) {
 	parsed, err := newReference(ref)
-	if err != nil {
-		return "", err
+	if err == nil {
+		return parsed.Registry, nil
 	}
-	return parsed.Registry, nil
+	// Accept a bare registry root (with optional oci:// prefix and trailing slash),
+	// as used by "helm push <chart> oci://REGISTRY[/]".
+	raw := strings.TrimSuffix(strings.TrimPrefix(ref, OCIScheme+"://"), "/")
+	if raw != "" && !strings.Contains(raw, "/") {
+		rootRef := registry.Reference{Registry: raw}
+		if rootRef.ValidateRegistry() == nil {
+			return rootRef.Registry, nil
+		}
+	}
+	return "", err
 }
 
 // IsOCI determines whether a URL is to be treated as an OCI URL
