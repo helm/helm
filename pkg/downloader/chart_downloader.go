@@ -457,6 +457,9 @@ func (c *ChartDownloader) ResolveChartVersion(ref, version string) (string, *url
 		if r.Config.CertFile != "" || r.Config.KeyFile != "" || r.Config.CAFile != "" {
 			c.Options = append(c.Options, getter.WithTLSClientConfig(r.Config.CertFile, r.Config.KeyFile, r.Config.CAFile))
 		}
+		if r.Config.InsecureSkipTLSVerify {
+			c.Options = append(c.Options, getter.WithInsecureSkipVerifyTLS(true))
+		}
 		if r.Config.Username != "" && r.Config.Password != "" {
 			c.Options = append(c.Options,
 				getter.WithBasicAuth(r.Config.Username, r.Config.Password),
