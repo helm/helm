@@ -556,6 +556,15 @@ func TestParseJSON(t *testing.T) {
 		expect map[string]any
 		err    bool
 	}{
+		{
+			input: `name="東京,大阪",items[0]={"note":"café,茶"} ,items[1]=,tail=true`,
+			got:   map[string]any{},
+			expect: map[string]any{
+				"name":  "東京,大阪",
+				"items": []any{map[string]any{"note": "café,茶"}, nil},
+				"tail":  true,
+			},
+		},
 		{ // set json scalars values, and replace one existing key
 			input: "outer.inner1=\"1\",outer.inner3=3,outer.inner4=true,outer.inner5=\"true\"",
 			got: map[string]any{
@@ -702,6 +711,24 @@ func TestToYAML(t *testing.T) {
 	expect := "name: value"
 	if o != expect {
 		assert.Equal(t, expect, o)
+	}
+}
+
+func BenchmarkParseJSON(b *testing.B) {
+	for _, n := range []int{1, 64, 512} {
+		b.Run(strconv.Itoa(n), func(b *testing.B) {
+			pairs := make([]string, n)
+			for i := range pairs {
+				pairs[i] = fmt.Sprintf(`key%d={"label":"example","enabled":true}`, i)
+			}
+			input := strings.Join(pairs, ",")
+			b.ReportAllocs()
+			for b.Loop() {
+				if err := ParseJSON(input, map[string]any{}); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
 	}
 }
 
