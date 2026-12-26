@@ -33,6 +33,14 @@ func TestParseLiteral(t *testing.T) {
 		err    bool
 	}{
 		{
+			str:    "text=東京,emoji=🗺️\n{a,b}\\end",
+			expect: map[string]any{"text": "東京,emoji=🗺️\n{a,b}\\end"},
+		},
+		{
+			str:    "items[0]=a\xff\xfeb",
+			expect: map[string]any{"items": []any{"a\ufffd\ufffdb"}},
+		},
+		{
 			str: "name",
 			err: true,
 		},
@@ -447,6 +455,22 @@ func TestParseLiteralNestedLevels(t *testing.T) {
 				require.NoError(t, err, "Error serializing parsed value")
 
 				assert.YAMLEq(t, string(y1), string(y2), tt.str)
+			}
+		})
+	}
+}
+
+func BenchmarkParseLiteral(b *testing.B) {
+	for _, size := range []int{32, 4096, 65536} {
+		b.Run(fmt.Sprintf("%dB", size), func(b *testing.B) {
+			input := "config=" + strings.Repeat("a,b=", size/4)
+			b.ReportAllocs()
+			b.SetBytes(int64(size))
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				if _, err := ParseLiteral(input); err != nil {
+					b.Fatal(err)
+				}
 			}
 		})
 	}
