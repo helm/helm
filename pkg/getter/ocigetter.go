@@ -182,17 +182,9 @@ func (g *OCIGetter) getPlugin(client *registry.Client, ref string) (*bytes.Buffe
 
 	// Extract plugin name from the reference
 	// e.g., "ghcr.io/user/plugin-name:v1.0.0" -> "plugin-name"
-	parts := strings.Split(ref, "/")
-	if len(parts) < 2 {
-		return nil, fmt.Errorf("invalid OCI reference: %s", ref)
-	}
-	lastPart := parts[len(parts)-1]
-	pluginName := lastPart
-	if idx := strings.LastIndex(lastPart, ":"); idx > 0 {
-		pluginName = lastPart[:idx]
-	}
-	if idx := strings.LastIndex(lastPart, "@"); idx > 0 {
-		pluginName = lastPart[:idx]
+	pluginName, err := registry.GetPluginName(ref)
+	if err != nil {
+		return nil, err
 	}
 
 	var pullOpts []registry.PluginPullOption
