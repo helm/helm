@@ -1,5 +1,11 @@
 #!/usr/bin/env bash
 
+{
+# The rest of this script is one group in braces. bash reads a group up to its
+# closing brace before it runs any of it. Piped in from curl or wget, a download
+# that stops early is then a syntax error and nothing runs. Read line by line,
+# bash would run the part that arrived and exit 0 with Helm not installed.
+
 # Copyright The Helm Authors.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
@@ -348,3 +354,4 @@ if ! checkHelmInstalledVersion; then
 fi
 testVersion
 cleanup
+}
