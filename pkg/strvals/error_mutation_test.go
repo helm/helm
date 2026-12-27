@@ -33,6 +33,20 @@ func TestParseErrorsDoNotMutateDest(t *testing.T) {
 		assert.Equal(t, map[string]any{"secret": "original"}, dest)
 	})
 
+	t.Run("ParseInto keeps value when key ends with comma", func(t *testing.T) {
+		dest := map[string]any{"secret": "original"}
+		err := ParseInto("secret,", dest)
+		require.Error(t, err)
+		assert.Equal(t, map[string]any{"secret": "original"}, dest)
+	})
+
+	t.Run("ParseInto keeps nested value when key ends with comma", func(t *testing.T) {
+		dest := map[string]any{"a": map[string]any{"b": "original"}}
+		err := ParseInto("a.b,", dest)
+		require.Error(t, err)
+		assert.Equal(t, map[string]any{"a": map[string]any{"b": "original"}}, dest)
+	})
+
 	t.Run("ParseInto keeps list element on nested key error", func(t *testing.T) {
 		dest := map[string]any{"list": []any{"keep"}}
 		err := ParseInto("list[0].broken", dest)

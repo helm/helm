@@ -262,8 +262,7 @@ func (t *parser) key(data map[string]any, nestedNameLevel int) (reterr error) {
 				return e
 			}
 		case last == ',':
-			// No value given. Set the value to empty string. Return error.
-			set(data, string(k), "")
+			// No value given. Return error without touching dest.
 			return fmt.Errorf("key %q has no value (cannot end with ,)", string(k))
 		case last == '.':
 			// Check value name is within the maximum nested name level
