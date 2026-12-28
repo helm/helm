@@ -237,11 +237,10 @@ func TestSqlCreateAlreadyExists(t *testing.T) {
 	key := testKey(name, vers)
 	rel := releaseStub(name, vers, namespace, common.StatusDeployed)
 
-	sqlDriver, mock := newTestFixtureSQL(t)
 	body, _ := encodeRelease(rel)
 
 	insertQuery := fmt.Sprintf(
-		"INSERT INTO %s (%s,%s,%s,%s,%s,%s,%s,%s,%s) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+		"INSERT INTO %s (%s,%s,%s,%s,%s,%s,%s,%s,%s) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT (key,namespace) DO NOTHING",
 		sqlReleaseTableName,
 		sqlReleaseTableKeyColumn,
 		sqlReleaseTableTypeColumn,
@@ -254,36 +253,32 @@ func TestSqlCreateAlreadyExists(t *testing.T) {
 		sqlReleaseTableCreatedAtColumn,
 	)
 
-	// Insert fails (primary key already exists)
-	mock.ExpectBegin()
-	mock.
-		ExpectExec(regexp.QuoteMeta(insertQuery)).
-		WithArgs(key, sqlReleaseDefaultType, body, rel.Name, rel.Namespace, int(rel.Version), rel.Info.Status.String(), sqlReleaseDefaultOwner, recentUnixTimestamp()).
-		WillReturnError(errors.New("dialect dependent SQL error"))
-
-	selectQuery := fmt.Sprintf(
-		regexp.QuoteMeta("SELECT %s FROM %s WHERE %s = $1 AND %s = $2"),
-		sqlReleaseTableKeyColumn,
-		sqlReleaseTableName,
-		sqlReleaseTableKeyColumn,
-		sqlReleaseTableNamespaceColumn,
-	)
-
-	// Let's check that we do make sure the error is due to a release already existing
-	mock.
-		ExpectQuery(selectQuery).
-		WithArgs(key, namespace).
-		WillReturnRows(
-			mock.NewRows([]string{
-				sqlReleaseTableKeyColumn,
-			}).AddRow(
-				key,
-			),
-		).RowsWillBeClosed()
-	mock.ExpectRollback()
-
-	require.Errorf(t, sqlDriver.Create(key, rel), "failed to create release with key %s", key)
-	assert.NoErrorf(t, mock.ExpectationsWereMet(), "sql expectations weren't met")
+	execErr := errors.New("database unavailable")
+	rowsErr := errors.New("rows affected unavailable")
+	for _, tc := range []struct {
+		name             string
+		result           driver.Result
+		execErr, wantErr error
+	}{
+		{"duplicate", sqlmock.NewResult(0, 0), nil, ErrReleaseExists},
+		{"execution error", nil, execErr, execErr},
+		{"rows affected error", sqlmock.NewErrorResult(rowsErr), nil, rowsErr},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sqlDriver, mock := newTestFixtureSQL(t)
+			mock.ExpectBegin()
+			insert := mock.ExpectExec(regexp.QuoteMeta(insertQuery)).
+				WithArgs(key, sqlReleaseDefaultType, body, rel.Name, rel.Namespace, int(rel.Version), rel.Info.Status.String(), sqlReleaseDefaultOwner, recentUnixTimestamp())
+			if tc.execErr != nil {
+				insert.WillReturnError(tc.execErr)
+			} else {
+				insert.WillReturnResult(tc.result)
+			}
+			mock.ExpectRollback()
+			require.ErrorIs(t, sqlDriver.Create(key, rel), tc.wantErr)
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
 }
 
 func TestSqlUpdate(t *testing.T) {
