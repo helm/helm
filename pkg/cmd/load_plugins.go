@@ -170,9 +170,11 @@ func processParent(cmd *cobra.Command, args []string) ([]string, error) {
 func manuallyProcessArgs(args []string) ([]string, []string) {
 	known := []string{}
 	unknown := []string{}
-	kvargs := []string{"--kube-context", "--namespace", "-n", "--kubeconfig", "--kube-apiserver", "--kube-token", "--kube-as-user", "--kube-as-group", "--kube-ca-file", "--registry-config", "--repository-cache", "--repository-config", "--kube-insecure-skip-tls-verify", "--kube-tls-server-name"}
+	kvargs := []string{"--kube-context", "--namespace", "-n", "--kubeconfig", "--kube-apiserver", "--kube-token", "--kube-as-user", "--kube-as-group", "--kube-ca-file", "--registry-config", "--repository-cache", "--repository-config", "--kube-tls-server-name"}
+	// These flags are boolean, so they are never followed by a value.
+	boolargs := []string{"--kube-insecure-skip-tls-verify"}
 	knownArg := func(a string) bool {
-		for _, pre := range kvargs {
+		for _, pre := range slices.Concat(kvargs, boolargs) {
 			if strings.HasPrefix(a, pre+"=") {
 				return true
 			}
@@ -182,6 +184,13 @@ func manuallyProcessArgs(args []string) ([]string, []string) {
 
 	isKnown := func(v string) string {
 		if slices.Contains(kvargs, v) {
+			return v
+		}
+		return ""
+	}
+
+	isKnownBool := func(v string) string {
+		if slices.Contains(boolargs, v) {
 			return v
 		}
 		return ""
@@ -197,6 +206,10 @@ func manuallyProcessArgs(args []string) ([]string, []string) {
 			if i < len(args) {
 				known = append(known, args[i])
 			}
+		case isKnownBool(a):
+			// Boolean flags do not take a value, so the next argument must
+			// not be consumed as one.
+			known = append(known, a)
 		default:
 			if knownArg(a) {
 				known = append(known, a)

@@ -47,6 +47,9 @@ func TestManuallyProcessArgs(t *testing.T) {
 		"--namespace=test2",
 		"--namespace", "test2",
 		"--home=/tmp",
+		"--kube-insecure-skip-tls-verify",
+		"--version", "1.0.3",
+		"--kube-insecure-skip-tls-verify=false",
 		"command",
 	}
 
@@ -63,10 +66,12 @@ func TestManuallyProcessArgs(t *testing.T) {
 		"-n", "test2",
 		"--namespace=test2",
 		"--namespace", "test2",
+		"--kube-insecure-skip-tls-verify",
+		"--kube-insecure-skip-tls-verify=false",
 	}
 
 	expectUnknown := []string{
-		"--foo", "bar", "--home=/tmp", "command",
+		"--foo", "bar", "--home=/tmp", "--version", "1.0.3", "command",
 	}
 
 	known, unknown := manuallyProcessArgs(input)
