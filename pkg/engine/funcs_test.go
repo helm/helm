@@ -23,8 +23,14 @@ import (
 	"text/template"
 	"time"
 
+	"github.com/Masterminds/sprig/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/crypto/bcrypt"
+
+	"helm.sh/helm/v4/pkg/chart/common"
+	"helm.sh/helm/v4/pkg/chart/common/util"
+	chart "helm.sh/helm/v4/pkg/chart/v2"
 )
 
 func TestFuncs(t *testing.T) {
@@ -518,4 +524,351 @@ func TestMerge(t *testing.T) {
 		},
 	}
 	assert.Equal(t, expected, dict["dst"])
+}
+
+// executeWithFuncs renders tpl with the functions charts get from funcMap.
+func executeWithFuncs(t *testing.T, tpl string, vars any) (string, error) {
+	t.Helper()
+	parsed, err := template.New("test").Funcs(funcMap()).Parse(tpl)
+	require.NoError(t, err, tpl)
+	var b strings.Builder
+	err = parsed.Execute(&b, vars)
+	return b.String(), err
+}
+
+func TestHtpasswdBcrypt(t *testing.T) {
+	tests := []struct {
+		name     string
+		tpl      string
+		username string
+		password string
+	}{{
+		name:     "no algorithm defaults to bcrypt",
+		tpl:      `{{ htpasswd .Username .Password }}`,
+		username: "myUser",
+		password: "myPassword",
+	}, {
+		name:     "no algorithm with piped password",
+		tpl:      `{{ .Password | htpasswd .Username }}`,
+		username: "myUser",
+		password: "myPassword",
+	}, {
+		name:     "explicit bcrypt",
+		tpl:      `{{ htpasswd .Username .Password "bcrypt" }}`,
+		username: "myUser",
+		password: "myPassword",
+	}, {
+		name:     "bcrypt taken from a value",
+		tpl:      `{{ htpasswd .Username .Password .Algorithm }}`,
+		username: "myUser",
+		password: "myPassword",
+	}, {
+		name:     "special characters",
+		tpl:      `{{ htpasswd .Username .Password }}`,
+		username: "special'o79Cv_*qFe,)<user",
+		password: "special<j7+3p#6-.Jx2U:m8G;kGypassword",
+	}, {
+		name:     "non-ASCII password",
+		tpl:      `{{ htpasswd .Username .Password "bcrypt" }}`,
+		username: "myUser",
+		password: "pässwörd-密码",
+	}, {
+		name:     "empty password",
+		tpl:      `{{ htpasswd .Username .Password }}`,
+		username: "myUser",
+		password: "",
+	}, {
+		name:     "longest password bcrypt accepts",
+		tpl:      `{{ htpasswd .Username .Password }}`,
+		username: "myUser",
+		password: strings.Repeat("a", 72),
+	}}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			out, err := executeWithFuncs(t, tt.tpl, map[string]any{
+				"Username":  tt.username,
+				"Password":  tt.password,
+				"Algorithm": "bcrypt",
+			})
+			require.NoError(t, err)
+
+			username, hash, found := strings.Cut(out, ":")
+			require.True(t, found, "expected username:hash, got %q", out)
+			assert.Equal(t, tt.username, username)
+			require.NoError(t, bcrypt.CompareHashAndPassword([]byte(hash), []byte(tt.password)))
+			require.Error(t, bcrypt.CompareHashAndPassword([]byte(hash), []byte("wrong-"+tt.password)))
+
+			cost, err := bcrypt.Cost([]byte(hash))
+			require.NoError(t, err)
+			assert.Equal(t, bcrypt.DefaultCost, cost)
+		})
+	}
+}
+
+func TestHtpasswdBcryptIsSalted(t *testing.T) {
+	for _, tpl := range []string{
+		`{{ htpasswd "myUser" "myPassword" }}`,
+		`{{ htpasswd "myUser" "myPassword" "bcrypt" }}`,
+	} {
+		first, err := executeWithFuncs(t, tpl, nil)
+		require.NoError(t, err, tpl)
+		second, err := executeWithFuncs(t, tpl, nil)
+		require.NoError(t, err, tpl)
+		assert.NotEqual(t, first, second, tpl)
+	}
+}
+
+func TestHtpasswdSHA(t *testing.T) {
+	tests := []struct {
+		name   string
+		tpl    string
+		vars   any
+		expect string
+	}{{
+		name:   "literal arguments",
+		tpl:    `{{ htpasswd "myUser" "myPassword" "sha" }}`,
+		expect: "myUser:{SHA}VBPuJHI7uixaa6LQGWx4s+5GKNE=",
+	}, {
+		name:   "arguments taken from values",
+		tpl:    `{{ htpasswd .Username .Password .Algorithm }}`,
+		vars:   map[string]any{"Username": "admin", "Password": "password", "Algorithm": "sha"},
+		expect: "admin:{SHA}W6ph5Mm5Pz8GgiULbPgzG37mj9g=",
+	}, {
+		name:   "algorithm piped in as the last argument",
+		tpl:    `{{ "sha" | htpasswd "admin" "password" }}`,
+		expect: "admin:{SHA}W6ph5Mm5Pz8GgiULbPgzG37mj9g=",
+	}, {
+		name:   "empty password",
+		tpl:    `{{ htpasswd "myUser" "" "sha" }}`,
+		expect: "myUser:{SHA}2jmj7l5rSw0yVb/vlWAYkK/YBwk=",
+	}, {
+		name:   "password containing a colon",
+		tpl:    `{{ htpasswd "myUser" "a:b" "sha" }}`,
+		expect: "myUser:{SHA}3OptnM09ILoVSfbZtd3mB0IViII=",
+	}, {
+		name:   "password longer than bcrypt accepts",
+		tpl:    `{{ htpasswd "myUser" . "sha" }}`,
+		vars:   strings.Repeat("a", 73),
+		expect: "myUser:{SHA}OcGxnWuBRhzwGiiVLMHhnHCpOFE=",
+	}}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			out, err := executeWithFuncs(t, tt.tpl, tt.vars)
+			require.NoError(t, err)
+			assert.Equal(t, tt.expect, out)
+
+			again, err := executeWithFuncs(t, tt.tpl, tt.vars)
+			require.NoError(t, err)
+			assert.Equal(t, out, again, "sha output must be deterministic")
+		})
+	}
+}
+
+// Sprig's htpasswd reports a bad username or a bcrypt failure in its output
+// instead of failing the template. Charts rely on templates that render today
+// still rendering, so the replacement has to return the very same strings.
+func TestHtpasswdMatchesSprig(t *testing.T) {
+	sprigHtpasswd, ok := sprig.TxtFuncMap()["htpasswd"].(func(string, string) string)
+	require.True(t, ok, "sprig htpasswd no longer takes a username and a password")
+
+	tests := []struct {
+		name     string
+		username string
+		password string
+		expect   string
+	}{{
+		name:     "colon in username",
+		username: "wrongus:er",
+		password: "doesn'tmatter",
+		expect:   "invalid username: wrongus:er",
+	}, {
+		name:     "password longer than bcrypt accepts",
+		username: "myUser",
+		password: strings.Repeat("a", 73),
+		expect:   "myUser:failed to encrypt string with bcrypt: " + bcrypt.ErrPasswordTooLong.Error(),
+	}}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			vars := map[string]any{"Username": tt.username, "Password": tt.password}
+			require.Equal(t, tt.expect, sprigHtpasswd(tt.username, tt.password))
+
+			for _, tpl := range []string{
+				`{{ htpasswd .Username .Password }}`,
+				`{{ .Password | htpasswd .Username }}`,
+				`{{ htpasswd .Username .Password "bcrypt" }}`,
+			} {
+				out, err := executeWithFuncs(t, tpl, vars)
+				require.NoError(t, err, tpl)
+				assert.Equal(t, tt.expect, out, tpl)
+			}
+		})
+	}
+
+	t.Run("colon in username with sha", func(t *testing.T) {
+		out, err := executeWithFuncs(t, `{{ htpasswd "wrongus:er" "doesn'tmatter" "sha" }}`, nil)
+		require.NoError(t, err)
+		assert.Equal(t, "invalid username: wrongus:er", out)
+	})
+}
+
+func TestHtpasswdInvalidAlgorithm(t *testing.T) {
+	const unsupported = `htpasswd: unsupported hash algorithm, expected "bcrypt" or "sha"`
+
+	tests := []struct {
+		name      string
+		tpl       string
+		vars      any
+		expectErr string
+		// secret is a value the template was given, as opposed to text in
+		// the template itself, and must not show up in the error.
+		secret string
+	}{{
+		name:      "unknown algorithm",
+		tpl:       `{{ htpasswd "myUser" "myPassword" "rot13" }}`,
+		expectErr: unsupported,
+	}, {
+		name:      "unknown algorithm taken from a value",
+		tpl:       `{{ htpasswd "myUser" "myPassword" .Algorithm }}`,
+		vars:      map[string]any{"Algorithm": "rot13-cipher"},
+		expectErr: unsupported,
+		secret:    "rot13-cipher",
+	}, {
+		name:      "apache md5 is not supported",
+		tpl:       `{{ htpasswd "myUser" "myPassword" "apr1" }}`,
+		expectErr: unsupported,
+	}, {
+		name:      "md5 is not supported",
+		tpl:       `{{ htpasswd "myUser" "myPassword" "md5" }}`,
+		expectErr: unsupported,
+	}, {
+		name:      "sha256 is not supported",
+		tpl:       `{{ htpasswd "myUser" "myPassword" "sha256" }}`,
+		expectErr: unsupported,
+	}, {
+		name:      "sha1 is not an alias for sha",
+		tpl:       `{{ htpasswd "myUser" "myPassword" "sha1" }}`,
+		expectErr: unsupported,
+	}, {
+		name:      "plain text is not supported",
+		tpl:       `{{ htpasswd "myUser" "myPassword" "plain" }}`,
+		expectErr: unsupported,
+	}, {
+		name:      "empty algorithm",
+		tpl:       `{{ htpasswd "myUser" "myPassword" "" }}`,
+		expectErr: unsupported,
+	}, {
+		name:      "empty algorithm taken from a value",
+		tpl:       `{{ htpasswd "myUser" "myPassword" .Algorithm }}`,
+		vars:      map[string]any{"Algorithm": ""},
+		expectErr: unsupported,
+	}, {
+		name:      "upper case sha",
+		tpl:       `{{ htpasswd "myUser" "myPassword" "SHA" }}`,
+		expectErr: unsupported,
+	}, {
+		name:      "mixed case bcrypt",
+		tpl:       `{{ htpasswd "myUser" "myPassword" "Bcrypt" }}`,
+		expectErr: unsupported,
+	}, {
+		name:      "surrounding whitespace",
+		tpl:       `{{ htpasswd "myUser" "myPassword" " sha " }}`,
+		expectErr: unsupported,
+	}, {
+		name:      "unknown algorithm with invalid username",
+		tpl:       `{{ htpasswd "wrongus:er" "myPassword" "md5" }}`,
+		expectErr: unsupported,
+	}, {
+		name:      "piped password lands in the algorithm position",
+		tpl:       `{{ .Password | htpasswd "myUser" "sha" }}`,
+		vars:      map[string]any{"Password": "s3cr3t-pa55word"},
+		expectErr: unsupported,
+		secret:    "s3cr3t-pa55word",
+	}, {
+		name:      "two algorithms",
+		tpl:       `{{ htpasswd "myUser" "myPassword" "sha" "bcrypt" }}`,
+		expectErr: "htpasswd: expected at most one hash algorithm, got 2",
+	}, {
+		name:      "piped value after an algorithm pair",
+		tpl:       `{{ "bcrypt" | htpasswd "myUser" "myPassword" "sha" "sha" }}`,
+		expectErr: "htpasswd: expected at most one hash algorithm, got 3",
+	}, {
+		name:      "integer algorithm",
+		tpl:       `{{ htpasswd "myUser" "myPassword" 5 }}`,
+		expectErr: "expected string",
+	}, {
+		name:      "boolean algorithm",
+		tpl:       `{{ htpasswd "myUser" "myPassword" true }}`,
+		expectErr: "expected string",
+	}, {
+		name:      "list algorithm",
+		tpl:       `{{ htpasswd "myUser" "myPassword" (list "sha") }}`,
+		expectErr: "expected string",
+	}, {
+		name:      "algorithm missing from values",
+		tpl:       `{{ htpasswd "myUser" "myPassword" .Algorithm }}`,
+		vars:      map[string]any{},
+		expectErr: "expected string",
+	}, {
+		name:      "password missing",
+		tpl:       `{{ htpasswd "myUser" }}`,
+		expectErr: "wrong number of args for htpasswd",
+	}}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			out, err := executeWithFuncs(t, tt.tpl, tt.vars)
+			require.ErrorContains(t, err, tt.expectErr)
+			assert.Empty(t, out, "nothing may be rendered when htpasswd fails")
+			if tt.secret != "" {
+				assert.NotContains(t, err.Error(), tt.secret)
+			}
+		})
+	}
+}
+
+func TestHtpasswdRenderedByEngine(t *testing.T) {
+	render := func(t *testing.T, algorithm string, templates map[string]string) (map[string]string, error) {
+		t.Helper()
+		c := &chart.Chart{Metadata: &chart.Metadata{Name: "moby", Version: "1.2.3"}}
+		modTime := time.Now()
+		for name, data := range templates {
+			c.Templates = append(c.Templates, &common.File{Name: name, ModTime: modTime, Data: []byte(data)})
+		}
+		vals, err := util.CoalesceValues(c, map[string]any{
+			"Values": map[string]any{
+				"username":  "admin",
+				"password":  "password",
+				"algorithm": algorithm,
+			},
+		})
+		require.NoError(t, err)
+		return new(Engine).RenderWithContext(t.Context(), c, vals)
+	}
+
+	t.Run("supported algorithms", func(t *testing.T) {
+		out, err := render(t, "sha", map[string]string{
+			"templates/default": `{{ htpasswd .Values.username .Values.password }}`,
+			"templates/piped":   `{{ .Values.password | htpasswd .Values.username }}`,
+			"templates/sha":     `{{ htpasswd .Values.username .Values.password .Values.algorithm }}`,
+		})
+		require.NoError(t, err)
+
+		assert.Equal(t, "admin:{SHA}W6ph5Mm5Pz8GgiULbPgzG37mj9g=", out["moby/templates/sha"])
+		for _, name := range []string{"moby/templates/default", "moby/templates/piped"} {
+			username, hash, found := strings.Cut(out[name], ":")
+			require.True(t, found, "expected username:hash in %s, got %q", name, out[name])
+			assert.Equal(t, "admin", username, name)
+			require.NoError(t, bcrypt.CompareHashAndPassword([]byte(hash), []byte("password")), name)
+		}
+	})
+
+	t.Run("unsupported algorithm fails the render", func(t *testing.T) {
+		_, err := render(t, "md5", map[string]string{
+			"templates/secret": `{{ htpasswd .Values.username .Values.password .Values.algorithm }}`,
+		})
+		require.ErrorContains(t, err, "htpasswd: unsupported hash algorithm")
+	})
 }

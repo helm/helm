@@ -18,6 +18,8 @@ package engine
 
 import (
 	"bytes"
+	"crypto/sha1"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,6 +33,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 	"github.com/Masterminds/sprig/v3"
+	"golang.org/x/crypto/bcrypt"
 	"sigs.k8s.io/yaml"
 	goYaml "sigs.k8s.io/yaml/goyaml.v3"
 )
@@ -82,6 +85,10 @@ func funcMap() template.FuncMap {
 		"durationWeeks":        durationWeeks,
 		"durationRoundTo":      durationRoundTo,
 		"durationTruncateTo":   durationTruncateTo,
+
+		// Replaces Sprig's two-argument htpasswd with one that also accepts
+		// an optional hash algorithm.
+		"htpasswd": htpasswd,
 
 		// This is a placeholder for the "include" function, which is
 		// late-bound to a template. By declaring it here, we preserve the
@@ -525,4 +532,67 @@ func durationTruncateTo(v, m any) time.Duration {
 		return d
 	}
 	return d.Truncate(mul)
+}
+
+// Hash algorithms accepted by the htpasswd template function.
+const (
+	htpasswdBcrypt = "bcrypt"
+	htpasswdSHA    = "sha"
+)
+
+// htpasswd returns an Apache htpasswd entry ("username:hash") for the given
+// credentials. The hash algorithm may be given as an optional third argument:
+//
+//   - "bcrypt", the default when no algorithm is given
+//   - "sha", a base64-encoded SHA-1 digest with a "{SHA}" prefix. It is
+//     unsalted and weak, and is meant only for servers that cannot verify
+//     bcrypt.
+//
+// Without an algorithm the result is the same as Sprig's htpasswd, which this
+// replaces. That includes reporting a username containing ":" or a bcrypt
+// failure in the returned string instead of as an error, and "bcrypt" and
+// "sha" keep to that so the algorithm changes nothing but the hash.
+//
+// An algorithm that is not supported is an error. The error does not repeat
+// the value, because a piped password ends up in the algorithm position when
+// the template names an algorithm as well: {{ $pw | htpasswd "user" "sha" }}.
+//
+// This is designed to be called from a template.
+func htpasswd(username, password string, algorithm ...string) (string, error) {
+	if len(algorithm) > 1 {
+		return "", fmt.Errorf("htpasswd: expected at most one hash algorithm, got %d", len(algorithm))
+	}
+
+	name := htpasswdBcrypt
+	if len(algorithm) == 1 {
+		name = algorithm[0]
+	}
+
+	var hash func(password string) string
+	switch name {
+	case htpasswdBcrypt:
+		hash = htpasswdBcryptHash
+	case htpasswdSHA:
+		hash = htpasswdSHAHash
+	default:
+		return "", fmt.Errorf("htpasswd: unsupported hash algorithm, expected %q or %q", htpasswdBcrypt, htpasswdSHA)
+	}
+
+	if strings.Contains(username, ":") {
+		return "invalid username: " + username, nil
+	}
+	return username + ":" + hash(password), nil
+}
+
+func htpasswdBcryptHash(password string) string {
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	if err != nil {
+		return "failed to encrypt string with bcrypt: " + err.Error()
+	}
+	return string(hash)
+}
+
+func htpasswdSHAHash(password string) string {
+	sum := sha1.Sum([]byte(password))
+	return "{SHA}" + base64.StdEncoding.EncodeToString(sum[:])
 }
