@@ -155,6 +155,9 @@ func (cfgmaps *ConfigMaps) Query(labels map[string]string) ([]release.Releaser, 
 		rls.Labels = item.Labels
 		results = append(results, rls)
 	}
+	if len(results) == 0 {
+		return nil, ErrReleaseNotFound
+	}
 	return results, nil
 }
 

@@ -196,3 +196,20 @@ func TestSecretDelete(t *testing.T) {
 	_, err = secrets.Get(key)
 	assert.ErrorIs(t, err, ErrReleaseNotFound)
 }
+
+func TestSecretQueryCorruptReleases(t *testing.T) {
+	secrets := newTestFixtureSecrets(t,
+		releaseStub("corrupt-1", 1, "default", common.StatusDeployed),
+		releaseStub("valid-2", 1, "default", common.StatusDeployed),
+	)
+	mock := secrets.impl.(*MockSecretsInterface)
+	mock.objects[testKey("corrupt-1", 1)].Data["release"] = []byte("garbage")
+
+	rls, err := secrets.Query(map[string]string{"status": "deployed"})
+	require.NoError(t, err, "Failed to query with one corrupt release")
+	require.Len(t, rls, 1, "Expected the valid release to be returned")
+
+	mock.objects[testKey("valid-2", 1)].Data["release"] = []byte("garbage")
+	_, err = secrets.Query(map[string]string{"status": "deployed"})
+	assert.ErrorIs(t, err, ErrReleaseNotFound)
+}

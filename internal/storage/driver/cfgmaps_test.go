@@ -229,3 +229,20 @@ func TestConfigMapDelete(t *testing.T) {
 	_, err = cfgmaps.Get(key)
 	assert.ErrorIs(t, err, ErrReleaseNotFound)
 }
+
+func TestConfigMapQueryCorruptReleases(t *testing.T) {
+	cfgmaps := newTestFixtureCfgMaps(t,
+		releaseStub("corrupt-1", 1, "default", common.StatusDeployed),
+		releaseStub("valid-2", 1, "default", common.StatusDeployed),
+	)
+	mock := cfgmaps.impl.(*MockConfigMapsInterface)
+	mock.objects[testKey("corrupt-1", 1)].Data["release"] = "garbage"
+
+	rls, err := cfgmaps.Query(map[string]string{"status": "deployed"})
+	require.NoError(t, err, "Failed to query with one corrupt release")
+	require.Len(t, rls, 1, "Expected the valid release to be returned")
+
+	mock.objects[testKey("valid-2", 1)].Data["release"] = "garbage"
+	_, err = cfgmaps.Query(map[string]string{"status": "deployed"})
+	assert.ErrorIs(t, err, ErrReleaseNotFound)
+}
