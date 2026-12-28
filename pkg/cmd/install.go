@@ -33,6 +33,8 @@ import (
 	"helm.sh/helm/v4/pkg/action"
 	"helm.sh/helm/v4/pkg/chart"
 	"helm.sh/helm/v4/pkg/chart/loader"
+	chartv2 "helm.sh/helm/v4/pkg/chart/v2"
+	chartutil "helm.sh/helm/v4/pkg/chart/v2/util"
 	"helm.sh/helm/v4/pkg/cli/output"
 	"helm.sh/helm/v4/pkg/cli/values"
 	"helm.sh/helm/v4/pkg/cmd/require"
@@ -309,7 +311,15 @@ func runInstall(args []string, client *action.Install, valueOpts *values.Options
 		// If CheckDependencies returns an error, we have unfulfilled dependencies.
 		// As of Helm 2.4.0, this is treated as a stopping condition:
 		// https://github.com/helm/helm/issues/2209
-		if err := action.CheckDependencies(chartRequested, req); err != nil {
+		check := func() error {
+			if client.DependencyUpdate {
+				if err := filterOutdatedDependencies(chartRequested); err != nil {
+					return err
+				}
+			}
+			return action.CheckDependencies(chartRequested, req)
+		}
+		if err := check(); err != nil {
 			if !client.DependencyUpdate {
 				return nil, fmt.Errorf("an error occurred while checking for chart dependencies. You may need to run 'helm dependency build' to fetch missing dependencies: %w", err)
 			}
@@ -332,6 +342,9 @@ func runInstall(args []string, client *action.Install, valueOpts *values.Options
 			// Reload the chart with the updated Chart.lock file.
 			if chartRequested, err = loader.Load(cp); err != nil {
 				return nil, fmt.Errorf("failed reloading chart after repo update: %w", err)
+			}
+			if err := check(); err != nil {
+				return nil, err
 			}
 		}
 	}
@@ -384,4 +397,36 @@ func compInstall(args []string, toComplete string, client *action.Install) ([]st
 		return compListCharts(toComplete, true)
 	}
 	return nil, cobra.ShellCompDirectiveNoFileComp
+}
+
+// filterOutdatedDependencies ignores stale copies in memory. The downloader
+// leaves unpacked chart directories in place when it replaces an archive.
+func filterOutdatedDependencies(ch chart.Charter) error {
+	c, ok := ch.(*chartv2.Chart)
+	if !ok {
+		return nil
+	}
+	keep := make(map[*chartv2.Chart]bool)
+	for _, req := range c.Metadata.Dependencies {
+		matched := false
+		for _, dep := range c.Dependencies() {
+			if dep.Name() != req.Name {
+				continue
+			}
+			compatible := req.Repository == "" || req.Version == "" || chartutil.IsCompatibleRange(req.Version, dep.Metadata.Version)
+			keep[dep] = keep[dep] || compatible
+			matched = matched || compatible
+		}
+		if !matched {
+			return fmt.Errorf("missing dependency %s matching version %s", req.Name, req.Version)
+		}
+	}
+	var deps []*chartv2.Chart
+	for _, dep := range c.Dependencies() {
+		if compatible, declared := keep[dep]; !declared || compatible {
+			deps = append(deps, dep)
+		}
+	}
+	c.SetDependencies(deps...)
+	return nil
 }
