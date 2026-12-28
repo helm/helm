@@ -729,6 +729,15 @@ func determineReleaseSSApplyMethod(serverSideApply bool) release.ApplyMethod {
 	return release.ApplyMethodClientSideApply
 }
 
+// validateTimeout rejects a negative timeout. Zero is left alone: the
+// waiters treat it as "use the default".
+func validateTimeout(timeout time.Duration) error {
+	if timeout < 0 {
+		return fmt.Errorf("timeout must not be negative, got %s", timeout)
+	}
+	return nil
+}
+
 // isDryRun returns true if the strategy is set to run as a DryRun
 func isDryRun(strategy DryRunStrategy) bool {
 	return strategy == DryRunClient || strategy == DryRunServer

@@ -80,6 +80,10 @@ func NewRollback(cfg *Configuration) *Rollback {
 
 // Run executes 'helm rollback' against the given release.
 func (r *Rollback) Run(name string) error {
+	if err := validateTimeout(r.Timeout); err != nil {
+		return err
+	}
+
 	if descLen := utf8.RuneCountInString(r.Description); descLen > MaxDescriptionLength {
 		return fmt.Errorf("description must be %d characters or less, got %d", MaxDescriptionLength, descLen)
 	}

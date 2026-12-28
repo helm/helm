@@ -60,6 +60,10 @@ func NewUninstall(cfg *Configuration) *Uninstall {
 
 // Run uninstalls the given release.
 func (u *Uninstall) Run(name string) (*releasei.UninstallReleaseResponse, error) {
+	if err := validateTimeout(u.Timeout); err != nil {
+		return nil, err
+	}
+
 	if err := u.cfg.KubeClient.IsReachable(); err != nil {
 		return nil, err
 	}
