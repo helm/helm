@@ -512,34 +512,30 @@ func (s *SQL) Create(key string, rel release.Releaser) error {
 			rls.Info.Status.String(),
 			sqlReleaseDefaultOwner,
 			int(time.Now().Unix()),
-		).ToSql()
+		).
+		Suffix("ON CONFLICT (" + sqlReleaseTableKeyColumn + "," + sqlReleaseTableNamespaceColumn + ") DO NOTHING").
+		ToSql()
 	if err != nil {
 		s.Logger().Debug("failed to build insert query", slog.Any("error", err))
 		return err
 	}
 
-	if _, err := transaction.Exec(insertQuery, args...); err != nil {
-		defer transaction.Rollback()
-
-		selectQuery, args, buildErr := s.statementBuilder.
-			Select(sqlReleaseTableKeyColumn).
-			From(sqlReleaseTableName).
-			Where(sq.Eq{sqlReleaseTableKeyColumn: key}).
-			Where(sq.Eq{sqlReleaseTableNamespaceColumn: s.namespace}).
-			ToSql()
-		if buildErr != nil {
-			s.Logger().Debug("failed to build select query", "error", buildErr)
-			return err
-		}
-
-		var record SQLReleaseWrapper
-		if err := transaction.Get(&record, selectQuery, args...); err == nil {
-			s.Logger().Debug("release already exists", slog.String("key", key))
-			return ErrReleaseExists
-		}
-
+	// PostgreSQL aborts the transaction on a failed INSERT, so a follow-up
+	// SELECT cannot distinguish a duplicate release from other errors.
+	result, err := transaction.Exec(insertQuery, args...)
+	if err != nil {
+		transaction.Rollback()
 		s.Logger().Debug("failed to store release in SQL database", slog.String("key", key), slog.Any("error", err))
 		return err
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		transaction.Rollback()
+		return fmt.Errorf("checking inserted release: %w", err)
+	}
+	if rows == 0 {
+		transaction.Rollback()
+		return ErrReleaseExists
 	}
 
 	// Filtering labels before insert cause in SQL storage driver system releases are stored in separate columns of release table
