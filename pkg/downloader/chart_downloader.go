@@ -329,19 +329,14 @@ func (c *ChartDownloader) DownloadToCache(ref, version string) (string, *provena
 				name = fmt.Sprintf("%s-%s.tgz", name[:idx], name[idx+1:])
 			}
 
-			// Copy chart to a known location with the right name for verification and then
-			// clean it up.
-			tmpdir := filepath.Dir(filepath.Join(c.ContentCache, "tmp"))
-			if err := os.MkdirAll(tmpdir, 0o755); err != nil {
-				return pth, ver, err
-			}
-			tmpfile := filepath.Join(tmpdir, name)
-			err = ifs.CopyFile(pth, tmpfile)
+			// Copy chart to a unique directory with the right name for verification.
+			// Provenance verification uses the archive basename, so each concurrent
+			// call needs its own directory while retaining that basename.
+			tmpfile, cleanup, err := copyChartToTempDir(pth, name)
 			if err != nil {
 				return pth, ver, err
 			}
-			// Not removing the tmp dir itself because a concurrent process may be using it
-			defer os.RemoveAll(tmpfile)
+			defer cleanup()
 
 			ver, err = VerifyChart(tmpfile, ppth, c.Keyring)
 			if err != nil {
@@ -352,6 +347,21 @@ func (c *ChartDownloader) DownloadToCache(ref, version string) (string, *provena
 		}
 	}
 	return pth, ver, nil
+}
+
+func copyChartToTempDir(chartPath, filename string) (string, func(), error) {
+	tmpdir, err := os.MkdirTemp(filepath.Dir(chartPath), "helm-verify-*")
+	if err != nil {
+		return "", nil, err
+	}
+
+	tmpfile := filepath.Join(tmpdir, filename)
+	if err := ifs.CopyFile(chartPath, tmpfile); err != nil {
+		_ = os.RemoveAll(tmpdir)
+		return "", nil, err
+	}
+
+	return tmpfile, func() { _ = os.RemoveAll(tmpdir) }, nil
 }
 
 // ResolveChartVersion resolves a chart reference to a URL.
