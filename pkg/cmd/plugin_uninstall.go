@@ -62,7 +62,9 @@ func (o *pluginUninstallOptions) complete(args []string) error {
 
 func (o *pluginUninstallOptions) run(out io.Writer) error {
 	slog.Debug("loading installer plugins", "dir", settings.PluginsDirectory)
-	plugins, err := plugin.LoadAllDir(settings.PluginsDirectory, plugin.LogIgnorePluginLoadErrorFilterFunc)
+	// HELM_PLUGINS may hold a list of directories
+	dirs := filepath.SplitList(settings.PluginsDirectory)
+	plugins, err := plugin.FindPlugins(dirs, plugin.Descriptor{})
 	if err != nil {
 		return err
 	}
@@ -89,11 +91,12 @@ func uninstallPlugin(p plugin.Plugin) error {
 		return err
 	}
 
-	// Clean up versioned tarball and provenance files from HELM_PLUGINS directory
+	// Clean up versioned tarball and provenance files from the directory the
+	// plugin is installed in (HELM_PLUGINS may hold a list of directories)
 	// These files are saved with pattern: PLUGIN_NAME-VERSION.tgz and PLUGIN_NAME-VERSION.tgz.prov
 	pluginName := p.Metadata().Name
 	pluginVersion := p.Metadata().Version
-	pluginsDir := settings.PluginsDirectory
+	pluginsDir := filepath.Dir(p.Dir())
 
 	// Remove versioned files: plugin-name-version.tgz and plugin-name-version.tgz.prov
 	if pluginVersion != "" {
