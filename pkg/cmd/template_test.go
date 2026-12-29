@@ -227,13 +227,30 @@ func TestTemplateFileCompletion(t *testing.T) {
 	checkFileCompletion(t, "template myname mychart", false)
 }
 
+func writeDependencyUpdateCharts(t *testing.T, root, version, constraint string) {
+	t.Helper()
+	child := filepath.Join(root, "child")
+	parent := filepath.Join(root, "parent")
+	require.NoError(t, os.MkdirAll(filepath.Join(child, "templates"), 0o755))
+	require.NoError(t, os.MkdirAll(parent, 0o755))
+	cm := "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: child-{{ .Chart.Version }}\n"
+	require.NoError(t, os.WriteFile(filepath.Join(child, "templates", "cm.yaml"), []byte(cm), 0o644))
+	childChart := "apiVersion: v2\nname: child\nversion: " + version + "\n"
+	require.NoError(t, os.WriteFile(filepath.Join(child, "Chart.yaml"), []byte(childChart), 0o644))
+	parentChart := `apiVersion: v2
+name: parent
+version: 1.0.0
+dependencies:
+  - name: child
+    repository: file://../child
+    version: ` + constraint + "\n"
+	require.NoError(t, os.WriteFile(filepath.Join(parent, "Chart.yaml"), []byte(parentChart), 0o644))
+}
+
 func TestTemplateDependencyUpdateVersion(t *testing.T) {
 	root := t.TempDir()
 	child := filepath.Join(root, "child")
 	parent := filepath.Join(root, "parent")
-	require.NoError(t, os.MkdirAll(filepath.Join(child, "templates"), 0o755))
-	require.NoError(t, os.Mkdir(parent, 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(child, "templates", "cm.yaml"), []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: child-{{ .Chart.Version }}\n"), 0o644))
 
 	for _, tc := range []struct {
 		version, constraint, flags, want string
@@ -243,9 +260,7 @@ func TestTemplateDependencyUpdateVersion(t *testing.T) {
 		{"1.1.0", "1.1.0", "", "1.0.0"},
 		{"1.1.0", "1.1.0", "--dependency-update", "1.1.0"},
 	} {
-		require.NoError(t, os.WriteFile(filepath.Join(child, "Chart.yaml"), []byte("apiVersion: v2\nname: child\nversion: "+tc.version+"\n"), 0o644))
-		parentChart := "apiVersion: v2\nname: parent\nversion: 1.0.0\ndependencies:\n  - name: child\n    repository: file://../child\n    version: " + tc.constraint + "\n"
-		require.NoError(t, os.WriteFile(filepath.Join(parent, "Chart.yaml"), []byte(parentChart), 0o644))
+		writeDependencyUpdateCharts(t, root, tc.version, tc.constraint)
 		_, out, err := executeActionCommand(fmt.Sprintf("template demo %q %s", parent, tc.flags))
 		require.NoError(t, err)
 		require.Contains(t, out, "name: child-"+tc.want)
