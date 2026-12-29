@@ -311,15 +311,7 @@ func runInstall(args []string, client *action.Install, valueOpts *values.Options
 		// If CheckDependencies returns an error, we have unfulfilled dependencies.
 		// As of Helm 2.4.0, this is treated as a stopping condition:
 		// https://github.com/helm/helm/issues/2209
-		check := func() error {
-			if client.DependencyUpdate {
-				if err := filterOutdatedDependencies(chartRequested); err != nil {
-					return err
-				}
-			}
-			return action.CheckDependencies(chartRequested, req)
-		}
-		if err := check(); err != nil {
+		if err := checkChartDependencies(chartRequested, req, client.DependencyUpdate); err != nil {
 			if !client.DependencyUpdate {
 				return nil, fmt.Errorf("an error occurred while checking for chart dependencies. You may need to run 'helm dependency build' to fetch missing dependencies: %w", err)
 			}
@@ -343,7 +335,7 @@ func runInstall(args []string, client *action.Install, valueOpts *values.Options
 			if chartRequested, err = loader.Load(cp); err != nil {
 				return nil, fmt.Errorf("failed reloading chart after repo update: %w", err)
 			}
-			if err := check(); err != nil {
+			if err := checkChartDependencies(chartRequested, req, client.DependencyUpdate); err != nil {
 				return nil, err
 			}
 		}
@@ -397,6 +389,15 @@ func compInstall(args []string, toComplete string, client *action.Install) ([]st
 		return compListCharts(toComplete, true)
 	}
 	return nil, cobra.ShellCompDirectiveNoFileComp
+}
+
+func checkChartDependencies(ch chart.Charter, req []chart.Dependency, update bool) error {
+	if update {
+		if err := filterOutdatedDependencies(ch); err != nil {
+			return err
+		}
+	}
+	return action.CheckDependencies(ch, req)
 }
 
 // filterOutdatedDependencies ignores stale copies in memory. The downloader
