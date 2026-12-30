@@ -171,8 +171,11 @@ func warnWrap(warn string) string {
 
 // 'include' needs to be defined in the scope of a 'tpl' template as
 // well as regular file-loaded templates.
-func includeFun(t *template.Template, includedNames map[string]int) func(string, any) (string, error) {
+func includeFun(ctx context.Context, t *template.Template, includedNames map[string]int) func(string, any) (string, error) {
 	return func(name string, data any) (string, error) {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 		var buf strings.Builder
 		if v, ok := includedNames[name]; ok {
 			if v > recursionMaxNums {
@@ -192,8 +195,11 @@ func includeFun(t *template.Template, includedNames map[string]int) func(string,
 
 // As does 'tpl', so that nested calls to 'tpl' see the templates
 // defined by their enclosing contexts.
-func tplFun(parent *template.Template, includedNames map[string]int, strict bool) func(string, any) (string, error) {
+func tplFun(ctx context.Context, parent *template.Template, includedNames map[string]int, strict bool) func(string, any) (string, error) {
 	return func(tpl string, vals any) (string, error) {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 		t, err := parent.Clone()
 		if err != nil {
 			return "", fmt.Errorf("cannot clone template: %w", err)
@@ -211,8 +217,8 @@ func tplFun(parent *template.Template, includedNames map[string]int, strict bool
 		// Re-inject 'include' so that it can close over our clone of t;
 		// this lets any 'define's inside tpl be 'include'd.
 		t.Funcs(template.FuncMap{
-			"include": includeFun(t, includedNames),
-			"tpl":     tplFun(t, includedNames, strict),
+			"include": includeFun(ctx, t, includedNames),
+			"tpl":     tplFun(ctx, t, includedNames, strict),
 		})
 
 		// We need a .New template, as template text which is just blanks
@@ -242,8 +248,8 @@ func (e Engine) initFunMap(ctx context.Context, t *template.Template) {
 	includedNames := make(map[string]int)
 
 	// Add the template-rendering functions here so we can close over t.
-	funcMap["include"] = includeFun(t, includedNames)
-	funcMap["tpl"] = tplFun(t, includedNames, e.Strict)
+	funcMap["include"] = includeFun(ctx, t, includedNames)
+	funcMap["tpl"] = tplFun(ctx, t, includedNames, e.Strict)
 
 	// Add the `required` function here so we can use lintMode
 	funcMap["required"] = func(warn string, val any) (any, error) {
@@ -339,6 +345,11 @@ func (e Engine) render(ctx context.Context, tpls map[string]renderable) (rendere
 		// They are only included from other templates.
 		if strings.HasPrefix(path.Base(filename), "_") {
 			continue
+		}
+		// Stop between files once the caller has given up. Long-running templates
+		// are interrupted by the checks in include and tpl.
+		if err := ctx.Err(); err != nil {
+			return map[string]string{}, err
 		}
 		// At render time, add information about the template that is being rendered.
 		vals := tpls[filename].vals
