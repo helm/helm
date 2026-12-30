@@ -22,6 +22,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -55,6 +56,10 @@ func baseTransport(t *testing.T, transport *retry.Transport) http.RoundTripper {
 	}
 	return transport.Base
 }
+
+type roundTripperFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripperFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
 func Test_isPrintableContentType(t *testing.T) {
 	tests := []struct {
@@ -446,6 +451,58 @@ func Test_NewTransport(t *testing.T) {
 				assert.NotSame(t, conf, shared.TLSClientConfig,
 					"configuring Helm's transport must not reach the process-wide default transport")
 			}
+		})
+	}
+}
+
+func Test_LoggingTransportRoundTrip_longMethod(t *testing.T) {
+	tests := []struct {
+		name     string
+		base     roundTripperFunc
+		wantResp bool
+		wantErr  bool
+	}{
+		{
+			name: "response",
+			base: func(req *http.Request) (*http.Response, error) {
+				return &http.Response{Status: "200 OK", StatusCode: 200, Header: make(http.Header), Body: http.NoBody}, nil
+			},
+			wantResp: true,
+		},
+		{
+			name: "error",
+			base: func(req *http.Request) (*http.Response, error) {
+				return nil, errors.New("registry unreachable")
+			},
+			wantErr: true,
+		},
+		{
+			name: "nil response and nil error",
+			base: func(req *http.Request) (*http.Response, error) {
+				return nil, nil
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			transport := &LoggingTransport{RoundTripper: tt.base}
+			req := httptest.NewRequest("PURGEANDLOCKCACHE", "https://registry.example.com/v2/", nil)
+
+			require.NotPanics(t, func() {
+				resp, err := transport.RoundTrip(req)
+				if tt.wantErr {
+					require.Error(t, err)
+					require.Nil(t, resp)
+					return
+				}
+				require.NoError(t, err)
+				if tt.wantResp {
+					require.Equal(t, 200, resp.StatusCode)
+				} else {
+					require.Nil(t, resp)
+				}
+			})
 		})
 	}
 }
