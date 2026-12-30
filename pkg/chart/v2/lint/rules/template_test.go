@@ -62,19 +62,16 @@ func TestTemplateParsing(t *testing.T) {
 	assert.ErrorContains(t, res[0].Err, "deliberateSyntaxError")
 }
 
-var (
-	wrongTemplatePath   = filepath.Join(templateTestBasedir, "templates", "fail.yaml")
-	ignoredTemplatePath = filepath.Join(templateTestBasedir, "fail.yaml.ignored")
-)
-
 // Test a template with all the existing features:
 // namespaces, partial templates
 func TestTemplateIntegrationHappyPath(t *testing.T) {
-	// Rename file so it gets ignored by the linter
-	os.Rename(wrongTemplatePath, ignoredTemplatePath)
-	defer os.Rename(ignoredTemplatePath, wrongTemplatePath)
+	// Copy the shared test chart to a temp dir so removing fail.yaml
+	// does not race with parallel tests reading testdata/albatross.
+	chartDir := t.TempDir()
+	require.NoError(t, os.CopyFS(chartDir, os.DirFS(templateTestBasedir)))
+	require.NoError(t, os.Remove(filepath.Join(chartDir, "templates", "fail.yaml")))
 
-	linter := support.Linter{ChartDir: templateTestBasedir}
+	linter := support.Linter{ChartDir: chartDir}
 	Templates(
 		&linter,
 		namespace,
