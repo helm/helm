@@ -825,3 +825,32 @@ func TestCoalesceValuesSubchartNilCleanedWhenUserPartiallyOverrides(t *testing.T
 	_, ok = keyMapping["password"]
 	is.False(ok, "Expected keyMapping.password (nil from chart defaults) to be removed even when user partially overrides the map")
 }
+
+func TestCoalesceValuesTypeMismatchError(t *testing.T) {
+	newChart := func() *chart.Chart {
+		return withDeps(&chart.Chart{
+			Metadata: &chart.Metadata{Name: "moby"},
+			Values:   map[string]any{},
+		}, &chart.Chart{
+			Metadata: &chart.Metadata{Name: "pequod"},
+			Values:   map[string]any{},
+		})
+	}
+
+	for _, tc := range []struct {
+		name  string
+		value any
+		want  string
+	}{
+		{name: "string value", value: "a-string", want: "type mismatch on pequod: string"},
+		{name: "number value", value: 42, want: "type mismatch on pequod: int"},
+		{name: "list value", value: []any{"a"}, want: "type mismatch on pequod: []interface {}"},
+		{name: "bool value", value: true, want: "type mismatch on pequod: bool"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := CoalesceValues(newChart(), map[string]any{"pequod": tc.value})
+			require.Error(t, err)
+			assert.EqualError(t, err, tc.want)
+		})
+	}
+}
