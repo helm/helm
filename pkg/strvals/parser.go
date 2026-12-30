@@ -185,6 +185,10 @@ func (t *parser) key(data map[string]any, nestedNameLevel int) (reterr error) {
 	stop := runeSet([]rune{'=', '[', ',', '.'})
 	for {
 		switch k, last, err := runesUntil(t.sc, stop); {
+		case err == nil && len(k) == 0:
+			// An empty key (e.g. "=value", "[0]=x" or ".a=1") is malformed;
+			// report it instead of silently dropping the pair in set.
+			return fmt.Errorf("key %q has no value", string(k))
 		case err != nil:
 			if len(k) == 0 {
 				return err
