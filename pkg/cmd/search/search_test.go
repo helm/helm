@@ -274,3 +274,28 @@ func TestCalcScore(t *testing.T) {
 	r = i.calcScore(14, matchline)
 	assert.Equalf(t, 3, r, "Expected 3, got %d", r)
 }
+
+func TestScoreSorterLess_invalidSemver(t *testing.T) {
+	valid := &repo.ChartVersion{Metadata: &chart.Metadata{Version: "1.0.0"}}
+	invalid := &repo.ChartVersion{Metadata: &chart.Metadata{Version: "bad"}}
+	makeSorter := func(a, b *repo.ChartVersion) scoreSorter {
+		return scoreSorter{
+			{Name: "same", Score: 0, Chart: a},
+			{Name: "same", Score: 0, Chart: b},
+		}
+	}
+
+	// Mixed pair: the invalid version sorts after the valid one in one direction only.
+	s := makeSorter(valid, invalid)
+	assert.True(t, s.Less(0, 1), "valid should sort before invalid")
+	assert.False(t, s.Less(1, 0), "invalid should not sort before valid")
+
+	// Both unparseable: equal, so neither is less (keeps strict weak ordering).
+	s = makeSorter(invalid, &repo.ChartVersion{Metadata: &chart.Metadata{Version: "also-bad"}})
+	assert.False(t, s.Less(0, 1) && s.Less(1, 0),
+		"Less returned true in both directions for two invalid versions")
+
+	// Self comparison of an invalid version must be false.
+	s = makeSorter(invalid, invalid)
+	assert.False(t, s.Less(0, 0), "Less(x, x) must be false for an invalid version")
+}
