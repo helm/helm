@@ -693,3 +693,14 @@ func TestLoadIndexMaxEntries(t *testing.T) {
 			"entries were sorted despite the index exceeding MaxIndexEntries")
 	})
 }
+
+func TestChartVersionsLess_bothInvalidSemver(t *testing.T) {
+	versions := ChartVersions{
+		&ChartVersion{Metadata: &chart.Metadata{Version: "not-semver-a"}},
+		&ChartVersion{Metadata: &chart.Metadata{Version: "not-semver-b"}},
+	}
+
+	// Strict weak ordering: Less must not be true in both directions.
+	assert.False(t, versions.Less(0, 1) && versions.Less(1, 0),
+		"Less returned true in both directions for two invalid versions")
+}

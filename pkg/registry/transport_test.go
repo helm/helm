@@ -22,6 +22,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -449,3 +450,22 @@ func Test_NewTransport(t *testing.T) {
 		})
 	}
 }
+
+func Test_LoggingTransportRoundTrip_longMethod(t *testing.T) {
+	base := roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{Status: "200 OK", StatusCode: 200, Header: make(http.Header), Body: http.NoBody}, nil
+	})
+	transport := &LoggingTransport{RoundTripper: base}
+
+	req := httptest.NewRequest("PURGEANDLOCKCACHE", "https://registry.example.com/v2/", nil)
+
+	require.NotPanics(t, func() {
+		resp, err := transport.RoundTrip(req)
+		require.NoError(t, err)
+		require.Equal(t, 200, resp.StatusCode)
+	})
+}
+
+type roundTripperFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripperFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
