@@ -519,3 +519,39 @@ func TestMerge(t *testing.T) {
 	}
 	assert.Equal(t, expected, dict["dst"])
 }
+
+func TestMergeOverwriteEmptyValues(t *testing.T) {
+	const src = `(dict "list" (list) "map" (dict) "string" "" "number" 0 "bool" false "nil" nil)`
+	const dst = `(dict "list" (list 1) "map" (dict "a" 1) "string" "x" "number" 1 "bool" true "nil" 1)`
+	const want = `{"bool":false,"list":[],"map":{"a":1},"nil":null,"number":0,"string":""}`
+	for _, name := range []string{"mergeOverwrite", "mustMergeOverwrite"} {
+		var b strings.Builder
+		tpl := `{{ ` + name + ` ` + dst + ` ` + src + ` | toJson }}`
+		require.NoError(t, template.Must(template.New("test").Funcs(funcMap()).Parse(tpl)).Execute(&b, nil))
+		assert.JSONEq(t, want, b.String(), name)
+	}
+}
+
+// TestMergeSharedMaps has maps that are small in memory but take forever to
+// merge, or overflow the stack, if shared maps are visited once per reference.
+func TestMergeSharedMaps(t *testing.T) {
+	const shared = `{{ $a := dict "x" 1 }}{{ $b := dict "x" 2 "y" 3 }}` +
+		`{{ range until 40 }}{{ $a = dict "l" $a "r" $a }}{{ $b = dict "l" $b "r" $b }}{{ end }}`
+	const cyclic = `{{ $a := dict "x" 1 }}{{ $_ := set $a "self" $a }}{{ $b := dict "x" 2 "y" 3 }}{{ $_ := set $b "self" $b }}`
+	for _, name := range []string{"merge", "mustMerge", "mergeOverwrite", "mustMergeOverwrite"} {
+		x := "1"
+		if strings.HasSuffix(name, "Overwrite") {
+			x = "2"
+		}
+		for _, tt := range []struct{ name, tpl, want string }{
+			{"shared", shared + `{{ $m := ` + name + ` $a $b }}{{ range until 40 }}{{ $m = $m.r }}{{ end }}{{ $m.x }} {{ $m.y }}`, x + " 3"},
+			{"cyclic", cyclic + `{{ $m := ` + name + ` $a $b }}{{ $m.self.self.x }} {{ $m.self.self.y }}`, x + " 3"},
+		} {
+			t.Run(name+" "+tt.name, func(t *testing.T) {
+				var b strings.Builder
+				require.NoError(t, template.Must(template.New("test").Funcs(funcMap()).Parse(tt.tpl)).Execute(&b, nil))
+				assert.Equal(t, tt.want, b.String())
+			})
+		}
+	}
+}

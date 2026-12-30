@@ -29,6 +29,7 @@ import (
 	"text/template"
 	"time"
 
+	"dario.cat/mergo"
 	"github.com/BurntSushi/toml"
 	"github.com/Masterminds/sprig/v3"
 	"sigs.k8s.io/yaml"
@@ -70,6 +71,10 @@ func funcMap() template.FuncMap {
 		"fromJson":            fromJSON,
 		"fromJsonArray":       fromJSONArray,
 
+		// Sprig's versions stop overwriting with empty lists since mergo v1.1.0
+		"mergeOverwrite":     mergeOverwrite,
+		"mustMergeOverwrite": mustMergeOverwrite,
+
 		// Duration helpers
 		"mustToDuration":       mustToDuration,
 		"durationSeconds":      durationSeconds,
@@ -99,6 +104,31 @@ func funcMap() template.FuncMap {
 	maps.Copy(f, extra)
 
 	return f
+}
+
+// mustMergeOverwrite merges the sources into dst in order, overwriting what is
+// already there, and returns dst.
+//
+// It does what sprig's function did with mergo before v1.1.0. Since then mergo
+// keeps a list in dst if the source has an empty one, unless told otherwise.
+// Charts use an empty list to clear a default.
+func mustMergeOverwrite(dst map[string]any, srcs ...map[string]any) (any, error) {
+	for _, src := range srcs {
+		if err := mergo.Merge(&dst, src, mergo.WithOverride, mergo.WithOverrideEmptySlice); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
+}
+
+// mergeOverwrite is like mustMergeOverwrite but returns an empty string on error.
+func mergeOverwrite(dst map[string]any, srcs ...map[string]any) any {
+	merged, err := mustMergeOverwrite(dst, srcs...)
+	if err != nil {
+		// Swallow errors inside of a template.
+		return ""
+	}
+	return merged
 }
 
 // toYAML takes an interface, marshals it to yaml, and returns a string. It will
