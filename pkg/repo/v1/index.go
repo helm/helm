@@ -27,6 +27,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -68,6 +69,19 @@ var (
 //
 // Also see MaxIndexGetSize for the limit on the size of the index file that will be downloaded.
 var MaxIndexEntries = 100_000
+
+const envMaxIndexEntries = "HELM_MAX_INDEX_ENTRIES"
+
+func maxIndexEntries() (int, error) {
+	if v := os.Getenv(envMaxIndexEntries); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			return 0, fmt.Errorf("invalid %s value %q: %w", envMaxIndexEntries, v, err)
+		}
+		return n, nil
+	}
+	return MaxIndexEntries, nil
+}
 
 // ChartVersions is a list of versioned chart references.
 // Implements a sorter on Version.
@@ -390,13 +404,17 @@ func loadIndex(data []byte, source string) (*IndexFile, error) {
 	// Bound the entry count before validating, sorting and caching the index.
 	// Count versions rather than chart names: an index with a single name and
 	// a very long version list costs the same as many names.
-	if MaxIndexEntries > 0 {
+	maxEntries, err := maxIndexEntries()
+	if err != nil {
+		return i, err
+	}
+	if maxEntries > 0 {
 		entries := 0
 		for _, cvs := range i.Entries {
 			entries += len(cvs)
 		}
-		if entries > MaxIndexEntries {
-			return i, fmt.Errorf("repository index from %s contains %d chart entries, exceeding the maximum of %d", source, entries, MaxIndexEntries)
+		if entries > maxEntries {
+			return i, fmt.Errorf("repository index from %s contains %d chart entries, exceeding the maximum of %d", source, entries, maxEntries)
 		}
 	}
 

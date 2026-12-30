@@ -290,3 +290,72 @@ func TestDownloadIndexFileMaxIndexEntries(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, entries, "an over-limit index must not be written to the cache")
 }
+
+func TestDownloadIndexFileEnvOverrides(t *testing.T) {
+	index := buildIndexYAML(3, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(index))
+	}))
+	defer srv.Close()
+
+	origSize := MaxIndexGetSize
+	origEntries := MaxIndexEntries
+	MaxIndexGetSize = 10
+	MaxIndexEntries = 2
+	t.Cleanup(func() {
+		MaxIndexGetSize = origSize
+		MaxIndexEntries = origEntries
+	})
+
+	t.Run("env vars raise limits", func(t *testing.T) {
+		t.Setenv("HELM_MAX_INDEX_GET_SIZE", "1048576")
+		t.Setenv("HELM_MAX_INDEX_ENTRIES", "10")
+
+		r, err := NewChartRepository(&Entry{Name: "test", URL: srv.URL}, getter.All(cli.New()))
+		require.NoError(t, err)
+		r.CachePath = t.TempDir()
+
+		idxPath, err := r.DownloadIndexFile()
+		require.NoError(t, err)
+		require.FileExists(t, idxPath)
+	})
+
+	t.Run("env vars set to 0 disable limits", func(t *testing.T) {
+		t.Setenv("HELM_MAX_INDEX_GET_SIZE", "0")
+		t.Setenv("HELM_MAX_INDEX_ENTRIES", "0")
+
+		r, err := NewChartRepository(&Entry{Name: "test", URL: srv.URL}, getter.All(cli.New()))
+		require.NoError(t, err)
+		r.CachePath = t.TempDir()
+
+		idxPath, err := r.DownloadIndexFile()
+		require.NoError(t, err)
+		require.FileExists(t, idxPath)
+	})
+
+	t.Run("invalid HELM_MAX_INDEX_GET_SIZE returns error", func(t *testing.T) {
+		t.Setenv("HELM_MAX_INDEX_GET_SIZE", "not-a-number")
+		t.Setenv("HELM_MAX_INDEX_ENTRIES", "10")
+
+		r, err := NewChartRepository(&Entry{Name: "test", URL: srv.URL}, getter.All(cli.New()))
+		require.NoError(t, err)
+		r.CachePath = t.TempDir()
+
+		_, err = r.DownloadIndexFile()
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "HELM_MAX_INDEX_GET_SIZE")
+	})
+
+	t.Run("invalid HELM_MAX_INDEX_ENTRIES returns error", func(t *testing.T) {
+		t.Setenv("HELM_MAX_INDEX_GET_SIZE", "1048576")
+		t.Setenv("HELM_MAX_INDEX_ENTRIES", "not-a-number")
+
+		r, err := NewChartRepository(&Entry{Name: "test", URL: srv.URL}, getter.All(cli.New()))
+		require.NoError(t, err)
+		r.CachePath = t.TempDir()
+
+		_, err = r.DownloadIndexFile()
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "HELM_MAX_INDEX_ENTRIES")
+	})
+}

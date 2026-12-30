@@ -27,6 +27,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"helm.sh/helm/v4/internal/fileutil"
@@ -59,6 +60,19 @@ type Entry struct {
 //
 // Also see MaxIndexEntries for the limit on the number of entries in the index.
 var MaxIndexGetSize uint64 = 100 * 1024 * 1024 // 100 MiB
+
+const envMaxIndexGetSize = "HELM_MAX_INDEX_GET_SIZE"
+
+func maxIndexGetSize() (uint64, error) {
+	if v := os.Getenv(envMaxIndexGetSize); v != "" {
+		size, err := strconv.ParseUint(v, 10, 64)
+		if err != nil {
+			return 0, fmt.Errorf("invalid %s value %q: %w", envMaxIndexGetSize, v, err)
+		}
+		return size, nil
+	}
+	return MaxIndexGetSize, nil
+}
 
 // ChartRepository represents a chart repository
 type ChartRepository struct {
@@ -95,13 +109,18 @@ func (r *ChartRepository) DownloadIndexFile() (string, error) {
 		return "", err
 	}
 
+	maxSize, err := maxIndexGetSize()
+	if err != nil {
+		return "", err
+	}
+
 	resp, err := r.Client.Get(indexURL,
 		getter.WithURL(r.Config.URL),
 		getter.WithInsecureSkipVerifyTLS(r.Config.InsecureSkipTLSVerify),
 		getter.WithTLSClientConfig(r.Config.CertFile, r.Config.KeyFile, r.Config.CAFile),
 		getter.WithBasicAuth(r.Config.Username, r.Config.Password),
 		getter.WithPassCredentialsAll(r.Config.PassCredentialsAll),
-		getter.WithMaxResponseBodySize(MaxIndexGetSize),
+		getter.WithMaxResponseBodySize(maxSize),
 	)
 	if err != nil {
 		return "", err
