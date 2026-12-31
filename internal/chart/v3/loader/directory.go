@@ -82,6 +82,11 @@ func loadDir(dir string, budgetSize int64, budgetEntries int) (*chart.Chart, err
 		n = filepath.ToSlash(n)
 
 		if err != nil {
+			// A symlink that cannot be resolved is skipped only if a
+			// .helmignore rule matches it.
+			if fi != nil && sympath.IsSymlink(fi) && rules.Ignore(n, fi) {
+				return nil
+			}
 			return err
 		}
 		if fi.IsDir() {
