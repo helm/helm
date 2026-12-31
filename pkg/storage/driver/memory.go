@@ -18,6 +18,7 @@ package driver
 
 import (
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -91,28 +92,36 @@ func (mem *Memory) Get(key string) (release.Releaser, error) {
 
 // List returns the list of all releases such that filter(release) == true
 func (mem *Memory) List(filter func(release.Releaser) bool) ([]release.Releaser, error) {
+	// A caller's filter can call back into the driver, including SetNamespace.
+	// Only hold the read lock while collecting the candidates.
+	ls := slices.DeleteFunc(mem.listCandidates(), func(rls release.Releaser) bool {
+		return !filter(rls)
+	})
+	if len(ls) == 0 {
+		return nil, nil
+	}
+	return ls, nil
+}
+
+func (mem *Memory) listCandidates() []release.Releaser {
 	defer unlock(mem.rlock())
 
 	var ls []release.Releaser
-	for namespace := range mem.cache {
-		if mem.namespace != "" {
-			// Should only list releases of this namespace
-			namespace = mem.namespace
-		}
-		for _, recs := range mem.cache[namespace] {
-			recs.Iter(func(_ int, rec *record) bool {
-				if filter(rec.rls) {
-					ls = append(ls, rec.rls)
-				}
-				return true
-			})
-		}
-		if mem.namespace != "" {
-			// Should only list releases of this namespace
-			break
+	collect := func(releases memReleases) {
+		for _, recs := range releases {
+			for _, rec := range recs {
+				ls = append(ls, rec.rls)
+			}
 		}
 	}
-	return ls, nil
+	if mem.namespace != "" {
+		collect(mem.cache[mem.namespace])
+	} else {
+		for _, releases := range mem.cache {
+			collect(releases)
+		}
+	}
+	return ls
 }
 
 // Query returns the set of releases that match the provided set of labels

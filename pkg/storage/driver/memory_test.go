@@ -75,6 +75,22 @@ func TestMemoryCreate(t *testing.T) {
 	}
 }
 
+func TestMemoryListFilterCanChangeNamespace(t *testing.T) {
+	mem := NewMemory()
+	rls := releaseStub("app", 1, "first", common.StatusDeployed)
+	key := testKey(rls.Name, rls.Version)
+	require.NoError(t, mem.Create(key, rls))
+
+	releases, err := mem.List(func(release.Releaser) bool {
+		mem.SetNamespace("second")
+		return true
+	})
+	require.NoError(t, err)
+	require.Equal(t, []release.Releaser{rls}, releases)
+	_, err = mem.Get(key)
+	require.ErrorIs(t, err, ErrReleaseNotFound)
+}
+
 func TestMemoryConcurrentSetNamespace(t *testing.T) {
 	mem := NewMemory()
 	for _, namespace := range []string{"first", "second"} {
