@@ -32,6 +32,9 @@ jobs:
         with:
           go-version: '${{ env.GOLANG_VERSION }}'
           check-latest: true
+          # Other workflows can write to this cache. Release binaries are built
+          # without it, so a poisoned entry cannot reach them or the secrets.
+          cache: false
       - name: Run unit tests
         run: make test-coverage
       - name: Build Helm Binaries
@@ -97,6 +100,9 @@ jobs:
         with:
           go-version: '${{ env.GOLANG_VERSION }}'
           check-latest: true
+          # Other workflows can write to this cache. Release binaries are built
+          # without it, so a poisoned entry cannot reach them or the secrets.
+          cache: false
 
       - name: Run unit tests
         run: make test-coverage
