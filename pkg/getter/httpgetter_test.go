@@ -525,6 +525,28 @@ func TestDefaultHTTPTransportReuse(t *testing.T) {
 	require.Equal(t, transport2, transport1, "Expected default transport to be reused")
 }
 
+// Both transports must dial through dialer.
+func TestHTTPTransportDialTimeout(t *testing.T) {
+	tests := []struct {
+		name string
+		opts getterOptions
+	}{
+		{name: "default transport"},
+		{name: "custom TLS transport", opts: getterOptions{insecureSkipVerifyTLS: true}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := HTTPGetter{opts: tt.opts}
+
+			httpClient, err := g.httpClient(g.opts)
+			require.NoError(t, err)
+
+			transport := httpClient.Transport.(*http.Transport)
+			require.NotNil(t, transport.DialContext, "Expected a dialer with a timeout")
+		})
+	}
+}
+
 func TestHTTPTransportOption(t *testing.T) {
 	transport := &http.Transport{}
 
