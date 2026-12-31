@@ -33,10 +33,11 @@ import (
 	"github.com/Masterminds/semver/v3"
 	"sigs.k8s.io/yaml"
 
+	v3chart "helm.sh/helm/v4/internal/chart/v3"
 	"helm.sh/helm/v4/internal/fileutil"
 	"helm.sh/helm/v4/internal/urlutil"
+	"helm.sh/helm/v4/pkg/chart/loader"
 	chart "helm.sh/helm/v4/pkg/chart/v2"
-	"helm.sh/helm/v4/pkg/chart/v2/loader"
 	"helm.sh/helm/v4/pkg/provenance"
 )
 
@@ -140,7 +141,7 @@ func (i IndexFile) MustAdd(md *chart.Metadata, filename, baseURL, digest string)
 	if md.APIVersion == "" {
 		md.APIVersion = chart.APIVersionV1
 	}
-	if err := md.Validate(); err != nil {
+	if err := validateChartMetadata(md); err != nil {
 		return fmt.Errorf("validate failed for %s: %w", filename, err)
 	}
 
@@ -356,16 +357,23 @@ func IndexDirectory(dir, baseURL string) (*IndexFile, error) {
 			parentURL = path.Join(baseURL, parentDir)
 		}
 
+		// Use the version-aware loader so a v3 chart is indexed with its
+		// own loader instead of failing v2 metadata validation and being
+		// silently skipped as "not a chart".
 		c, err := loader.Load(arch)
 		if err != nil {
 			// Assume this is not a chart.
 			continue
 		}
+		md, err := indexMetadata(c)
+		if err != nil {
+			return index, fmt.Errorf("failed reading metadata from %s: %w", fname, err)
+		}
 		hash, err := provenance.DigestFile(arch)
 		if err != nil {
 			return index, err
 		}
-		if err := index.MustAdd(c.Metadata, fname, parentURL, hash); err != nil {
+		if err := index.MustAdd(md, fname, parentURL, hash); err != nil {
 			return index, fmt.Errorf("failed adding to %s to index: %w", fname, err)
 		}
 	}
@@ -414,7 +422,7 @@ func loadIndex(data []byte, source string) (*IndexFile, error) {
 			if v.APIVersion == "" {
 				v.APIVersion = chart.APIVersionV1
 			}
-			if err := v.Validate(); ignoreSkippableChartValidationError(err) != nil {
+			if err := validateChartMetadata(v.Metadata); ignoreSkippableChartValidationError(err) != nil {
 				slog.Warn("skipping loading invalid entry for chart", "name", name, "version", v.Version, "source", source, "error", err)
 				cvs = append(cvs[:idx], cvs[idx+1:]...)
 			}
@@ -441,6 +449,53 @@ func jsonOrYamlUnmarshal(b []byte, i any) error {
 		return json.Unmarshal(b, i)
 	}
 	return yaml.UnmarshalStrict(b, i)
+}
+
+// indexMetadata returns the metadata of a loaded chart in the form stored
+// in an index entry. Entries embed v2 metadata, so a v3 chart's metadata is
+// converted field for field; the two metadata types carry the same fields.
+func indexMetadata(c any) (*chart.Metadata, error) {
+	switch ch := c.(type) {
+	case *chart.Chart:
+		return ch.Metadata, nil
+	case *v3chart.Chart:
+		md := &chart.Metadata{}
+		if err := convertMetadata(ch.Metadata, md); err != nil {
+			return nil, err
+		}
+		return md, nil
+	default:
+		return nil, fmt.Errorf("unsupported chart type %T", c)
+	}
+}
+
+// validateChartMetadata validates index entry metadata with the rules for
+// its apiVersion. A v3 entry is valid in a repository index, so it is checked
+// with the v3 rules instead of being rejected (and dropped) by v2 validation,
+// which only allows v1 and v2. Unknown apiVersion values still fail.
+func validateChartMetadata(md *chart.Metadata) error {
+	if md == nil || md.APIVersion != v3chart.APIVersionV3 {
+		return md.Validate()
+	}
+	md3 := &v3chart.Metadata{}
+	if err := convertMetadata(md, md3); err != nil {
+		return err
+	}
+	if err := md3.Validate(); err != nil {
+		return err
+	}
+	// Copy back so the sanitizing done by Validate is kept.
+	return convertMetadata(md3, md)
+}
+
+// convertMetadata copies metadata between the v2 and v3 metadata types,
+// which carry the same fields, via their JSON form.
+func convertMetadata(from, to any) error {
+	b, err := json.Marshal(from)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(b, to)
 }
 
 // ignoreSkippableChartValidationError inspect the given error and returns nil if
