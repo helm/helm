@@ -356,6 +356,11 @@ func durationFromSecondsFloat(seconds float64) (time.Duration, error) {
 	if nanos > float64(math.MaxInt64) || nanos < float64(math.MinInt64) {
 		return 0, fmt.Errorf("duration nanoseconds overflow: %v", nanos)
 	}
+	// Scaling 1.001 seconds can land just below 1001000000 ns. Only snap
+	// to a whole nanosecond if it converts back to the original seconds.
+	if rounded := math.Round(nanos); rounded/float64(time.Second) == seconds {
+		nanos = rounded
+	}
 	return time.Duration(nanos), nil
 }
 

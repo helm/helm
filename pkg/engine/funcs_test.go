@@ -318,6 +318,23 @@ func TestDurationHelpers(t *testing.T) {
 		tpl:    `{{ durationMilliseconds 1.5 }}`,
 		expect: `1500`,
 	}, {
+		name:   "durationMilliseconds preserves exact milliseconds",
+		tpl:    `{{ durationMilliseconds 1.001 }}`,
+		expect: `1001`,
+	}, {
+		name:   "durationNanoseconds preserves negative numeric strings",
+		tpl:    `{{ durationNanoseconds "-1.001" }}`,
+		expect: `-1001000000`,
+	}, {
+		name:   "durationMilliseconds truncates just below a millisecond boundary",
+		tpl:    `{{ durationMilliseconds . }}`,
+		vars:   math.Nextafter(1.001, 0),
+		expect: `1000`,
+	}, {
+		name:   "durationNanoseconds truncates fractional nanoseconds",
+		tpl:    `{{ durationNanoseconds 0.0000000019 }}`,
+		expect: `1`,
+	}, {
 		name:   "durationMicroseconds int seconds",
 		tpl:    `{{ durationMicroseconds 2 }}`,
 		expect: `2000000`,
