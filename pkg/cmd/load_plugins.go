@@ -189,6 +189,9 @@ func manuallyProcessArgs(args []string) ([]string, []string) {
 
 	for i := 0; i < len(args); i++ {
 		switch a := args[i]; a {
+		case "--":
+			// Let the plugin interpret the separator and everything after it.
+			return known, append(unknown, args[i:]...)
 		case "--debug":
 			known = append(known, a)
 		case isKnown(a):

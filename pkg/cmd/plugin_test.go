@@ -79,6 +79,41 @@ func TestManuallyProcessArgs(t *testing.T) {
 	}
 }
 
+func TestManuallyProcessArgsDoubleDash(t *testing.T) {
+	tests := []struct {
+		name    string
+		args    []string
+		known   []string
+		unknown []string
+	}{
+		{
+			name:    "preserve plugin arguments after separator",
+			args:    []string{"--namespace", "dev", "run", "--", "--namespace", "prod", "--debug"},
+			known:   []string{"--namespace", "dev"},
+			unknown: []string{"run", "--", "--namespace", "prod", "--debug"},
+		},
+		{
+			name:    "separator first",
+			args:    []string{"--", "--namespace=prod", "--", "-n", "other"},
+			known:   []string{},
+			unknown: []string{"--", "--namespace=prod", "--", "-n", "other"},
+		},
+		{
+			name:    "double dash as a flag value",
+			args:    []string{"--kube-context", "--", "--debug", "run"},
+			known:   []string{"--kube-context", "--", "--debug"},
+			unknown: []string{"run"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			known, unknown := manuallyProcessArgs(tt.args)
+			assert.Equal(t, tt.known, known)
+			assert.Equal(t, tt.unknown, unknown)
+		})
+	}
+}
+
 func TestLoadCLIPlugins(t *testing.T) {
 	settings.PluginsDirectory = "testdata/helmhome/helm/plugins"
 	settings.RepositoryConfig = "testdata/helmhome/helm/repositories.yaml"
