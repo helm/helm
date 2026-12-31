@@ -18,10 +18,13 @@ package cmd
 
 import (
 	"fmt"
+	"io"
 	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"helm.sh/helm/v4/pkg/action"
 )
 
 var chartPath = "testdata/testcharts/subchart"
@@ -181,6 +184,37 @@ func TestTemplateCmd(t *testing.T) {
 		},
 	}
 	runTestCmd(t, tests)
+}
+
+func TestTemplateOutputError(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		args  []string
+		debug bool
+	}{
+		{"all manifests", []string{chartPath}, false},
+		{"selected manifest", []string{chartPath, "--show-only", "templates/service.yaml"}, false},
+		{"invalid YAML in debug mode", []string{"testdata/testcharts/chart-with-template-with-invalid-yaml"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			debug := settings.Debug
+			t.Cleanup(func() { settings.Debug = debug })
+			settings.Debug = tc.debug
+
+			r, w := io.Pipe()
+			require.NoError(t, r.Close())
+			defer w.Close()
+
+			cmd := newTemplateCmd(&action.Configuration{}, w)
+			cmd.SetArgs(tc.args)
+			cmd.SetErr(io.Discard)
+			err := cmd.Execute()
+			require.ErrorIs(t, err, io.ErrClosedPipe)
+			if tc.debug {
+				require.ErrorContains(t, err, "YAML parse error")
+			}
+		})
+	}
 }
 
 func TestTemplateCreateNamespaceHelp(t *testing.T) {

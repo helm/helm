@@ -188,10 +188,12 @@ func newTemplateCmd(cfg *action.Configuration, out io.Writer) *cobra.Command {
 						}
 					}
 					for _, m := range manifestsToRender {
-						fmt.Fprintf(out, "---\n%s\n", m)
+						if _, err := fmt.Fprintf(out, "---\n%s\n", m); err != nil {
+							return errors.Join(installErr, err)
+						}
 					}
-				} else {
-					fmt.Fprintf(out, "%s", manifests.String())
+				} else if _, err := fmt.Fprintf(out, "%s", manifests.String()); err != nil {
+					return errors.Join(installErr, err)
 				}
 			}
 
