@@ -14,6 +14,7 @@
 - [Octopus Deploy](https://octopus.com/)  
 - [Omnistrate](https://omnistrate.com)  
 - [Oracle](https://www.oracle.com)  
+- [Oreon IT](https://www.oreonit.com/)  
 - [Percona](https://www.percona.com)  
 - [Qovery](https://www.qovery.com/)  
 - [Samsung SDS](https://www.samsungsds.com/)  
