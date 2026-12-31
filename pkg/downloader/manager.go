@@ -23,6 +23,7 @@ import (
 	"io"
 	stdfs "io/fs"
 	"log"
+	"log/slog"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -83,23 +84,17 @@ type Manager struct {
 	SourceDateEpoch *time.Time
 }
 
-// Build rebuilds a local charts directory from a lockfile.
-//
-// If the lockfile is not present, this will run a Manager.Update()
+// Build rebuilds a local charts directory, including local dependencies,
+// from the charts' lockfiles. If the root lockfile is missing, it runs
+// the same operation as Update.
 //
 // If SkipUpdate is set, this will not update the repository.
 func (m *Manager) Build() error {
-	c, err := m.loadChartDir()
-	if err != nil {
-		return err
-	}
+	return (&dependencyTraversal{build: true, completed: make(map[string]bool)}).process(m)
+}
 
-	// If a lock file is found, run a build from that. Otherwise, just do
-	// an update.
+func (m *Manager) build(c *chart.Chart, traversal *dependencyTraversal) error {
 	lock := c.Lock
-	if lock == nil {
-		return m.Update()
-	}
 
 	// Check that all of the repos we're dependent on actually exist.
 	req := c.Metadata.Dependencies
@@ -110,6 +105,7 @@ func (m *Manager) Build() error {
 	// Fix for: https://github.com/helm/helm/issues/7619
 	var v2Sum string
 	if c.Metadata.APIVersion == chart.APIVersionV1 {
+		var err error
 		v2Sum, err = resolver.HashV2Req(req)
 		if err != nil {
 			return errors.New("the lock file (requirements.lock) is out of sync with the dependencies file (requirements.yaml). Please update the dependencies")
@@ -133,16 +129,21 @@ func (m *Manager) Build() error {
 		}
 	}
 
-	// Check that all of the repos we're dependent on actually exist.
-	if err := m.hasAllRepos(lock.Dependencies); err != nil {
+	if len(traversal.chain) == 1 {
+		// Preserve the repository requirements for a top-level locked build.
+		// Nested charts can use the direct repository URLs pinned by their
+		// locks, including unmanaged repositories resolved during update.
+		if err := m.hasAllRepos(lock.Dependencies); err != nil {
+			return err
+		}
+	}
+
+	if err := traversal.refreshConfiguredRepositories(m); err != nil {
 		return err
 	}
 
-	if !m.SkipUpdate {
-		// For each repo in the file, update the cached copy of that repo
-		if err := m.UpdateRepositories(); err != nil {
-			return err
-		}
+	if err := traversal.processLocalDependencies(m, lock.Dependencies); err != nil {
+		return err
 	}
 
 	// Now we need to fetch every package here into charts/
@@ -155,11 +156,10 @@ func (m *Manager) Build() error {
 // negotiate versions based on that. It will download the versions
 // from remote chart repositories unless SkipUpdate is true.
 func (m *Manager) Update() error {
-	c, err := m.loadChartDir()
-	if err != nil {
-		return err
-	}
+	return (&dependencyTraversal{completed: make(map[string]bool)}).process(m)
+}
 
+func (m *Manager) update(c *chart.Chart, traversal *dependencyTraversal) error {
 	// If no dependencies are found, we consider this a successful
 	// completion.
 	req := c.Metadata.Dependencies
@@ -187,18 +187,19 @@ func (m *Manager) Update() error {
 		return err
 	}
 
-	// For each of the repositories Helm is configured to know about, update
-	// the index information locally.
-	if !m.SkipUpdate {
-		if err := m.UpdateRepositories(); err != nil {
-			return err
-		}
+	if err := traversal.refreshConfiguredRepositories(m); err != nil {
+		return err
 	}
 
 	// Now we need to find out which version of a chart best satisfies the
 	// dependencies in the Chart.yaml
 	lock, err := m.resolve(req, repoNames)
 	if err != nil {
+		return err
+	}
+
+	// Prepare each local chart's dependencies before archiving it.
+	if err := traversal.processLocalDependencies(m, lock.Dependencies); err != nil {
 		return err
 	}
 
@@ -303,7 +304,7 @@ func (m *Manager) downloadAll(deps []*chart.Dependency) error {
 			}
 			continue
 		}
-		if strings.HasPrefix(dep.Repository, "file://") {
+		if resolver.IsLocalDependency(dep.Repository) {
 			if m.Debug {
 				fmt.Fprintf(m.Out, "Archiving %s from repo %s\n", dep.Name, dep.Repository)
 			}
@@ -476,7 +477,7 @@ func (m *Manager) hasAllRepos(deps []*chart.Dependency) error {
 Loop:
 	for _, dd := range deps {
 		// If repo is from local path or OCI, continue
-		if strings.HasPrefix(dd.Repository, "file://") || registry.IsOCI(dd.Repository) {
+		if resolver.IsLocalDependency(dd.Repository) || registry.IsOCI(dd.Repository) {
 			continue
 		}
 
@@ -561,9 +562,6 @@ func (m *Manager) ensureMissingRepos(repoNames map[string]string, deps []*chart.
 func (m *Manager) resolveRepoNames(deps []*chart.Dependency) (map[string]string, error) {
 	rf, err := loadRepoConfig(m.RepositoryConfig)
 	if err != nil {
-		if errors.Is(err, stdfs.ErrNotExist) {
-			return make(map[string]string), nil
-		}
 		return nil, err
 	}
 	repos := rf.Repositories
@@ -579,7 +577,7 @@ func (m *Manager) resolveRepoNames(deps []*chart.Dependency) (map[string]string,
 			continue
 		}
 		// if dep chart is from local path, verify the path is valid
-		if strings.HasPrefix(dd.Repository, "file://") {
+		if resolver.IsLocalDependency(dd.Repository) {
 			if _, err := resolver.GetLocalPath(dd.Repository, m.ChartPath); err != nil {
 				return nil, err
 			}
@@ -867,7 +865,7 @@ func writeLock(chartpath string, lock *chart.Lock, legacyLockfile bool) error {
 
 // archive a dep chart from local directory and save it into destPath
 func tarFromLocalDir(chartpath, name, repo, version, destPath string, sourceDateEpoch *time.Time) (string, error) {
-	if !strings.HasPrefix(repo, "file://") {
+	if !resolver.IsLocalDependency(repo) {
 		return "", fmt.Errorf("wrong format: chart %s repository %s", name, repo)
 	}
 
@@ -916,4 +914,117 @@ func key(name string) (string, error) {
 		return "", nil
 	}
 	return hex.EncodeToString(hash.Sum(nil)), nil
+}
+
+type dependencyTraversal struct {
+	build     bool
+	chain     []string
+	completed map[string]bool
+}
+
+func (t *dependencyTraversal) process(m *Manager) error {
+	path, err := filepath.Abs(m.ChartPath)
+	if err != nil {
+		return err
+	}
+	path, err = filepath.EvalSymlinks(path)
+	if err != nil {
+		return fmt.Errorf("could not find %s: %w", m.ChartPath, err)
+	}
+
+	for i, ancestor := range t.chain {
+		if ancestor == path {
+			cycle := append(t.chain[i:], path)
+			return fmt.Errorf("circular dependency detected:\n%s", strings.Join(cycle, "\n -> "))
+		}
+	}
+	if t.completed[path] {
+		return nil
+	}
+
+	// Resolve a nested chart's relative dependencies from its physical
+	// directory so symlink aliases to the same chart share the same inputs.
+	if len(t.chain) > 0 {
+		m.ChartPath = path
+	}
+
+	c, err := m.loadChartDir()
+	if err != nil {
+		return err
+	}
+	if len(t.chain) == 0 && c.Lock == nil {
+		// Without a top-level lock, build behaves like update for the whole graph.
+		t.build = false
+	}
+
+	t.chain = append(t.chain, path)
+	defer func() { t.chain = t.chain[:len(t.chain)-1] }()
+	switch {
+	case !t.build:
+		err = m.update(c, t)
+	case c.Lock != nil:
+		err = m.build(c, t)
+	case !hasVendoredDependencies(c):
+		err = fmt.Errorf("chart %q has no dependency lock and its vendored dependencies are incomplete; run 'helm dependency update'", c.Name())
+	}
+	if err == nil {
+		t.completed[path] = true
+	}
+	return err
+}
+
+// hasVendoredDependencies allows a locked build to reuse an unlocked chart
+// whose full dependency tree is already present without resolving new versions.
+func hasVendoredDependencies(c *chart.Chart) bool {
+	for _, dep := range c.Metadata.Dependencies {
+		constraint, err := semver.NewConstraint(dep.Version)
+		if err != nil {
+			return false
+		}
+		found := false
+		for _, child := range c.Dependencies() {
+			if child.Name() != dep.Name {
+				continue
+			}
+			version, err := semver.NewVersion(child.Metadata.Version)
+			if err == nil && constraint.Check(version) && hasVendoredDependencies(child) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
+}
+
+func (t *dependencyTraversal) refreshConfiguredRepositories(m *Manager) error {
+	// The root refreshes all configured repositories. Each chart can still
+	// fetch the indexes for the unmanaged repositories it declares.
+	if !m.SkipUpdate && len(t.chain) == 1 {
+		return m.UpdateRepositories()
+	}
+	return nil
+}
+
+func (t *dependencyTraversal) processLocalDependencies(m *Manager, deps []*chart.Dependency) error {
+	for _, dep := range deps {
+		if !resolver.IsLocalDependency(dep.Repository) {
+			continue
+		}
+		chartpath, err := resolver.GetLocalPath(dep.Repository, m.ChartPath)
+		if err != nil {
+			return err
+		}
+
+		man := *m
+		man.ChartPath = chartpath
+		slog.Debug("Processing dependencies for local chart", "chart", dep.Name, "path", chartpath)
+		if err := t.process(&man); err != nil {
+			return fmt.Errorf("processing dependencies for %s: %w", dep.Name, err)
+		}
+	}
+
+	return nil
 }
