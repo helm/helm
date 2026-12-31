@@ -173,6 +173,11 @@ func (t *literalParser) listItem(list []any, i, nestedNameLevel int) ([]any, err
 	if i < 0 {
 		return list, fmt.Errorf("negative %d index not allowed", i)
 	}
+	// A list index nests one level deeper, same as a dot in the name.
+	nestedNameLevel++
+	if nestedNameLevel > MaxNestedNameLevel {
+		return list, fmt.Errorf("value name nested level is greater than maximum supported nested level of %d", MaxNestedNameLevel)
+	}
 	stop := runeSet([]rune{'[', '.', '='})
 
 	switch key, lastRune, err := runesUntilLiteral(t.sc, stop); {

@@ -451,3 +451,29 @@ func TestParseLiteralNestedLevels(t *testing.T) {
 		})
 	}
 }
+
+func TestParseLiteralNestedLevelsViaListIndex(t *testing.T) {
+	errStr := fmt.Sprintf("value name nested level is greater than maximum supported nested level of %d", MaxNestedNameLevel)
+
+	var viaIndex strings.Builder
+	for i := 0; i < MaxNestedNameLevel+2; i++ {
+		viaIndex.WriteString("a[0].")
+	}
+	viaIndex.WriteString("a=value")
+	_, err := ParseLiteral(viaIndex.String())
+	require.EqualError(t, err, errStr)
+
+	_, err = ParseLiteral("a" + strings.Repeat("[0]", MaxNestedNameLevel+2) + "=value")
+	require.EqualError(t, err, errStr)
+
+	// Exactly at the limit still parses; one past it errors.
+	_, err = ParseLiteral("a" + strings.Repeat("[0]", MaxNestedNameLevel) + "=value")
+	require.NoError(t, err)
+
+	_, err = ParseLiteral("a" + strings.Repeat("[0]", MaxNestedNameLevel+1) + "=value")
+	require.EqualError(t, err, errStr)
+
+	got, err := ParseLiteral("a[0].b[0].c=value")
+	require.NoError(t, err)
+	assert.Equal(t, map[string]any{"a": []any{map[string]any{"b": []any{map[string]any{"c": "value"}}}}}, got)
+}
