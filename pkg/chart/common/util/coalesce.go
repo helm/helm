@@ -39,7 +39,9 @@ func concatPrefix(a, b string) string {
 //
 //   - Values in a higher level chart always override values in a lower-level
 //     dependency chart
-//   - Scalar values and arrays are replaced, maps are merged
+//   - Scalar values and arrays of scalars are replaced, maps are merged.
+//     Table elements of an array are merged with the table at the same
+//     index in the lower-precedence array
 //   - A chart has access to all of the variables for it, as well as all of
 //     the values destined for its dependencies.
 func CoalesceValues(chrt chart.Charter, vals map[string]any) (common.Values, error) {
@@ -57,7 +59,9 @@ func CoalesceValues(chrt chart.Charter, vals map[string]any) (common.Values, err
 //
 //   - Values in a higher level chart always override values in a lower-level
 //     dependency chart
-//   - Scalar values and arrays are replaced, maps are merged
+//   - Scalar values and arrays of scalars are replaced, maps are merged.
+//     Table elements of an array are merged with the table at the same
+//     index in the lower-precedence array
 //   - A chart has access to all of the variables for it, as well as all of
 //     the values destined for its dependencies.
 //
@@ -261,6 +265,10 @@ func coalesceValues(printf printFn, c chart.Charter, v map[string]any, prefix st
 					// values.
 					coalesceTablesFullKey(printf, dest, src, concatPrefix(subPrefix, key), merge)
 				}
+			} else if dest, ok := value.([]any); ok {
+				if src, ok := val.([]any); ok {
+					coalesceLists(printf, dest, src, concatPrefix(subPrefix, key), merge)
+				}
 			}
 		} else {
 			// If the key is not in v, copy it from nv.
@@ -351,11 +359,37 @@ func coalesceTablesFullKey(printf printFn, dst, src map[string]any, prefix strin
 			} else {
 				printf("warning: cannot overwrite table with non table for %s (%v)", fullkey, val)
 			}
+		case islist(val) && islist(dv):
+			coalesceLists(printf, dv.([]any), val.([]any), fullkey, merge)
 		case istable(dv) && val != nil:
 			printf("warning: destination for %s is a table. Ignoring non-table value (%v)", fullkey, val)
 		}
 	}
 	return dst
+}
+
+// coalesceLists merges table elements of src into the table elements at the
+// same index in dst, so that overriding one field of a list element (for
+// example via --set ingress.hosts[0].host) does not drop the element's other
+// fields from the chart defaults. Scalar elements and the length of dst are
+// left untouched: arrays of scalars are still replaced, not merged.
+func coalesceLists(printf printFn, dst, src []any, prefix string, merge bool) {
+	for i := 0; i < len(dst) && i < len(src); i++ {
+		fullkey := fmt.Sprintf("%s[%d]", prefix, i)
+		switch {
+		case istable(dst[i]) && istable(src[i]):
+			coalesceTablesFullKey(printf, dst[i].(map[string]any), src[i].(map[string]any), fullkey, merge)
+		case islist(dst[i]) && islist(src[i]):
+			coalesceLists(printf, dst[i].([]any), src[i].([]any), fullkey, merge)
+		case istable(src[i]) && dst[i] != nil:
+			// Same warnings as the map path in coalesceTablesFullKey, so a
+			// shape mismatch inside a list doesn't drop the default element
+			// silently.
+			printf("warning: cannot overwrite table with non table for %s (%v)", fullkey, src[i])
+		case istable(dst[i]) && src[i] != nil:
+			printf("warning: destination for %s is a table. Ignoring non-table value (%v)", fullkey, src[i])
+		}
+	}
 }
 
 // cleanNilValues recursively removes nil entries in-place from a map so that chart
@@ -373,5 +407,10 @@ func cleanNilValues(m map[string]any) {
 // istable is a special-purpose function to see if the present thing matches the definition of a YAML table.
 func istable(v any) bool {
 	_, ok := v.(map[string]any)
+	return ok
+}
+
+func islist(v any) bool {
+	_, ok := v.([]any)
 	return ok
 }
