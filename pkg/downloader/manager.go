@@ -397,8 +397,9 @@ func parseOCIRef(chartRef string) (string, string, error) {
 //
 // Because it requires tar file introspection, it is more intensive than a basic move.
 //
-// This will only return errors that should stop processing entirely. Other errors
-// will emit log messages or be ignored.
+// This will only return errors that should stop processing entirely, such as a
+// chart that can't be moved into dest. Other errors will emit log messages or be
+// ignored.
 func (m *Manager) safeMoveDeps(deps []*chart.Dependency, source, dest string) error {
 	existsInSourceDirectory := map[string]bool{}
 	isLocalDependency := map[string]bool{}
@@ -432,8 +433,7 @@ func (m *Manager) safeMoveDeps(deps []*chart.Dependency, source, dest string) er
 		}
 		// NOTE: no need to delete the dest; os.Rename replaces it.
 		if err := fs.RenameWithFallback(sourcefile, destfile); err != nil {
-			fmt.Fprintf(m.Out, "Unable to move %s to charts dir %s (Skipping)", sourcefile, err)
-			continue
+			return fmt.Errorf("unable to move %s to %s: %w", sourcefile, destfile, err)
 		}
 	}
 

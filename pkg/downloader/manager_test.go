@@ -17,9 +17,11 @@ package downloader
 
 import (
 	"bytes"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -285,6 +287,53 @@ func TestUpdateBeforeBuild(t *testing.T) {
 	// Update before Build. see issue: https://github.com/helm/helm/issues/7101
 	require.NoError(t, m.Update())
 	require.NoError(t, m.Build())
+}
+
+func TestUpdateFailsWhenChartsDirIsReadOnly(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a charts directory the user can't write to")
+	}
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "repositories.yaml"), nil, 0o644))
+
+	d := &chart.Chart{Metadata: &chart.Metadata{Name: "dep-chart", Version: "0.1.0", APIVersion: "v2"}}
+	require.NoError(t, chartutil.SaveDir(d, dir))
+	c := &chart.Chart{
+		Metadata: &chart.Metadata{
+			Name:       "with-dependency",
+			Version:    "0.1.0",
+			APIVersion: "v2",
+			Dependencies: []*chart.Dependency{{
+				Name:       d.Metadata.Name,
+				Version:    ">=0.1.0",
+				Repository: "file://../dep-chart",
+			}},
+		},
+	}
+	require.NoError(t, chartutil.SaveDir(c, dir))
+
+	m := &Manager{
+		ChartPath:        filepath.Join(dir, c.Metadata.Name),
+		Out:              io.Discard,
+		RepositoryConfig: filepath.Join(dir, "repositories.yaml"),
+		RepositoryCache:  dir,
+	}
+	require.NoError(t, m.Update())
+	lockFile := filepath.Join(m.ChartPath, "Chart.lock")
+	lock, err := os.ReadFile(lockFile)
+	require.NoError(t, err)
+
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "dep-chart", "Chart.yaml"), []byte("apiVersion: v2\nname: dep-chart\nversion: 0.2.0\n"), 0o644))
+	chartsDir := filepath.Join(m.ChartPath, "charts")
+	require.NoError(t, os.Chmod(chartsDir, 0o555))
+	t.Cleanup(func() { _ = os.Chmod(chartsDir, 0o755) })
+
+	require.ErrorContains(t, m.Update(), "unable to move")
+	assert.FileExists(t, filepath.Join(chartsDir, "dep-chart-0.1.0.tgz"))
+	assert.NoFileExists(t, filepath.Join(chartsDir, "dep-chart-0.2.0.tgz"))
+	got, err := os.ReadFile(lockFile)
+	require.NoError(t, err)
+	assert.Equal(t, string(lock), string(got))
 }
 
 // TestUpdateWithNoRepo is for the case of a dependency that has no repo listed.
