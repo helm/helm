@@ -173,3 +173,30 @@ chapter:
 	require.NoErrorf(t, err, "Failed to get title: %v", d)
 	assert.Equalf(t, "Moby Dick", v, "Failed to return values for root key title: got %s\n%v", v, d)
 }
+
+func TestPathValueTables(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		table any
+	}{
+		{"map", map[string]any{"enabled": true}},
+		{"values", Values{"enabled": true}},
+		{"nil values", Values(nil)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			values := Values{"service": tc.table, "nested": Values{"service": tc.table}}
+			for _, path := range []string{"service", "nested.service"} {
+				table, err := values.Table(path)
+				require.NoError(t, err)
+				value, err := values.PathValue(path)
+				assert.Equal(t, ErrNoValue{"service"}, err)
+				assert.Nil(t, value)
+				if table != nil {
+					enabled, err := values.PathValue(path + ".enabled")
+					require.NoError(t, err)
+					assert.Equal(t, true, enabled)
+				}
+			}
+		})
+	}
+}

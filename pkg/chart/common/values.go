@@ -130,8 +130,12 @@ type ReleaseOptions struct {
 
 // istable is a special-purpose function to see if the present thing matches the definition of a YAML table.
 func istable(v any) bool {
-	_, ok := v.(map[string]any)
-	return ok
+	switch v.(type) {
+	case map[string]any, Values:
+		return true
+	default:
+		return false
+	}
 }
 
 // PathValue takes a path that traverses a YAML structure and returns the value at the end of that path.
