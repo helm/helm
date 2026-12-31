@@ -127,6 +127,33 @@ func TestParseMessageBlock(t *testing.T) {
 	assert.Equalf(t, "sha256:c6841b3a895f1444a6738b5d04564a57e860ce42f8519c3be807fb6d9bee7888", hash, "Unexpected hash: %q", hash)
 }
 
+func TestParseMessageBlockSeparatorInMetadata(t *testing.T) {
+	// The metadata itself contains a line consisting only of "..."
+	// (e.g. inside a block scalar description). The checksums section
+	// written by messageBlock follows the last separator and must
+	// still be found instead of being silently dropped.
+	block := "name: demo\ndescription: |\n  First line.\n  ...\n  Text after the marker.\nversion: 0.1.0\n...\nfiles:\n  demo-0.1.0.tgz: \"sha256:abc\"\n"
+	var metadata struct {
+		Name        string `json:"name"`
+		Description string `json:"description"`
+		Version     string `json:"version"`
+	}
+	sc := &SumCollection{}
+	require.NoError(t, ParseMessageBlock([]byte(block), &metadata, sc))
+	assert.Equal(t, "demo", metadata.Name)
+	assert.Contains(t, metadata.Description, "...")
+	assert.Equal(t, "0.1.0", metadata.Version)
+	assert.Equal(t, "sha256:abc", sc.Files["demo-0.1.0.tgz"])
+}
+
+func TestParseMessageBlockTrailingContentAfterChecksums(t *testing.T) {
+	// Content after a further separator must not be silently ignored:
+	// it is not a checksums section, so parsing must fail.
+	block := "name: demo\n...\nfiles:\n  demo-0.1.0.tgz: \"sha256:abc\"\n...\nextra: content\n"
+	sc := &SumCollection{}
+	assert.Error(t, ParseMessageBlock([]byte(block), nil, sc))
+}
+
 func TestLoadKey(t *testing.T) {
 	k, err := loadKey(testKeyfile)
 	require.NoError(t, err)
