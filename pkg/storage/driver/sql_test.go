@@ -32,15 +32,19 @@ import (
 	rspb "helm.sh/helm/v4/pkg/release/v1"
 )
 
-const recentTimestampTolerance = time.Second
-
 func recentUnixTimestamp() sqlmock.Argument {
-	return recentUnixTimestampArgument{}
+	return recentUnixTimestampArgument{
+		minSec: time.Now().Unix(),
+		nowFn:  func() int64 { return time.Now().Unix() },
+	}
 }
 
-type recentUnixTimestampArgument struct{}
+type recentUnixTimestampArgument struct {
+	minSec int64
+	nowFn  func() int64
+}
 
-func (recentUnixTimestampArgument) Match(value driver.Value) bool {
+func (a recentUnixTimestampArgument) Match(value driver.Value) bool {
 	var ts int64
 	switch v := value.(type) {
 	case int:
@@ -51,12 +55,26 @@ func (recentUnixTimestampArgument) Match(value driver.Value) bool {
 		return false
 	}
 
-	diff := time.Since(time.Unix(ts, 0))
-	if diff < 0 {
-		diff = -diff
+	nowSec := time.Now().Unix()
+	if a.nowFn != nil {
+		nowSec = a.nowFn()
 	}
 
-	return diff <= recentTimestampTolerance
+	return ts >= a.minSec && ts <= nowSec
+}
+
+func TestRecentUnixTimestampMatcher(t *testing.T) {
+	matcher := recentUnixTimestampArgument{
+		minSec: 1700000000,
+		nowFn:  func() int64 { return 1700000005 },
+	}
+
+	assert.True(t, matcher.Match(1700000000), "should match timestamp at expectation creation second")
+	assert.True(t, matcher.Match(int64(1700000001)), "should match timestamp after crossing second boundary")
+	assert.True(t, matcher.Match(1700000005), "should match timestamp at match second")
+	assert.False(t, matcher.Match(1699999999), "should reject timestamp before expectation creation")
+	assert.False(t, matcher.Match(int64(1700000006)), "should reject timestamp in the future")
+	assert.False(t, matcher.Match("1700000000"), "should reject non-integer value")
 }
 
 func TestSQLName(t *testing.T) {
