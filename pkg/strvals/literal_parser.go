@@ -81,6 +81,18 @@ func runesUntilLiteral(in io.RuneReader, stop map[rune]bool) ([]rune, rune, erro
 		case e != nil:
 			return v, r, e
 		case inMap(r, stop):
+			// Only backslashes immediately before a key delimiter escape it.
+			// Each pair leaves one backslash. Values have no delimiters.
+			n := len(v)
+			for n > 0 && v[n-1] == '\\' {
+				n--
+			}
+			slashes := len(v) - n
+			v = v[:n+slashes/2]
+			if slashes%2 != 0 {
+				v = append(v, r)
+				continue
+			}
 			return v, r, nil
 		default:
 			v = append(v, r)

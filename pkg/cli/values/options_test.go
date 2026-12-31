@@ -326,6 +326,16 @@ func TestMergeValuesCLI(t *testing.T) {
 			},
 		},
 		{
+			name: "set literal overrides the same escaped key as set",
+			opts: Options{
+				Values:        []string{`annotations.example\.com/path=old`},
+				LiteralValues: []string{`annotations.example\.com/path=a,b\c`},
+			},
+			expected: map[string]any{
+				"annotations": map[string]any{"example.com/path": `a,b\c`},
+			},
+		},
+		{
 			name: "multiple options",
 			opts: Options{
 				Values:        []string{"a=foo"},
