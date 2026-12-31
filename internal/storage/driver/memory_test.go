@@ -75,6 +75,30 @@ func TestMemoryCreate(t *testing.T) {
 	}
 }
 
+func TestMemoryConcurrentSetNamespace(t *testing.T) {
+	mem := NewMemory()
+	for _, namespace := range []string{"first", "second"} {
+		rls := releaseStub("app", 1, namespace, common.StatusDeployed)
+		require.NoError(t, mem.Create(testKey(rls.Name, rls.Version), rls))
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 100 {
+			mem.SetNamespace("first")
+			mem.SetNamespace("second")
+		}
+	}()
+
+	for range 100 {
+		releases, err := mem.Query(map[string]string{"status": "deployed"})
+		assert.NoError(t, err)
+		assert.Len(t, releases, 1)
+	}
+	<-done
+}
+
 func TestMemoryGet(t *testing.T) {
 	tests := []struct {
 		desc      string

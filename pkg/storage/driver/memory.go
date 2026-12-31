@@ -58,6 +58,7 @@ func NewMemory() *Memory {
 // SetNamespace sets a specific namespace in which releases will be accessed.
 // An empty string indicates all namespaces (for the list operation)
 func (mem *Memory) SetNamespace(ns string) {
+	defer unlock(mem.wlock())
 	mem.namespace = ns
 }
 
@@ -168,7 +169,7 @@ func (mem *Memory) Create(key string, rel release.Releaser) error {
 	if namespace == "" {
 		namespace = defaultNamespace
 	}
-	mem.SetNamespace(namespace)
+	mem.namespace = namespace
 
 	if _, ok := mem.cache[namespace]; !ok {
 		mem.cache[namespace] = memReleases{}
@@ -199,7 +200,7 @@ func (mem *Memory) Update(key string, rel release.Releaser) error {
 	if namespace == "" {
 		namespace = defaultNamespace
 	}
-	mem.SetNamespace(namespace)
+	mem.namespace = namespace
 
 	if _, ok := mem.cache[namespace]; ok {
 		if rs, ok := mem.cache[namespace][rls.Name]; ok && rs.Exists(key) {
