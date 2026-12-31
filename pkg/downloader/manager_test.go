@@ -31,6 +31,7 @@ import (
 	"helm.sh/helm/v4/pkg/chart/v2/loader"
 	chartutil "helm.sh/helm/v4/pkg/chart/v2/util"
 	"helm.sh/helm/v4/pkg/getter"
+	"helm.sh/helm/v4/pkg/registry"
 	"helm.sh/helm/v4/pkg/repo/v1"
 	"helm.sh/helm/v4/pkg/repo/v1/repotest"
 )
@@ -49,6 +50,31 @@ func TestVersionEquals(t *testing.T) {
 
 	for _, tt := range tests {
 		assert.Equal(t, tt.expect, versionEquals(tt.v1, tt.v2), "%s: failed comparison of %q and %q (expect equal: %t)", tt.name, tt.v1, tt.v2, tt.expect)
+	}
+}
+
+func TestParseOCIRef(t *testing.T) {
+	for _, ref := range []string{
+		"oci://registry.example.org/team/app",
+		"oci://localhost:5000/team/app",
+		"oci://[::1]/team/app",
+		"oci://[2001:db8::1]:5000/team/app",
+	} {
+		t.Run(ref, func(t *testing.T) {
+			const tag = "1.2.3+build.4"
+			chart, version, err := parseOCIRef(ref + ":" + tag)
+			require.NoError(t, err)
+			require.Equal(t, ref, chart)
+			require.Equal(t, tag, version)
+
+			downloader := ChartDownloader{RegistryClient: &registry.Client{}}
+			_, resolved, err := downloader.ResolveChartVersion(chart, version)
+			require.NoError(t, err)
+			assert.Equal(t, ref+":"+tag, resolved.String())
+
+			_, _, err = parseOCIRef(ref)
+			assert.Error(t, err, "a registry port is not a chart tag")
+		})
 	}
 }
 
