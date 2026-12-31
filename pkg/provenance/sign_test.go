@@ -262,6 +262,23 @@ func TestDecryptKey(t *testing.T) {
 	}), "Expected an error when giving a bogus passphrase")
 }
 
+func TestNewFromKeyringUnknownID(t *testing.T) {
+	s, err := NewFromKeyring(testPubfile, "No Such Person XYZ")
+	require.Error(t, err, "Expected an error when the id matches no key in the keyring")
+	assert.Contains(t, err.Error(), "No Such Person XYZ")
+	assert.Nil(t, s.Entity)
+
+	// A substring match still selects the key.
+	s, err = NewFromKeyring(testPubfile, "Helm Testing")
+	require.NoError(t, err)
+	assert.NotNil(t, s.Entity)
+
+	// An empty id still returns a Signatory with no entity selected.
+	s, err = NewFromKeyring(testPubfile, "")
+	require.NoError(t, err)
+	assert.Nil(t, s.Entity)
+}
+
 func TestClearSign(t *testing.T) {
 	signer, err := NewFromFiles(testKeyfile, testPubfile)
 	require.NoError(t, err)
