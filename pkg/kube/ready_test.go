@@ -17,6 +17,8 @@ package kube
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -26,12 +28,16 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apiextv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apiextv1beta1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1beta1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/cli-runtime/pkg/resource"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/kubernetes/scheme"
+	restfake "k8s.io/client-go/rest/fake"
 )
 
 const defaultNamespace = metav1.NamespaceDefault
@@ -1551,4 +1557,105 @@ func newcrdReady(name string, crdBetaStatus apiextv1.CustomResourceDefinitionSta
 func intToInt32(i int) *int32 {
 	i32 := int32(i)
 	return &i32
+}
+
+func Test_ReadyChecker_IsReady_CRD(t *testing.T) {
+	// ready.go converts CRDs to the typed object in two places, one per API
+	// version, so each version gets its own cases.
+	tests := []struct {
+		name string
+		crd  runtime.Object
+		want bool
+	}{
+		{
+			name: "v1 established",
+			crd: &apiextv1.CustomResourceDefinition{
+				APIVersion: apiextv1.SchemeGroupVersion.String(),
+				Kind:       "CustomResourceDefinition",
+				Name:       "widgets.example.com",
+				Status: apiextv1.CustomResourceDefinitionStatus{
+					Conditions: []apiextv1.CustomResourceDefinitionCondition{
+						{Type: apiextv1.Established, Status: apiextv1.ConditionTrue},
+					},
+				},
+			},
+			want: true,
+		},
+		{
+			name: "v1 not established",
+			crd: &apiextv1.CustomResourceDefinition{
+				APIVersion: apiextv1.SchemeGroupVersion.String(),
+				Kind:       "CustomResourceDefinition",
+				Name:       "widgets.example.com",
+			},
+			want: false,
+		},
+		{
+			name: "v1beta1 established",
+			crd: &apiextv1beta1.CustomResourceDefinition{
+				APIVersion: apiextv1beta1.SchemeGroupVersion.String(),
+				Kind:       "CustomResourceDefinition",
+				Name:       "widgets.example.com",
+				Status: apiextv1beta1.CustomResourceDefinitionStatus{
+					Conditions: []apiextv1beta1.CustomResourceDefinitionCondition{
+						{Type: apiextv1beta1.Established, Status: apiextv1beta1.ConditionTrue},
+					},
+				},
+			},
+			want: true,
+		},
+		{
+			name: "v1beta1 not established",
+			crd: &apiextv1beta1.CustomResourceDefinition{
+				APIVersion: apiextv1beta1.SchemeGroupVersion.String(),
+				Kind:       "CustomResourceDefinition",
+				Name:       "widgets.example.com",
+			},
+			want: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			body, err := json.Marshal(tt.crd)
+			require.NoError(t, err)
+
+			obj := &unstructured.Unstructured{}
+			require.NoError(t, obj.UnmarshalJSON(body))
+			resp, err := newResponseJSON(http.StatusOK, body)
+			require.NoError(t, err)
+
+			// The object comes back from the API server as unstructured and is
+			// converted to the typed CRD with Helm's own scheme.
+			gvk := obj.GroupVersionKind()
+			info := &resource.Info{
+				Name:   obj.GetName(),
+				Object: obj,
+				Mapping: &meta.RESTMapping{
+					Resource:         gvk.GroupVersion().WithResource("customresourcedefinitions"),
+					GroupVersionKind: gvk,
+					Scope:            meta.RESTScopeRoot,
+				},
+				Client: &restfake.RESTClient{NegotiatedSerializer: unstructuredSerializer, Resp: resp},
+			}
+
+			c := NewReadyChecker(fake.NewClientset())
+			got, err := c.IsReady(t.Context(), info)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestPackageDoesNotRegisterTypesInGlobalScheme(t *testing.T) {
+	// Programs that embed Helm use client-go's shared scheme.Scheme to decide
+	// how to handle objects, so importing this package must not change it.
+	//
+	// The check covers the whole test binary on purpose: an init() in this
+	// package or in anything it imports that registers the API extension types
+	// in scheme.Scheme makes this test fail, and that is the regression it is
+	// meant to catch. It is not a flake. A test that needs these types must
+	// use its own scheme, such as kubernetesNativeScheme(), rather than
+	// register them in scheme.Scheme, or this test would depend on test order.
+	assert.False(t, scheme.Scheme.IsGroupRegistered(apiextv1.GroupName))
 }
