@@ -528,6 +528,50 @@ func TestDownloadToCacheContentDigest(t *testing.T) {
 	}
 }
 
+func TestDownloadProvenanceWithQuery(t *testing.T) {
+	const chartPath = "/charts%2Fstable/demo-1.0.0.tgz"
+	const query = "?channel=a%2Fb&mirror=2"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.RequestURI {
+		case chartPath + query:
+			_, _ = w.Write([]byte("chart"))
+		case chartPath + ".prov" + query:
+			_, _ = w.Write([]byte("provenance"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	ref := srv.URL + chartPath + query
+	for _, method := range []string{"DownloadTo", "DownloadToCache"} {
+		t.Run(method, func(t *testing.T) {
+			c := ChartDownloader{
+				Out:              os.Stderr,
+				Verify:           VerifyLater,
+				RepositoryConfig: repoConfig,
+				RepositoryCache:  repoCache,
+				Getters:          getter.All(&cli.EnvSettings{}),
+				ContentCache:     t.TempDir(),
+			}
+			var provPath string
+			if method == "DownloadTo" {
+				path, _, err := c.DownloadTo(ref, "", t.TempDir())
+				require.NoError(t, err)
+				provPath = path + ".prov"
+			} else {
+				_, _, err := c.DownloadToCache(ref, "")
+				require.NoError(t, err)
+				provPath, err = c.Cache.Get(sha256.Sum256([]byte("chart")), CacheProv)
+				require.NoError(t, err)
+			}
+			data, err := os.ReadFile(provPath)
+			require.NoError(t, err)
+			assert.Equal(t, "provenance", string(data))
+		})
+	}
+}
+
 func TestDownloadToCachePassesOptionsToProvenance(t *testing.T) {
 	chartData, err := os.ReadFile("testdata/signtest-0.1.0.tgz")
 	require.NoError(t, err)

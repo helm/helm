@@ -87,6 +87,15 @@ type ChartDownloader struct {
 	Cache Cache
 }
 
+// provenanceURL appends the suffix to the chart path, before any query or fragment.
+func provenanceURL(u url.URL) string {
+	u.Path += ".prov"
+	if u.RawPath != "" {
+		u.RawPath += ".prov"
+	}
+	return u.String()
+}
+
 // DownloadTo retrieves a chart. Depending on the settings, it may also download a provenance file.
 //
 // If Verify is set to VerifyNever, the verification will be nil.
@@ -185,10 +194,11 @@ func (c *ChartDownloader) DownloadTo(ref, version, dest string) (string, *proven
 			}
 		}
 		if !found {
-			body, err = g.Get(u.String()+".prov", c.Options...)
+			provURL := provenanceURL(*u)
+			body, err = g.Get(provURL, c.Options...)
 			if err != nil {
 				if c.Verify == VerifyAlways {
-					return destfile, ver, fmt.Errorf("failed to fetch provenance %q", u.String()+".prov")
+					return destfile, ver, fmt.Errorf("failed to fetch provenance %q", provURL)
 				}
 				fmt.Fprintf(c.Out, "WARNING: Verification not found for %s: %s\n", ref, err)
 				return destfile, ver, nil
@@ -301,10 +311,11 @@ func (c *ChartDownloader) DownloadToCache(ref, version string) (string, *provena
 				return pth, ver, err
 			}
 
-			body, err := g.Get(u.String()+".prov", c.Options...)
+			provURL := provenanceURL(*u)
+			body, err := g.Get(provURL, c.Options...)
 			if err != nil {
 				if c.Verify == VerifyAlways {
-					return pth, ver, fmt.Errorf("failed to fetch provenance %q", u.String()+".prov")
+					return pth, ver, fmt.Errorf("failed to fetch provenance %q", provURL)
 				}
 				fmt.Fprintf(c.Out, "WARNING: Verification not found for %s: %s\n", ref, err)
 				return pth, ver, nil
