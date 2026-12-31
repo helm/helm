@@ -62,6 +62,7 @@ func TestEqual(t *testing.T) {
 		{"%/1234", "%/1234", true},
 		{"%/1234", "%/123", false},
 		{"/1234", "%/1234", false},
+		{"http://example.com/a/b", "http://example.com/a\\b", false},
 	} {
 		assert.Equal(t, tt.match, Equal(tt.a, tt.b), "Expected %q==%q to be %t", tt.a, tt.b, tt.match)
 	}

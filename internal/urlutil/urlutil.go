@@ -58,7 +58,7 @@ func Equal(a, b string) bool {
 		if u.Path == "" {
 			u.Path = "/"
 		}
-		u.Path = filepath.Clean(u.Path)
+		u.Path = path.Clean(u.Path)
 	}
 	return au.String() == bu.String()
 }
