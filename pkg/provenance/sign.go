@@ -133,7 +133,7 @@ func NewFromKeyring(keyringfile, id string) (*Signatory, error) {
 				return s, nil
 			}
 			if strings.Contains(n, id) {
-				if candidate != nil {
+				if candidate != nil && candidate != e {
 					vague = true
 				}
 				candidate = e

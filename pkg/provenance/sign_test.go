@@ -25,6 +25,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ProtonMail/go-crypto/openpgp"
 	"github.com/ProtonMail/go-crypto/openpgp/armor"
 	pgperrors "github.com/ProtonMail/go-crypto/openpgp/errors"
 	"github.com/ProtonMail/go-crypto/openpgp/packet"
@@ -421,4 +422,38 @@ func readSumFile(sumfile string) (string, error) {
 	sig := string(data)
 	parts := strings.SplitN(sig, " ", 2)
 	return parts[0], nil
+}
+
+func TestNewFromKeyringSubstringMatchesOneKeyWithTwoIdentities(t *testing.T) {
+	e, err := openpgp.NewEntity("Alice Dev", "", "alice@example.com", nil)
+	require.NoError(t, err)
+	require.NoError(t, e.AddUserId("Alice Ops", "", "alice-ops@example.com", nil))
+
+	keyring := filepath.Join(t.TempDir(), "keyring.gpg")
+	f, err := os.Create(keyring)
+	require.NoError(t, err)
+	require.NoError(t, e.Serialize(f))
+	require.NoError(t, f.Close())
+
+	// "Alice" matches both identities, but they belong to a single key,
+	// so this is not an ambiguous match.
+	s, err := NewFromKeyring(keyring, "Alice")
+	require.NoError(t, err)
+	require.NotNil(t, s.Entity)
+	assert.Len(t, s.Entity.Identities, 2)
+}
+
+func TestNewFromKeyringSubstringMatchesTwoKeys(t *testing.T) {
+	keyring := filepath.Join(t.TempDir(), "keyring.gpg")
+	f, err := os.Create(keyring)
+	require.NoError(t, err)
+	for _, name := range []string{"Alice Dev", "Alice Ops"} {
+		e, err := openpgp.NewEntity(name, "", "alice@example.com", nil)
+		require.NoError(t, err)
+		require.NoError(t, e.Serialize(f))
+	}
+	require.NoError(t, f.Close())
+
+	_, err = NewFromKeyring(keyring, "Alice")
+	require.ErrorContains(t, err, "more than one key")
 }
