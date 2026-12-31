@@ -269,6 +269,10 @@ func processImportValues(c *chart.Chart, merge bool) error {
 	for _, r := range c.Metadata.Dependencies {
 		var outiv []any
 		for _, riv := range r.ImportValues {
+			// A previous pass stores both import forms as map[string]string.
+			if iv, ok := riv.(map[string]string); ok {
+				riv = map[string]any{"child": iv["child"], "parent": iv["parent"]}
+			}
 			switch iv := riv.(type) {
 			case map[string]any:
 				child := fmt.Sprintf("%v", iv["child"])
