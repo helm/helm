@@ -322,6 +322,19 @@ func TestDurationHelpers(t *testing.T) {
 		tpl:    `{{ durationMilliseconds 1.001 }}`,
 		expect: `1001`,
 	}, {
+		name:   "durationMilliseconds preserves milliseconds at 100 days",
+		tpl:    `{{ durationMilliseconds 8640000.006 }}`,
+		expect: `8640000006`,
+	}, {
+		name:   "durationNanoseconds preserves negative milliseconds at 100 days",
+		tpl:    `{{ durationNanoseconds "-8640000.006" }}`,
+		expect: `-8640000006000000`,
+	}, {
+		name:   "durationMilliseconds truncates the float below a large millisecond boundary",
+		tpl:    `{{ durationMilliseconds . }}`,
+		vars:   math.Nextafter(8640000.006, 0),
+		expect: `8640000005`,
+	}, {
 		name:   "durationNanoseconds preserves negative numeric strings",
 		tpl:    `{{ durationNanoseconds "-1.001" }}`,
 		expect: `-1001000000`,
@@ -330,6 +343,10 @@ func TestDurationHelpers(t *testing.T) {
 		tpl:    `{{ durationMilliseconds . }}`,
 		vars:   math.Nextafter(1.001, 0),
 		expect: `1000`,
+	}, {
+		name:   "durationNanoseconds preserves whole nanoseconds below a millisecond",
+		tpl:    `{{ durationNanoseconds 0.000000015 }}`,
+		expect: `15`,
 	}, {
 		name:   "durationNanoseconds truncates fractional nanoseconds",
 		tpl:    `{{ durationNanoseconds 0.0000000019 }}`,
