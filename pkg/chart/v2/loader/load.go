@@ -26,6 +26,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
@@ -192,7 +193,9 @@ func loadFiles(files []*archive.BufferedFile, depth int, budget *archive.Budgete
 		return c, err
 	}
 
-	for n, files := range subcharts {
+	// Iterate in sorted key order, not random Go map iteration order, for reproducible tarballs when saving
+	for _, n := range slices.Sorted(maps.Keys(subcharts)) {
+		files := subcharts[n]
 		var sc *chart.Chart
 		var err error
 		switch {
