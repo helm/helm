@@ -124,7 +124,7 @@ func TestSearchRepoIndexErrors(t *testing.T) {
 	}
 	require.NoError(t, rf.WriteFile(repoFile, 0o600))
 
-	cmd := fmt.Sprintf("search repo alpine --repository-config %s --repository-cache %s", repoFile, dir)
+	cmd := fmt.Sprintf("search repo alpine --repository-config %q --repository-cache %q", repoFile, dir)
 
 	t.Run("corrupt and missing indexes are skipped", func(t *testing.T) {
 		t.Setenv("HELM_MAX_INDEX_ENTRIES", "")
