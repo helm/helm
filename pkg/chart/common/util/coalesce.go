@@ -318,7 +318,7 @@ func coalesceTablesFullKey(printf printFn, dst, src map[string]any, prefix strin
 	if dst == nil {
 		return src
 	}
-	// Track original non-nil src keys before modifying src
+	// Track original non-nil src keys and nil dst keys without modifying src.
 	// This lets us distinguish between user nullifying a chart default vs
 	// user setting nil for a key not in chart defaults.
 	srcOriginalNonNil := make(map[string]bool)
@@ -327,9 +327,10 @@ func coalesceTablesFullKey(printf printFn, dst, src map[string]any, prefix strin
 			srcOriginalNonNil[key] = true
 		}
 	}
+	dstNil := make(map[string]bool)
 	for key, val := range dst {
 		if val == nil {
-			src[key] = nil
+			dstNil[key] = true
 		}
 	}
 	// Because dest has higher precedence than src, dest values override src
@@ -338,13 +339,18 @@ func coalesceTablesFullKey(printf printFn, dst, src map[string]any, prefix strin
 		fullkey := concatPrefix(prefix, key)
 		dv, ok := dst[key]
 		switch {
-		case ok && !merge && dv == nil && srcOriginalNonNil[key]:
+		case dstNil[key] && !merge && srcOriginalNonNil[key]:
 			// When coalescing (not merging), if dst has nil and src has a non-nil
 			// value, the user is nullifying a chart default - remove the key.
 			// But if src also has nil (or key not in src), preserve the nil
 			delete(dst, key)
 		case !ok:
 			dst[key] = val
+		case dstNil[key]:
+			// A nil destination keeps its nil, and nothing is reported: before
+			// the source map stopped being mutated, these keys had src[key]
+			// cleared ahead of this loop, so the table branches below never ran
+			// for them and MergeTables stayed quiet.
 		case istable(val):
 			if istable(dv) {
 				coalesceTablesFullKey(printf, dv.(map[string]any), val.(map[string]any), fullkey, merge)
