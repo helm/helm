@@ -197,16 +197,20 @@ func (t *parser) key(data map[string]any, nestedNameLevel int) (reterr error) {
 				return fmt.Errorf("error parsing index: %w", err)
 			}
 			kk := string(k)
-			// Find or create target list
+			// Find or create target list. Copy an existing list so a failed
+			// parse cannot partially mutate the caller's slice.
 			list := []any{}
-			if _, ok := data[kk]; ok {
-				list = data[kk].([]any)
+			if existing, ok := data[kk]; ok {
+				list = append([]any(nil), existing.([]any)...)
 			}
 
 			// Now we need to get the value after the ].
 			list, err = t.listItem(list, i, nestedNameLevel)
+			if err != nil && !errors.Is(err, io.EOF) {
+				return err
+			}
 			set(data, kk, list)
-			return err
+			return nil
 		case last == '=':
 			if t.isjsonval {
 				empval, err := t.emptyVal()
@@ -251,6 +255,9 @@ func (t *parser) key(data map[string]any, nestedNameLevel int) (reterr error) {
 					return e
 				}
 				v, e := t.reader(rs)
+				if e != nil && !errors.Is(e, io.EOF) {
+					return e
+				}
 				set(data, string(k), v)
 				return e
 			default:
@@ -415,15 +422,15 @@ func (t *parser) listItem(list []any, i, nestedNameLevel int) ([]any, error) {
 			var ok bool
 			inner, ok = list[i].(map[string]any)
 			if !ok {
-				// We have indices out of order. Initialize empty value.
-				list[i] = map[string]any{}
-				inner = list[i].(map[string]any)
+				// We have indices out of order. Parse into a fresh map and
+				// only replace the element after recursion succeeds.
+				inner = map[string]any{}
 			}
 		}
 
-		// Recurse
+		// Recurse. EOF marks a complete empty value and parse() treats it as success.
 		e := t.key(inner, nestedNameLevel)
-		if e != nil {
+		if e != nil && !errors.Is(e, io.EOF) {
 			return list, e
 		}
 		return setIndex(list, i, inner)

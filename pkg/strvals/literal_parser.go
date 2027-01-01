@@ -143,16 +143,20 @@ func (t *literalParser) key(data map[string]any, nestedNameLevel int) (reterr er
 			}
 			kk := string(key)
 
-			// find or create target list
+			// find or create target list. Copy an existing list so a failed
+			// parse cannot partially mutate the caller's slice.
 			list := []any{}
-			if _, ok := data[kk]; ok {
-				list = data[kk].([]any)
+			if existing, ok := data[kk]; ok {
+				list = append([]any(nil), existing.([]any)...)
 			}
 
 			// now we need to get the value after the ]
 			list, err = t.listItem(list, i, nestedNameLevel)
+			if err != nil && !errors.Is(err, io.EOF) {
+				return err
+			}
 			set(data, kk, list)
-			return err
+			return nil
 		}
 	}
 }
@@ -196,15 +200,15 @@ func (t *literalParser) listItem(list []any, i, nestedNameLevel int) ([]any, err
 			var ok bool
 			inner, ok = list[i].(map[string]any)
 			if !ok {
-				// We have indices out of order. Initialize empty value.
-				list[i] = map[string]any{}
-				inner = list[i].(map[string]any)
+				// Parse into a fresh map and replace the element only after
+				// recursion succeeds.
+				inner = map[string]any{}
 			}
 		}
 
-		// recurse
+		// recurse. EOF marks a complete empty value and the caller treats it as success.
 		err := t.key(inner, nestedNameLevel)
-		if err != nil {
+		if err != nil && !errors.Is(err, io.EOF) {
 			return list, err
 		}
 		return setIndex(list, i, inner)
