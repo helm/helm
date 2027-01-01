@@ -18,6 +18,7 @@ package cmd
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -126,6 +127,20 @@ func TestShowVersionCompletion(t *testing.T) {
 		golden: "output/version-comp.txt",
 	}}
 	runTestCmd(t, tests)
+}
+
+func TestShowValuesJSONPathEvalError(t *testing.T) {
+	chartPath := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(chartPath, "Chart.yaml"),
+		[]byte("apiVersion: v2\nname: sample\nversion: 0.1.0\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(chartPath, "values.yaml"),
+		[]byte("items: [first]\nempty: \"\"\n"), 0o644))
+
+	_, _, err := executeActionCommand("show values '" + chartPath + "' --jsonpath '{.missing}'")
+	require.NoError(t, err)
+
+	_, _, err = executeActionCommand("show values '" + chartPath + "' --jsonpath '{.items[1]}'")
+	require.ErrorContains(t, err, "array index out of bounds")
 }
 
 func TestShowFileCompletion(t *testing.T) {
