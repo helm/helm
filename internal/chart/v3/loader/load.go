@@ -189,6 +189,9 @@ func loadFiles(files []*archive.BufferedFile, depth int, budget *archive.Budgete
 				f.Name = parts[1]
 				buff = append(buff, f)
 			}
+			if len(buff) == 0 {
+				continue
+			}
 			sc, err = loadFiles(buff, depth+1, budget)
 		}
 
