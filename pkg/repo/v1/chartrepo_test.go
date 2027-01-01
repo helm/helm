@@ -125,6 +125,8 @@ func TestConcurrencyDownloadIndex(t *testing.T) {
 }
 
 func TestDownloadIndexFileMaxIndexSize(t *testing.T) {
+	t.Setenv("HELM_MAX_INDEX_GET_SIZE", "")
+
 	// Lower the cap for the test and restore it afterwards.
 	orig := MaxIndexGetSize
 	MaxIndexGetSize = 1024
@@ -263,6 +265,9 @@ func TestResolveReferenceURL(t *testing.T) {
 }
 
 func TestDownloadIndexFileMaxIndexEntries(t *testing.T) {
+	t.Setenv("HELM_MAX_INDEX_GET_SIZE", "")
+	t.Setenv("HELM_MAX_INDEX_ENTRIES", "")
+
 	orig := MaxIndexEntries
 	MaxIndexEntries = 2
 	t.Cleanup(func() { MaxIndexEntries = orig })
@@ -318,6 +323,8 @@ func TestDownloadIndexFileEnvOverrides(t *testing.T) {
 		idxPath, err := r.DownloadIndexFile()
 		require.NoError(t, err)
 		require.FileExists(t, idxPath)
+		_, err = LoadIndexFile(idxPath)
+		require.NoError(t, err)
 	})
 
 	t.Run("env vars set to 0 disable limits", func(t *testing.T) {
@@ -331,6 +338,15 @@ func TestDownloadIndexFileEnvOverrides(t *testing.T) {
 		idxPath, err := r.DownloadIndexFile()
 		require.NoError(t, err)
 		require.FileExists(t, idxPath)
+		_, err = LoadIndexFile(idxPath)
+		require.NoError(t, err)
+	})
+
+	t.Run("negative HELM_MAX_INDEX_ENTRIES disables the limit", func(t *testing.T) {
+		t.Setenv("HELM_MAX_INDEX_ENTRIES", "-1")
+
+		_, err := LoadIndexFile(testfile)
+		require.NoError(t, err)
 	})
 
 	t.Run("invalid HELM_MAX_INDEX_GET_SIZE returns error", func(t *testing.T) {
@@ -342,7 +358,7 @@ func TestDownloadIndexFileEnvOverrides(t *testing.T) {
 		r.CachePath = t.TempDir()
 
 		_, err = r.DownloadIndexFile()
-		require.Error(t, err)
+		require.ErrorIs(t, err, ErrInvalidIndexLimit)
 		assert.Contains(t, err.Error(), "HELM_MAX_INDEX_GET_SIZE")
 	})
 
@@ -355,7 +371,27 @@ func TestDownloadIndexFileEnvOverrides(t *testing.T) {
 		r.CachePath = t.TempDir()
 
 		_, err = r.DownloadIndexFile()
-		require.Error(t, err)
+		require.ErrorIs(t, err, ErrInvalidIndexLimit)
 		assert.Contains(t, err.Error(), "HELM_MAX_INDEX_ENTRIES")
+	})
+
+	// The limit has to be resolved before the index is downloaded or read,
+	// otherwise a failure to do so hides the bad setting.
+	t.Run("invalid HELM_MAX_INDEX_ENTRIES is reported before a missing index", func(t *testing.T) {
+		t.Setenv("HELM_MAX_INDEX_GET_SIZE", "")
+		t.Setenv("HELM_MAX_INDEX_ENTRIES", "not-a-number")
+
+		missing := httptest.NewServer(http.NotFoundHandler())
+		defer missing.Close()
+
+		r, err := NewChartRepository(&Entry{Name: "test", URL: missing.URL}, getter.All(cli.New()))
+		require.NoError(t, err)
+		r.CachePath = t.TempDir()
+
+		_, err = r.DownloadIndexFile()
+		require.ErrorIs(t, err, ErrInvalidIndexLimit)
+
+		_, err = LoadIndexFile(filepath.Join(r.CachePath, "missing.yaml"))
+		require.ErrorIs(t, err, ErrInvalidIndexLimit)
 	})
 }

@@ -17,7 +17,16 @@ limitations under the License.
 package cmd
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"helm.sh/helm/v4/pkg/helmpath"
+	"helm.sh/helm/v4/pkg/repo/v1"
 )
 
 func TestSearchRepositoriesCmd(t *testing.T) {
@@ -97,6 +106,40 @@ func TestSearchRepositoriesCmd(t *testing.T) {
 		tests[i].cmd += " --repository-cache " + repoCache
 	}
 	runTestCmd(t, tests)
+}
+
+func TestSearchRepoIndexErrors(t *testing.T) {
+	defer resetEnv()()
+
+	dir := t.TempDir()
+	index, err := os.ReadFile("testdata/helmhome/helm/repository/testing-index.yaml")
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, helmpath.CacheIndexFile("testing")), index, 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, helmpath.CacheIndexFile("corrupt")), []byte("corrupt"), 0o644))
+
+	repoFile := filepath.Join(dir, "repositories.yaml")
+	rf := repo.NewFile()
+	for _, name := range []string{"corrupt", "missing", "testing"} {
+		rf.Add(&repo.Entry{Name: name, URL: "http://example.com/" + name})
+	}
+	require.NoError(t, rf.WriteFile(repoFile, 0o600))
+
+	cmd := fmt.Sprintf("search repo alpine --repository-config %s --repository-cache %s", repoFile, dir)
+
+	t.Run("corrupt and missing indexes are skipped", func(t *testing.T) {
+		t.Setenv("HELM_MAX_INDEX_ENTRIES", "")
+
+		_, out, err := executeActionCommand(cmd)
+		require.NoError(t, err)
+		assert.Contains(t, out, "testing/alpine")
+	})
+
+	t.Run("invalid index limit is returned", func(t *testing.T) {
+		t.Setenv("HELM_MAX_INDEX_ENTRIES", "not-a-number")
+
+		_, _, err := executeActionCommand(cmd)
+		require.ErrorIs(t, err, repo.ErrInvalidIndexLimit)
+	})
 }
 
 func TestSearchRepoOutputCompletion(t *testing.T) {

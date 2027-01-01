@@ -67,11 +67,24 @@ func maxIndexGetSize() (uint64, error) {
 	if v := os.Getenv(envMaxIndexGetSize); v != "" {
 		size, err := strconv.ParseUint(v, 10, 64)
 		if err != nil {
-			return 0, fmt.Errorf("invalid %s value %q: %w", envMaxIndexGetSize, v, err)
+			return 0, fmt.Errorf("%w: %s=%q: %w", ErrInvalidIndexLimit, envMaxIndexGetSize, v, err)
 		}
 		return size, nil
 	}
 	return MaxIndexGetSize, nil
+}
+
+// ValidateIndexLimits returns an error wrapping ErrInvalidIndexLimit if
+// HELM_MAX_INDEX_GET_SIZE or HELM_MAX_INDEX_ENTRIES is set to an invalid value.
+//
+// Callers that tolerate a failed index download should call this first, so that
+// a bad setting is not mistaken for an unavailable repository.
+func ValidateIndexLimits() error {
+	if _, err := maxIndexGetSize(); err != nil {
+		return err
+	}
+	_, err := maxIndexEntries()
+	return err
 }
 
 // ChartRepository represents a chart repository
@@ -113,6 +126,10 @@ func (r *ChartRepository) DownloadIndexFile() (string, error) {
 	if err != nil {
 		return "", err
 	}
+	maxEntries, err := maxIndexEntries()
+	if err != nil {
+		return "", err
+	}
 
 	resp, err := r.Client.Get(indexURL,
 		getter.WithURL(r.Config.URL),
@@ -131,7 +148,7 @@ func (r *ChartRepository) DownloadIndexFile() (string, error) {
 		return "", err
 	}
 
-	indexFile, err := loadIndex(index, r.Config.URL)
+	indexFile, err := loadIndex(index, r.Config.URL, maxEntries)
 	if err != nil {
 		return "", err
 	}

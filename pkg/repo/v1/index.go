@@ -53,6 +53,8 @@ var (
 	ErrNoChartName = errors.New("no chart name found")
 	// ErrEmptyIndexYaml indicates that the content of index.yaml is empty.
 	ErrEmptyIndexYaml = errors.New("empty index.yaml file")
+	// ErrInvalidIndexLimit indicates that HELM_MAX_INDEX_GET_SIZE or HELM_MAX_INDEX_ENTRIES is set to an invalid value.
+	ErrInvalidIndexLimit = errors.New("invalid repository index limit")
 )
 
 // MaxIndexEntries is the maximum number of chart versions accepted from a
@@ -76,7 +78,7 @@ func maxIndexEntries() (int, error) {
 	if v := os.Getenv(envMaxIndexEntries); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil {
-			return 0, fmt.Errorf("invalid %s value %q: %w", envMaxIndexEntries, v, err)
+			return 0, fmt.Errorf("%w: %s=%q: %w", ErrInvalidIndexLimit, envMaxIndexEntries, v, err)
 		}
 		return n, nil
 	}
@@ -133,11 +135,15 @@ func NewIndexFile() *IndexFile {
 
 // LoadIndexFile takes a file at the given path and returns an IndexFile object
 func LoadIndexFile(path string) (*IndexFile, error) {
+	maxEntries, err := maxIndexEntries()
+	if err != nil {
+		return nil, err
+	}
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	i, err := loadIndex(b, path)
+	i, err := loadIndex(b, path, maxEntries)
 	if err != nil {
 		return nil, fmt.Errorf("error loading %s: %w", path, err)
 	}
@@ -389,8 +395,9 @@ func IndexDirectory(dir, baseURL string) (*IndexFile, error) {
 // loadIndex loads an index file and does minimal validity checking.
 //
 // The source parameter is only used for logging.
+// The maxEntries parameter is the maximum number of chart versions accepted. A value <= 0 disables the limit.
 // This will fail if API Version is not set (ErrNoAPIVersion) or if the unmarshal fails.
-func loadIndex(data []byte, source string) (*IndexFile, error) {
+func loadIndex(data []byte, source string, maxEntries int) (*IndexFile, error) {
 	i := &IndexFile{}
 
 	if len(data) == 0 {
@@ -404,10 +411,6 @@ func loadIndex(data []byte, source string) (*IndexFile, error) {
 	// Bound the entry count before validating, sorting and caching the index.
 	// Count versions rather than chart names: an index with a single name and
 	// a very long version list costs the same as many names.
-	maxEntries, err := maxIndexEntries()
-	if err != nil {
-		return i, err
-	}
 	if maxEntries > 0 {
 		entries := 0
 		for _, cvs := range i.Entries {

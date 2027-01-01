@@ -160,17 +160,17 @@ func TestLoadIndex(t *testing.T) {
 
 // TestLoadIndex_Duplicates is a regression to make sure that we don't non-deterministically allow duplicate packages.
 func TestLoadIndex_Duplicates(t *testing.T) {
-	_, err := loadIndex([]byte(indexWithDuplicates), "indexWithDuplicates")
+	_, err := loadIndex([]byte(indexWithDuplicates), "indexWithDuplicates", MaxIndexEntries)
 	assert.Error(t, err, "Expected an error when duplicate entries are present")
 }
 
 func TestLoadIndex_EmptyEntry(t *testing.T) {
-	_, err := loadIndex([]byte(indexWithEmptyEntry), "indexWithEmptyEntry")
+	_, err := loadIndex([]byte(indexWithEmptyEntry), "indexWithEmptyEntry", MaxIndexEntries)
 	assert.NoError(t, err)
 }
 
 func TestLoadIndex_Empty(t *testing.T) {
-	_, err := loadIndex([]byte(""), "indexWithEmpty")
+	_, err := loadIndex([]byte(""), "indexWithEmpty", MaxIndexEntries)
 	assert.Error(t, err, "Expected an error when index.yaml is empty.")
 }
 
@@ -573,7 +573,7 @@ func TestLoadIndex_DuplicateChartDeps(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.source, func(t *testing.T) {
-			idx, err := loadIndex([]byte(tc.data), tc.source)
+			idx, err := loadIndex([]byte(tc.data), tc.source, MaxIndexEntries)
 			require.NoError(t, err)
 			cvs := idx.Entries["nginx"]
 			assert.NotNil(t, cvs, "expected one chart version not to be filtered out")
@@ -639,12 +639,20 @@ func buildIndexYAML(names, versionsPerName int) []byte {
 }
 
 func TestLoadIndexMaxEntries(t *testing.T) {
+	t.Setenv("HELM_MAX_INDEX_ENTRIES", "")
 	orig := MaxIndexEntries
 	t.Cleanup(func() { MaxIndexEntries = orig })
 
+	load := func(t *testing.T, data []byte) (*IndexFile, error) {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "index.yaml")
+		require.NoError(t, os.WriteFile(path, data, 0o644))
+		return LoadIndexFile(path)
+	}
+
 	t.Run("over the limit by chart name", func(t *testing.T) {
 		MaxIndexEntries = 10
-		_, err := loadIndex(buildIndexYAML(11, 1), "test")
+		_, err := load(t, buildIndexYAML(11, 1))
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "contains 11 chart entries, exceeding the maximum of 10")
 	})
@@ -654,21 +662,21 @@ func TestLoadIndexMaxEntries(t *testing.T) {
 	// this through.
 	t.Run("over the limit by version, under a single name", func(t *testing.T) {
 		MaxIndexEntries = 10
-		_, err := loadIndex(buildIndexYAML(1, 11), "test")
+		_, err := load(t, buildIndexYAML(1, 11))
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "contains 11 chart entries, exceeding the maximum of 10")
 	})
 
 	t.Run("at the limit", func(t *testing.T) {
 		MaxIndexEntries = 10
-		i, err := loadIndex(buildIndexYAML(5, 2), "test")
+		i, err := load(t, buildIndexYAML(5, 2))
 		require.NoError(t, err)
 		assert.Len(t, i.Entries, 5)
 	})
 
 	t.Run("limit disabled", func(t *testing.T) {
 		MaxIndexEntries = 0
-		i, err := loadIndex(buildIndexYAML(20, 1), "test")
+		i, err := load(t, buildIndexYAML(20, 1))
 		require.NoError(t, err)
 		assert.Len(t, i.Entries, 20)
 	})
@@ -681,7 +689,7 @@ func TestLoadIndexMaxEntries(t *testing.T) {
 		raw, err := os.ReadFile(unorderedTestfile)
 		require.NoError(t, err)
 
-		i, err := loadIndex(raw, "test")
+		i, err := loadIndex(raw, "test", MaxIndexEntries)
 		require.Error(t, err)
 		require.NotNil(t, i)
 

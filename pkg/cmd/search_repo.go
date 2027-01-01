@@ -190,6 +190,10 @@ func (o *searchRepoOptions) buildIndex() (*search.Index, error) {
 		f := filepath.Join(o.repoCacheDir, helmpath.CacheIndexFile(n))
 		ind, err := repo.LoadIndexFile(f)
 		if err != nil {
+			// A bad limit applies to every index, so it says nothing about this one.
+			if errors.Is(err, repo.ErrInvalidIndexLimit) {
+				return nil, err
+			}
 			slog.Warn("repo is corrupt or missing", slog.String("repo", n), slog.Any("error", err))
 			continue
 		}
