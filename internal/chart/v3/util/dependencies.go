@@ -108,33 +108,44 @@ func getAliasDependency(charts []*chart.Chart, dep *chart.Dependency) *chart.Cha
 			continue
 		}
 
-		out := *c
-		out.Metadata = copyMetadata(c.Metadata)
-
-		// empty dependencies and shallow copy all dependencies, otherwise parent info may be corrupted if
-		// there is more than one dependency aliasing this chart
-		out.SetDependencies()
-		for _, dependency := range c.Dependencies() {
-			cpy := *dependency
-			out.AddDependency(&cpy)
-		}
-
+		out := copyChart(c)
 		if dep.Alias != "" {
 			out.Metadata.Name = dep.Alias
 		}
-		return &out
+		return out
 	}
 	return nil
 }
 
+func copyChart(c *chart.Chart) *chart.Chart {
+	out := *c
+	out.Metadata = copyMetadata(c.Metadata)
+
+	// empty dependencies and recursively copy all dependencies, otherwise parent info
+	// and metadata may be corrupted if there is more than one dependency aliasing this chart
+	out.SetDependencies()
+	for _, dependency := range c.Dependencies() {
+		if dependency == nil {
+			continue
+		}
+		out.AddDependency(copyChart(dependency))
+	}
+	return &out
+}
+
 func copyMetadata(metadata *chart.Metadata) *chart.Metadata {
+	if metadata == nil {
+		return nil
+	}
 	md := *metadata
 
 	if md.Dependencies != nil {
 		dependencies := make([]*chart.Dependency, len(md.Dependencies))
 		for i := range md.Dependencies {
-			dependency := *md.Dependencies[i]
-			dependencies[i] = &dependency
+			if md.Dependencies[i] != nil {
+				dependency := *md.Dependencies[i]
+				dependencies[i] = &dependency
+			}
 		}
 		md.Dependencies = dependencies
 	}

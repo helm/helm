@@ -426,3 +426,72 @@ func TestChartWithDependencyAliasedTwiceAndDoublyReferencedSubDependency(t *test
 
 	validateDependencyTree(t, c)
 }
+
+func TestChartWithDependencyAliasedTwiceAndDeeplyNestedSubDependency(t *testing.T) {
+	greatgrandchild := &chart.Chart{
+		Metadata: &chart.Metadata{
+			Name:    "greatgrandchild",
+			Version: "0.1.0",
+		},
+	}
+	grandchild := &chart.Chart{
+		Metadata: &chart.Metadata{
+			Name:    "grandchild",
+			Version: "0.1.0",
+		},
+	}
+	grandchild.AddDependency(greatgrandchild)
+
+	child := &chart.Chart{
+		Metadata: &chart.Metadata{
+			Name:    "child",
+			Version: "0.1.0",
+		},
+	}
+	child.AddDependency(grandchild)
+
+	root := &chart.Chart{
+		Metadata: &chart.Metadata{
+			Name:    "root",
+			Version: "0.1.0",
+			Dependencies: []*chart.Dependency{
+				{
+					Name:    "child",
+					Version: "0.1.0",
+					Alias:   "foo",
+				},
+				{
+					Name:    "child",
+					Version: "0.1.0",
+					Alias:   "bar",
+				},
+			},
+		},
+	}
+	root.AddDependency(child)
+
+	require.NoErrorf(t, processDependencyEnabled(root, root.Values, ""), "expected no errors")
+	require.Len(t, root.Dependencies(), 2, "expected two aliased dependencies")
+
+	validateDependencyTree(t, root)
+
+	foo := root.Dependencies()[0]
+	bar := root.Dependencies()[1]
+	require.Equal(t, "foo", foo.Name())
+	require.Equal(t, "bar", bar.Name())
+	require.Len(t, foo.Dependencies(), 1)
+	require.Len(t, bar.Dependencies(), 1)
+
+	fooGrandchild := foo.Dependencies()[0]
+	barGrandchild := bar.Dependencies()[0]
+	assert.NotSame(t, fooGrandchild.Metadata, barGrandchild.Metadata, "expected aliased grandchildren to have distinct metadata")
+
+	require.Len(t, fooGrandchild.Dependencies(), 1)
+	require.Len(t, barGrandchild.Dependencies(), 1)
+	fooGreatGrandchild := fooGrandchild.Dependencies()[0]
+	barGreatGrandchild := barGrandchild.Dependencies()[0]
+	assert.NotSame(t, fooGreatGrandchild, barGreatGrandchild, "expected aliased great-grandchildren to be distinct chart instances")
+	assert.NotSame(t, fooGreatGrandchild.Metadata, barGreatGrandchild.Metadata, "expected aliased great-grandchildren to have distinct metadata")
+	assert.Equal(t, "root/charts/foo/charts/grandchild/charts/greatgrandchild", fooGreatGrandchild.ChartFullPath())
+	assert.Equal(t, "root/charts/bar/charts/grandchild/charts/greatgrandchild", barGreatGrandchild.ChartFullPath())
+}
