@@ -32,6 +32,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 package fs
 
 import (
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -116,6 +117,32 @@ func TestCopyDir(t *testing.T) {
 		require.Equalf(t, file.fi.Mode(), gotinfo.Mode(), "expected %s: %#v\n to be the same mode as %s: %#v",
 			file.path, file.fi.Mode(), fn, gotinfo.Mode())
 	}
+}
+
+func TestCopyDirSkipsSocket(t *testing.T) {
+	dir := t.TempDir()
+	srcdir := filepath.Join(dir, "src")
+	require.NoError(t, os.MkdirAll(srcdir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(srcdir, "file"), []byte("contents"), 0o644))
+
+	// Bind a relative name so a long temporary directory does not exceed
+	// the Unix socket path limit. Close the listener before restoring cwd.
+	t.Chdir(srcdir)
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", "socket")
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		require.NoError(t, listener.Close())
+	})
+
+	destdir := filepath.Join(dir, "dest")
+	require.NoError(t, CopyDir(srcdir, destdir))
+
+	contents, err := os.ReadFile(filepath.Join(destdir, "file"))
+	require.NoError(t, err)
+	require.Equal(t, "contents", string(contents))
+
+	_, err = os.Lstat(filepath.Join(destdir, "socket"))
+	require.ErrorIs(t, err, os.ErrNotExist)
 }
 
 func TestCopyDirFail_SrcInaccessible(t *testing.T) {
