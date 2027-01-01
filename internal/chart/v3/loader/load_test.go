@@ -220,6 +220,41 @@ icon: https://example.com/64x64.png
 	assert.EqualError(t, err, "Chart.yaml file is missing", "Expected chart metadata missing error, got '%s'", err.Error())
 }
 
+func TestLoadFiles_IgnoresNonChartFileInChartsDir(t *testing.T) {
+	t.Run("ignores non-chart file directly in charts dir", func(t *testing.T) {
+		files := []*archive.BufferedFile{
+			{
+				Name: "Chart.yaml",
+				Data: []byte("apiVersion: v3\nname: frobnitz\nversion: 0.1.0\n"),
+			},
+			{
+				Name: "charts/README.md",
+				Data: []byte("non-chart documentation"),
+			},
+		}
+
+		c, err := LoadFiles(files)
+		require.NoError(t, err)
+		assert.Empty(t, c.Dependencies())
+	})
+
+	t.Run("still errors on subchart directory missing Chart.yaml", func(t *testing.T) {
+		files := []*archive.BufferedFile{
+			{
+				Name: "Chart.yaml",
+				Data: []byte("apiVersion: v3\nname: frobnitz\nversion: 0.1.0\n"),
+			},
+			{
+				Name: "charts/broken/values.yaml",
+				Data: []byte("key: val\n"),
+			},
+		}
+
+		_, err := LoadFiles(files)
+		require.ErrorContains(t, err, "Chart.yaml file is missing")
+	})
+}
+
 // Test the order of file loading. The Chart.yaml file needs to come first for
 // later comparison checks. See https://github.com/helm/helm/pull/8948
 func TestLoadFilesOrder(t *testing.T) {
