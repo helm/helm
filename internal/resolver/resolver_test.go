@@ -16,7 +16,10 @@ limitations under the License.
 package resolver
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -286,4 +289,59 @@ func TestGetLocalPath(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestResolveOCIUnmatchedVersion(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v2/charts/mychart/tags/list":
+			_, _ = w.Write([]byte(`{"name":"charts/mychart","tags":["1.0.0","1.2.0"]}`))
+		case "/v2/charts/empty/tags/list":
+			_, _ = w.Write([]byte(`{"name":"charts/empty","tags":[]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	registryClient, err := registry.NewClient(
+		registry.ClientOptPlainHTTP(),
+		registry.ClientOptHTTPClient(srv.Client()),
+	)
+	require.NoError(t, err)
+
+	host := strings.TrimPrefix(srv.URL, "http://")
+	ociRepo := registry.OCIScheme + "://" + host + "/charts"
+	r := New("testdata/chartpath", "testdata/repository", registryClient)
+
+	t.Run("matching OCI constraint resolves highest matching tag", func(t *testing.T) {
+		reqs := []*chart.Dependency{{Name: "mychart", Repository: ociRepo, Version: "^1.0.0"}}
+		lock, err := r.Resolve(reqs, map[string]string{"mychart": "oci-repo"})
+		require.NoError(t, err)
+		require.Len(t, lock.Dependencies, 1)
+		assert.Equal(t, "1.2.0", lock.Dependencies[0].Version)
+	})
+
+	t.Run("unmatched OCI constraint returns error instead of unresolved range", func(t *testing.T) {
+		reqs := []*chart.Dependency{{Name: "mychart", Repository: ociRepo, Version: "^2.0.0"}}
+		lock, err := r.Resolve(reqs, map[string]string{"mychart": "oci-repo"})
+		require.Error(t, err)
+		assert.Nil(t, lock)
+	})
+
+	t.Run("OCI repository with no tags returns error for range constraint", func(t *testing.T) {
+		reqs := []*chart.Dependency{{Name: "empty", Repository: ociRepo, Version: "^1.0.0"}}
+		lock, err := r.Resolve(reqs, map[string]string{"empty": "oci-repo"})
+		require.Error(t, err)
+		assert.Nil(t, lock)
+	})
+
+	t.Run("explicit OCI version still resolves without tag lookup", func(t *testing.T) {
+		reqs := []*chart.Dependency{{Name: "mychart", Repository: ociRepo, Version: "1.0.0"}}
+		lock, err := r.Resolve(reqs, map[string]string{"mychart": "oci-repo"})
+		require.NoError(t, err)
+		require.Len(t, lock.Dependencies, 1)
+		assert.Equal(t, "1.0.0", lock.Dependencies[0].Version)
+	})
 }

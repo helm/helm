@@ -120,7 +120,7 @@ func (r *Resolver) Resolve(reqs []*chart.Dependency, repoNames map[string]string
 		var vs repo.ChartVersions
 		var version string
 		var ok bool
-		found := true
+		found := false
 		if !registry.IsOCI(d.Repository) {
 			repoIndex, err := repo.LoadIndexFile(filepath.Join(r.cachepath, helmpath.CacheIndexFile(repoName)))
 			if err != nil {
@@ -131,7 +131,6 @@ func (r *Resolver) Resolve(reqs []*chart.Dependency, repoNames map[string]string
 			if !ok {
 				return nil, fmt.Errorf("%s chart not found in repo %s", d.Name, d.Repository)
 			}
-			found = false
 		} else {
 			version = d.Version
 
