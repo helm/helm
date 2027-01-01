@@ -320,6 +320,76 @@ func TestDownloadToCache_RepoInsecureSkipTLSVerify(t *testing.T) {
 	}
 }
 
+func TestChartDownloader_ReuseKeepsRepoOptionsSeparate(t *testing.T) {
+	// Set up mock server w/ tls enabled. Its CA is not trusted by the downloader.
+	srv := repotest.NewTempServer(
+		t,
+		repotest.WithChartSourceGlob("testdata/*.tgz*"),
+		repotest.WithTLSConfig(repotest.MakeTestTLSConfig(t, "../../testdata")),
+	)
+	defer srv.Stop()
+	require.NoError(t, srv.CreateIndex())
+
+	rf := repo.NewFile()
+	rf.Add(
+		&repo.Entry{Name: "insecure", URL: srv.URL(), InsecureSkipTLSVerify: true},
+		&repo.Entry{Name: "strict", URL: srv.URL()},
+	)
+	repoConfig := filepath.Join(srv.Root(), "repositories.yaml")
+	require.NoError(t, rf.WriteFile(repoConfig, 0o644))
+	for _, entry := range rf.Repositories {
+		require.NoError(t, os.Symlink(
+			filepath.Join(srv.Root(), "index.yaml"),
+			filepath.Join(srv.Root(), entry.Name+"-index.yaml"),
+		))
+	}
+
+	tests := []struct {
+		name     string
+		download func(c *ChartDownloader, ref string) error
+	}{
+		{name: "DownloadTo", download: func(c *ChartDownloader, ref string) error {
+			_, _, err := c.DownloadTo(ref, "", t.TempDir())
+			return err
+		}},
+		{name: "DownloadToCache", download: func(c *ChartDownloader, ref string) error {
+			_, _, err := c.DownloadToCache(ref, "")
+			return err
+		}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			contentCache := t.TempDir()
+			// The spare capacity shows whether the downloader writes into the caller's slice.
+			options := make([]getter.Option, 1, 2)
+			options[0] = getter.WithInsecureSkipVerifyTLS(false)
+
+			c := ChartDownloader{
+				Out:              os.Stderr,
+				Verify:           VerifyNever,
+				Options:          options,
+				RepositoryConfig: repoConfig,
+				RepositoryCache:  srv.Root(),
+				ContentCache:     contentCache,
+				Getters: getter.All(&cli.EnvSettings{
+					RepositoryConfig: repoConfig,
+					RepositoryCache:  srv.Root(),
+					ContentCache:     contentCache,
+				}),
+			}
+
+			require.NoError(t, tt.download(&c, "insecure/signtest"))
+			// A different chart, so that it cannot come from the content cache.
+			err := tt.download(&c, "strict/local-subchart")
+
+			assert.Len(t, c.Options, 1)
+			assert.Nil(t, options[:2][1])
+			require.ErrorContains(t, err, "failed to verify certificate")
+		})
+	}
+}
+
 func TestDownloadTo_VerifyLater(t *testing.T) {
 	ensure.HelmHome(t)
 

@@ -27,6 +27,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"helm.sh/helm/v4/internal/fileutil"
@@ -106,6 +107,8 @@ func (c *ChartDownloader) DownloadTo(ref, version, dest string) (string, *proven
 		c.Cache = &DiskCache{Root: c.ContentCache}
 		slog.Debug("set up default downloader cache")
 	}
+	c = c.withLocalOptions()
+
 	hash, u, err := c.ResolveChartVersion(ref, version)
 	if err != nil {
 		return "", nil, err
@@ -222,6 +225,7 @@ func (c *ChartDownloader) DownloadToCache(ref, version string) (string, *provena
 		c.Cache = &DiskCache{Root: c.ContentCache}
 		slog.Debug("set up default downloader cache")
 	}
+	c = c.withLocalOptions()
 
 	digestString, u, err := c.ResolveChartVersion(ref, version)
 	if err != nil {
@@ -352,6 +356,14 @@ func (c *ChartDownloader) DownloadToCache(ref, version string) (string, *provena
 		}
 	}
 	return pth, ver, nil
+}
+
+// withLocalOptions returns a copy of the downloader for a single download.
+// Appending to the copy's Options does not change the caller's Options.
+func (c *ChartDownloader) withLocalOptions() *ChartDownloader {
+	local := *c
+	local.Options = slices.Clip(c.Options)
+	return &local
 }
 
 // ResolveChartVersion resolves a chart reference to a URL.
