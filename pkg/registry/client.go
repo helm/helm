@@ -243,6 +243,13 @@ func NewClient(options ...ClientOption) (*Client, error) {
 	// maps Docker Hub to its server address and walks the request's namespaces
 	// from most to least specific, so namespaced logins apply.
 	builder.CredentialStore = credStore
+	if client.username != "" && client.password != "" && client.adHocCredentialRegistryScope == nil {
+		// Unscoped ad-hoc credentials (ClientOptBasicAuthAllHosts) bypass the
+		// credentials store for every host. applyOverrides sets them on the
+		// primary registry; this gives them to mirrors too, which oras-go
+		// resolves through the store.
+		builder.CredentialStore = staticGetter{credentials.Credential{Username: client.username, Password: client.password}}
+	}
 	// Start from a transport Helm owns so TLS settings from certs.d and CLI
 	// flags apply even when http.DefaultTransport has been replaced.
 	builder.BaseTransport = defaultTransport()
@@ -406,14 +413,18 @@ func (c *Client) newRepository(ref string) (*remote.Repository, error) {
 		return nil, err
 	}
 	if c.customHTTPClient {
-		// Legacy path: use c.authorizer directly (preserves custom TLS transport).
-		// NewRepository rejects a reference carrying a tag or digest, so pass
-		// only the repository portion.
-		parsed, err := properties.NewReference(ref)
+		// Custom client path: resolve the reference through registries.conf
+		// like the config-driven path, so blocking and location rewrites apply
+		// and the repository names the same registry Login does, then send
+		// every request through the caller's client. Mirrors are dropped:
+		// oras-go dials them with clients of its own, which would bypass the
+		// caller's transport.
+		props, err := c.registryConfigs().RegistryProperties(ref)
 		if err != nil {
 			return nil, err
 		}
-		repo, err := remote.NewRepository(parsed.Registry + "/" + parsed.Repository)
+		props.Mirrors = nil
+		repo, err := c.builder.NewRepository(props)
 		if err != nil {
 			return nil, err
 		}
@@ -423,7 +434,6 @@ func (c *Client) newRepository(ref string) (*remote.Repository, error) {
 		} else {
 			repo.Registry.Client = c.authorizer
 		}
-		repo.Registry.Policy = c.policyEvaluator()
 		return repo, nil
 	}
 	// Config-driven path: resolve properties from registries.conf, certs.d, etc.
@@ -488,30 +498,28 @@ func (c *Client) newRegistry(ref string) (*remote.Registry, error) {
 	if err := c.containersLoadErr(); err != nil {
 		return nil, err
 	}
-	if c.customHTTPClient {
-		// Legacy path: use c.authorizer directly. registryAuthorizer is not
-		// used here because remote.Login only accepts an *auth.Client.
-		target := ref
-		if rc := c.registryConfigs().RegistriesConfig; rc != nil {
-			target = rc.RewriteReference(ref)
-		}
-		host, namespace, _ := strings.Cut(target, "/")
-		reg, err := remote.NewRegistry(host)
-		if err != nil {
-			return nil, err
-		}
-		reg.Reference.Repository = namespace
-		reg.PlainHTTP = c.plainHTTP
-		reg.Client = c.authorizer
-		return reg, nil
-	}
-	// Config-driven path: resolve the settings the way pull and push do, from
-	// registries.conf (aliases, blocking, rewrites, insecure, token flow,
-	// blocked realm prefixes) and certs.d, then apply CLI overrides.
+	// Resolve the settings the way pull and push do, from registries.conf
+	// (aliases, blocking, rewrites, insecure, token flow, blocked realm
+	// prefixes) and certs.d. The parser lowercases the host, so the credential
+	// is stored under the key Logout and repository lookups use.
 	props, err := c.loginProperties(ref)
 	if err != nil {
 		return nil, err
 	}
+	if c.customHTTPClient {
+		// Custom client path: send the login through the caller's client.
+		// registryAuthorizer is not used here because remote.Login only
+		// accepts an *auth.Client.
+		reg, err := c.builder.NewRegistry(props)
+		if err != nil {
+			return nil, err
+		}
+		reg.Reference = props.Reference
+		reg.PlainHTTP = c.plainHTTP
+		reg.Client = c.authorizer
+		return reg, nil
+	}
+	// Config-driven path: apply CLI overrides.
 	c.applyOverrides(props)
 	reg, err := c.builder.NewRegistry(props)
 	if err != nil {
@@ -834,6 +842,12 @@ func LoginOptPlainText(isPlainText bool) LoginOption {
 }
 
 func ensureTLSConfig(client *auth.Client, setConfig *tls.Config) (*tls.Config, error) {
+	if client.Client == nil {
+		// oras-go sends requests through http.DefaultClient when Client is
+		// nil, and its transport is shared by the whole process, so it is not
+		// changed here.
+		return nil, errors.New("unable to access TLS client configuration, the authorizer has no HTTP client; set auth.Client.Client")
+	}
 	transport := httpTransport(client.Client.Transport)
 
 	if transport == nil {
@@ -881,6 +895,11 @@ func httpTransport(rt http.RoundTripper) *http.Transport {
 func LoginOptInsecure(insecure bool) LoginOption {
 	return func(o *loginOperation) {
 		o.client.tls.insecure = insecure
+		if !insecure && o.client.authorizer.Client == nil {
+			// http.DefaultClient verifies certificates, so there is nothing
+			// to turn off.
+			return
+		}
 		// Also update the authorizer transport for the legacy path (customHTTPClient=true).
 		tlsConfig, err := ensureTLSConfig(o.client.authorizer, nil)
 		if err != nil {

@@ -57,6 +57,27 @@ func TestAuthClientFromV2_Fields(t *testing.T) {
 	assert.Equal(t, "value", got.Header.Get("X-Test"))
 }
 
+// BlockedRealmPrefixes carries over, keeping nil (the default denylist)
+// distinct from an empty slice (block nothing).
+func TestAuthClientFromV2_BlockedRealmPrefixes(t *testing.T) {
+	custom := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
+	tests := []struct {
+		name     string
+		prefixes []netip.Prefix
+	}{
+		{name: "nil", prefixes: nil},
+		{name: "empty", prefixes: []netip.Prefix{}},
+		{name: "custom", prefixes: custom},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := authClientFromV2(authv2.Client{BlockedRealmPrefixes: tt.prefixes})
+			assert.Equal(t, tt.prefixes == nil, got.BlockedRealmPrefixes == nil)
+			assert.Equal(t, tt.prefixes, got.BlockedRealmPrefixes)
+		})
+	}
+}
+
 func TestAuthClientFromV2_Credential(t *testing.T) {
 	var gotHost string
 	v2 := authv2.Client{

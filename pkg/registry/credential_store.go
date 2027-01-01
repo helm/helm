@@ -70,3 +70,13 @@ func (s sourceOrderGetter) Get(ctx context.Context, serverAddress string) (crede
 func (s sourceOrderGetter) MatchesNamespace(string) bool {
 	return true
 }
+
+// staticGetter returns the same credential for every server address.
+type staticGetter struct {
+	cred credentials.Credential
+}
+
+// Get returns the credential, whatever the server address.
+func (g staticGetter) Get(context.Context, string) (credentials.Credential, error) {
+	return g.cred, nil
+}

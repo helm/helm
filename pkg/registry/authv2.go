@@ -18,6 +18,7 @@ package registry
 
 import (
 	"context"
+	"slices"
 
 	"github.com/oras-project/oras-go/v3/registry/remote/auth"
 	"github.com/oras-project/oras-go/v3/registry/remote/credentials"
@@ -32,14 +33,17 @@ import (
 // Client, Header and ClientID carry over unchanged. The v2 credential function
 // is called with the registry host of the v3 resource, which is the host:port
 // the v2 client passed it. A v2 cache is used through cacheFromV2, so a cache
-// shared between clients stays shared. ForceAttemptOAuth2 selects the token
-// flow: false keeps v2's distribution token flow, and true uses OAuth2 without
-// falling back to it, as v2 did.
+// shared between clients stays shared. BlockedRealmPrefixes is copied as is,
+// so nil keeps the default denylist and an empty slice still blocks nothing.
+// ForceAttemptOAuth2 selects the token flow: false keeps v2's distribution
+// token flow, and true uses OAuth2 without falling back to it, as v2 did.
 func authClientFromV2(c authv2.Client) *auth.Client {
 	client := &auth.Client{
 		Client:   c.Client,
 		Header:   c.Header.Clone(),
 		ClientID: c.ClientID,
+		// slices.Clone keeps nil as nil and an empty slice as empty.
+		BlockedRealmPrefixes: slices.Clone(c.BlockedRealmPrefixes),
 	}
 	if c.Credential != nil {
 		credential := c.Credential
