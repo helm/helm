@@ -227,6 +227,11 @@ func (c *ChartDownloader) DownloadToCache(ref, version string) (string, *provena
 	if err != nil {
 		return "", nil, err
 	}
+	contentDigest := digestString
+	// An OCI digest names the manifest, which the registry client verifies, not the chart archive cached here.
+	if u.Scheme == registry.OCIScheme {
+		contentDigest = ""
+	}
 
 	g, err := c.Getters.ByScheme(u.Scheme)
 	if err != nil {
@@ -237,11 +242,11 @@ func (c *ChartDownloader) DownloadToCache(ref, version string) (string, *provena
 
 	// Check the cache for the file
 	// Strip the algorithm prefix (e.g., "sha256:") if present
-	digest, err := hex.DecodeString(stripDigestAlgorithm(digestString))
+	digest, err := hex.DecodeString(stripDigestAlgorithm(contentDigest))
 	if err != nil {
 		return "", nil, fmt.Errorf("unable to decode digest: %w", err)
 	}
-	if digestString != "" && len(digest) != 32 {
+	if contentDigest != "" && len(digest) != 32 {
 		return "", nil, fmt.Errorf("invalid digest length: %d", len(digest))
 	}
 	var digest32 [32]byte
