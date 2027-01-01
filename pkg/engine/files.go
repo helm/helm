@@ -176,8 +176,7 @@ func (f files) AsSecrets() string {
 	return toYAML(m)
 }
 
-// Lines returns each line of a named file (split by "\n") as a slice, so it can
-// be ranged over in your templates.
+// Lines splits a named file on LF or CRLF so it can be ranged over in templates.
 //
 // This is designed to be called from a template.
 //
@@ -187,7 +186,7 @@ func (f files) Lines(path string) []string {
 	if f == nil || len(f[path]) == 0 {
 		return []string{}
 	}
-	s := string(f[path])
+	s := strings.ReplaceAll(string(f[path]), "\r\n", "\n")
 	if s[len(s)-1] == '\n' {
 		s = s[:len(s)-1]
 	}
