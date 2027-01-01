@@ -125,6 +125,8 @@ func TestConcurrencyDownloadIndex(t *testing.T) {
 }
 
 func TestDownloadIndexFileMaxIndexSize(t *testing.T) {
+	t.Setenv("HELM_MAX_INDEX_GET_SIZE", "")
+
 	// Lower the cap for the test and restore it afterwards.
 	orig := MaxIndexGetSize
 	MaxIndexGetSize = 1024
@@ -263,6 +265,9 @@ func TestResolveReferenceURL(t *testing.T) {
 }
 
 func TestDownloadIndexFileMaxIndexEntries(t *testing.T) {
+	t.Setenv("HELM_MAX_INDEX_GET_SIZE", "")
+	t.Setenv("HELM_MAX_INDEX_ENTRIES", "")
+
 	orig := MaxIndexEntries
 	MaxIndexEntries = 2
 	t.Cleanup(func() { MaxIndexEntries = orig })
@@ -289,4 +294,104 @@ func TestDownloadIndexFileMaxIndexEntries(t *testing.T) {
 	entries, err := os.ReadDir(repo.CachePath)
 	require.NoError(t, err)
 	assert.Empty(t, entries, "an over-limit index must not be written to the cache")
+}
+
+func TestDownloadIndexFileEnvOverrides(t *testing.T) {
+	index := buildIndexYAML(3, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(index))
+	}))
+	defer srv.Close()
+
+	origSize := MaxIndexGetSize
+	origEntries := MaxIndexEntries
+	MaxIndexGetSize = 10
+	MaxIndexEntries = 2
+	t.Cleanup(func() {
+		MaxIndexGetSize = origSize
+		MaxIndexEntries = origEntries
+	})
+
+	t.Run("env vars raise limits", func(t *testing.T) {
+		t.Setenv("HELM_MAX_INDEX_GET_SIZE", "1048576")
+		t.Setenv("HELM_MAX_INDEX_ENTRIES", "10")
+
+		r, err := NewChartRepository(&Entry{Name: "test", URL: srv.URL}, getter.All(cli.New()))
+		require.NoError(t, err)
+		r.CachePath = t.TempDir()
+
+		idxPath, err := r.DownloadIndexFile()
+		require.NoError(t, err)
+		require.FileExists(t, idxPath)
+		_, err = LoadIndexFile(idxPath)
+		require.NoError(t, err)
+	})
+
+	t.Run("env vars set to 0 disable limits", func(t *testing.T) {
+		t.Setenv("HELM_MAX_INDEX_GET_SIZE", "0")
+		t.Setenv("HELM_MAX_INDEX_ENTRIES", "0")
+
+		r, err := NewChartRepository(&Entry{Name: "test", URL: srv.URL}, getter.All(cli.New()))
+		require.NoError(t, err)
+		r.CachePath = t.TempDir()
+
+		idxPath, err := r.DownloadIndexFile()
+		require.NoError(t, err)
+		require.FileExists(t, idxPath)
+		_, err = LoadIndexFile(idxPath)
+		require.NoError(t, err)
+	})
+
+	t.Run("negative HELM_MAX_INDEX_ENTRIES disables the limit", func(t *testing.T) {
+		t.Setenv("HELM_MAX_INDEX_ENTRIES", "-1")
+
+		_, err := LoadIndexFile(testfile)
+		require.NoError(t, err)
+	})
+
+	t.Run("invalid HELM_MAX_INDEX_GET_SIZE returns error", func(t *testing.T) {
+		t.Setenv("HELM_MAX_INDEX_GET_SIZE", "not-a-number")
+		t.Setenv("HELM_MAX_INDEX_ENTRIES", "10")
+
+		r, err := NewChartRepository(&Entry{Name: "test", URL: srv.URL}, getter.All(cli.New()))
+		require.NoError(t, err)
+		r.CachePath = t.TempDir()
+
+		_, err = r.DownloadIndexFile()
+		require.ErrorIs(t, err, ErrInvalidIndexLimit)
+		assert.Contains(t, err.Error(), "HELM_MAX_INDEX_GET_SIZE")
+	})
+
+	t.Run("invalid HELM_MAX_INDEX_ENTRIES returns error", func(t *testing.T) {
+		t.Setenv("HELM_MAX_INDEX_GET_SIZE", "1048576")
+		t.Setenv("HELM_MAX_INDEX_ENTRIES", "not-a-number")
+
+		r, err := NewChartRepository(&Entry{Name: "test", URL: srv.URL}, getter.All(cli.New()))
+		require.NoError(t, err)
+		r.CachePath = t.TempDir()
+
+		_, err = r.DownloadIndexFile()
+		require.ErrorIs(t, err, ErrInvalidIndexLimit)
+		assert.Contains(t, err.Error(), "HELM_MAX_INDEX_ENTRIES")
+	})
+
+	// The limit has to be resolved before the index is downloaded or read,
+	// otherwise a failure to do so hides the bad setting.
+	t.Run("invalid HELM_MAX_INDEX_ENTRIES is reported before a missing index", func(t *testing.T) {
+		t.Setenv("HELM_MAX_INDEX_GET_SIZE", "")
+		t.Setenv("HELM_MAX_INDEX_ENTRIES", "not-a-number")
+
+		missing := httptest.NewServer(http.NotFoundHandler())
+		defer missing.Close()
+
+		r, err := NewChartRepository(&Entry{Name: "test", URL: missing.URL}, getter.All(cli.New()))
+		require.NoError(t, err)
+		r.CachePath = t.TempDir()
+
+		_, err = r.DownloadIndexFile()
+		require.ErrorIs(t, err, ErrInvalidIndexLimit)
+
+		_, err = LoadIndexFile(filepath.Join(r.CachePath, "missing.yaml"))
+		require.ErrorIs(t, err, ErrInvalidIndexLimit)
+	})
 }

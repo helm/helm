@@ -348,6 +348,71 @@ func TestUpdateWithNoRepo(t *testing.T) {
 	require.NoError(t, m.Update())
 }
 
+// TestInvalidIndexLimit makes sure that a bad index limit is returned, rather
+// than reported as a failed refresh that leaves the cached index in use.
+func TestInvalidIndexLimit(t *testing.T) {
+	t.Setenv("HELM_MAX_INDEX_GET_SIZE", "")
+	t.Setenv("HELM_MAX_INDEX_ENTRIES", "")
+
+	// Set up a fake repo
+	srv := repotest.NewTempServer(
+		t,
+		repotest.WithChartSourceGlob("testdata/*.tgz*"),
+	)
+	defer srv.Stop()
+	dir := func(p ...string) string {
+		return filepath.Join(append([]string{srv.Root()}, p...)...)
+	}
+
+	// Save a chart
+	c := &chart.Chart{
+		Metadata: &chart.Metadata{
+			Name:       "with-dependency",
+			Version:    "0.1.0",
+			APIVersion: "v2",
+			Dependencies: []*chart.Dependency{{
+				Name:       "local-subchart",
+				Version:    "^0.1.0",
+				Repository: srv.URL(),
+			}},
+		},
+	}
+	require.NoError(t, chartutil.SaveDir(c, dir()))
+
+	// Set-up a manager
+	b := bytes.NewBuffer(nil)
+	g := getter.Providers{getter.Provider{
+		Schemes: []string{"http", "https"},
+		New:     getter.NewHTTPGetter,
+	}}
+	m := &Manager{
+		ChartPath:        dir(c.Metadata.Name),
+		Out:              b,
+		Getters:          g,
+		RepositoryConfig: dir("repositories.yaml"),
+		RepositoryCache:  dir(),
+		ContentCache:     t.TempDir(),
+	}
+
+	// Populate the cache and write Chart.lock, so that neither Update nor Build
+	// depends on the refresh to succeed.
+	require.NoError(t, m.Update())
+
+	for _, env := range []string{"HELM_MAX_INDEX_GET_SIZE", "HELM_MAX_INDEX_ENTRIES"} {
+		for name, run := range map[string]func() error{"update": m.Update, "build": m.Build} {
+			t.Run(name+" with invalid "+env, func(t *testing.T) {
+				t.Setenv(env, "not-a-number")
+				b.Reset()
+
+				err := run()
+				require.ErrorIs(t, err, repo.ErrInvalidIndexLimit)
+				require.ErrorContains(t, err, env)
+				assert.NotContains(t, b.String(), "Unable to get an update", "the refresh was attempted")
+			})
+		}
+	}
+}
+
 // This function is the skeleton test code of failing tests for #6416 and #6871 and bugs due to #5874.
 //
 // This function is used by below tests that ensures success of build operation

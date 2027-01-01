@@ -66,6 +66,8 @@ Environment variables:
 | $HELM_DRIVER                       | set the backend storage driver. Values are: configmap, secret, memory, sql.                                |
 | $HELM_DRIVER_SQL_CONNECTION_STRING | set the connection string the SQL storage driver should use.                                               |
 | $HELM_MAX_HISTORY                  | set the maximum number of helm release history.                                                            |
+| $HELM_MAX_INDEX_ENTRIES            | set the maximum number of chart versions in a repository index (default 100000, 0 or negative to disable)  |
+| $HELM_MAX_INDEX_GET_SIZE           | set the maximum size of a repository index download in bytes (default 104857600 (100 MiB), 0 to disable)   |
 | $HELM_NAMESPACE                    | set the namespace used for the helm operations.                                                            |
 | $HELM_NO_PLUGINS                   | disable plugins. Set HELM_NO_PLUGINS=1 to disable plugins.                                                 |
 | $HELM_PLUGINS                      | set the path to the plugins directory                                                                      |

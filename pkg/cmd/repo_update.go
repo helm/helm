@@ -114,6 +114,10 @@ func (o *repoUpdateOptions) run(out io.Writer) error {
 }
 
 func updateCharts(repos []*repo.ChartRepository, out io.Writer) error {
+	if err := repo.ValidateIndexLimits(); err != nil {
+		return err
+	}
+
 	fmt.Fprintln(out, "Hang tight while we grab the latest from your chart repositories...")
 	var wg sync.WaitGroup
 	failRepoURLChan := make(chan string, len(repos))

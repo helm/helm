@@ -121,6 +121,27 @@ func TestUpdateCustomCacheCmd(t *testing.T) {
 	require.NoErrorf(t, err, "error finding created index file in custom cache")
 }
 
+func TestUpdateCmdInvalidIndexLimit(t *testing.T) {
+	o := &repoUpdateOptions{
+		update:   updateCharts,
+		repoFile: "testdata/repositories.yaml",
+	}
+
+	t.Setenv("HELM_MAX_INDEX_GET_SIZE", "")
+	t.Setenv("HELM_MAX_INDEX_ENTRIES", "")
+	for _, env := range []string{"HELM_MAX_INDEX_GET_SIZE", "HELM_MAX_INDEX_ENTRIES"} {
+		t.Run(env, func(t *testing.T) {
+			t.Setenv(env, "not-a-number")
+
+			var out bytes.Buffer
+			err := o.run(&out)
+			require.ErrorIs(t, err, repo.ErrInvalidIndexLimit)
+			require.ErrorContains(t, err, env)
+			assert.Empty(t, out.String())
+		})
+	}
+}
+
 func TestUpdateCharts(t *testing.T) {
 	defer resetEnv()()
 	ensure.HelmHome(t)

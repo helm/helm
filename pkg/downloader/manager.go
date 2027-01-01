@@ -677,6 +677,13 @@ func dedupeRepos(repos []*repo.Entry) []*repo.Entry {
 }
 
 func (m *Manager) parallelRepoUpdate(repos []*repo.Entry) error {
+	// Download failures below are only reported, leaving any cached index in use.
+	// A bad index limit fails every download, so return it instead of letting
+	// dependencies resolve against stale indexes.
+	if err := repo.ValidateIndexLimits(); err != nil {
+		return err
+	}
+
 	var wg sync.WaitGroup
 
 	localRepos := dedupeRepos(repos)
