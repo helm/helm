@@ -414,24 +414,29 @@ func TestLogin_BlockedRegistry(t *testing.T) {
 	require.ErrorIs(t, err, remoteconfig.ErrRegistryBlocked)
 }
 
+// Verifies that the config-driven path fetches bearer tokens with the
+// distribution spec GET unless registries.conf opts in to OAuth2, as Helm did
+// with oras-go v2, instead of the oras-go v3 default of a POST first.
 func TestNewRegistry_TokenFlow(t *testing.T) {
 	t.Parallel()
 
-	host := "tokenflow.example.test"
 	tests := []struct {
 		name        string
 		tokenFlow   string
-		wantFetcher bool
+		wantMethods []string
 		wantErr     bool
 	}{
-		{name: "default", tokenFlow: "", wantFetcher: false},
-		{name: "distribution", tokenFlow: "distribution", wantFetcher: true},
+		{name: "default", tokenFlow: "", wantMethods: []string{http.MethodGet}},
+		{name: "distribution", tokenFlow: "distribution", wantMethods: []string{http.MethodGet}},
+		{name: "oauth2", tokenFlow: "oauth2", wantMethods: []string{http.MethodPost}},
 		{name: "invalid", tokenFlow: "bogus", wantErr: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
+			server, methods := newBearerRegistry(t, http.StatusOK)
+			host := strings.TrimPrefix(server.URL, "http://")
 			conf := fmt.Sprintf("[[registry]]\nprefix = %q\n", host)
 			if tt.tokenFlow != "" {
 				conf += fmt.Sprintf("token-flow = %q\n", tt.tokenFlow)
@@ -440,6 +445,8 @@ func TestNewRegistry_TokenFlow(t *testing.T) {
 				ClientOptWriter(io.Discard),
 				ClientOptCredentialsFile(filepath.Join(t.TempDir(), "config.json")),
 				ClientOptContainersConfig(true),
+				ClientOptBasicAuthAllHosts("user", "pass"),
+				ClientOptPlainHTTP(),
 				withRegistriesConfigPath(writeRegistriesConf(t, conf)),
 			)
 			require.NoError(t, err)
@@ -452,9 +459,34 @@ func TestNewRegistry_TokenFlow(t *testing.T) {
 			require.NoError(t, err)
 			authClient, ok := reg.Client.(*auth.Client)
 			require.True(t, ok)
-			require.Equal(t, tt.wantFetcher, authClient.TokenFetcher != nil)
+			resp, err := doBearerRequest(t, authClient, server)
+			require.NoError(t, err)
+			require.NoError(t, resp.Body.Close())
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+			require.Equal(t, tt.wantMethods, *methods)
 		})
 	}
+}
+
+// Verifies that the authorizer built for a custom HTTP client also fetches
+// bearer tokens with the distribution spec GET.
+func TestNewClient_CustomHTTPClientTokenFlow(t *testing.T) {
+	t.Parallel()
+
+	server, methods := newBearerRegistry(t, http.StatusOK)
+	c, err := NewClient(
+		ClientOptWriter(io.Discard),
+		ClientOptCredentialsFile(filepath.Join(t.TempDir(), "config.json")),
+		ClientOptHTTPClient(&http.Client{}),
+		ClientOptBasicAuthAllHosts("user", "pass"),
+	)
+	require.NoError(t, err)
+
+	resp, err := doBearerRequest(t, c.authorizer, server)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Equal(t, []string{http.MethodGet}, *methods)
 }
 
 // Verifies that login resolves registries.conf through oras-go, as pull and

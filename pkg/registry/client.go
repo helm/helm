@@ -307,6 +307,9 @@ func NewClient(options ...ClientOption) (*Client, error) {
 		if client.enableCache {
 			authorizer.Cache = auth.NewCache()
 		}
+		// Use the distribution spec token flow, as the config-driven path
+		// does; see applyOverrides.
+		authorizer.TokenFetcher = auth.NewCompositeTokenFetcher(authorizer.Client, authorizer.Header, authorizer.ClientID, true)
 		client.authorizer = &authorizer
 	}
 
@@ -342,6 +345,15 @@ func (c *Client) containersLoadErr() error {
 
 // applyOverrides applies client-level CLI flag overrides to registry properties.
 func (c *Client) applyOverrides(props *properties.Registry) {
+	// Fetch bearer tokens with the distribution spec GET, as Helm did with
+	// oras-go v2, rather than the oras-go v3 default of an OAuth2 POST that
+	// falls back to GET. The fallback costs a failed POST per realm on every
+	// short-lived helm invocation, and registries that reject the POST with a
+	// status outside the fallback set would fail where GET works. A
+	// registries.conf entry with token-flow = "oauth2" still opts in.
+	if props.Attributes.TokenFlow == properties.TokenFlowDefault {
+		props.Attributes.TokenFlow = properties.TokenFlowDistribution
+	}
 	if c.plainHTTP {
 		props.Transport.PlainHTTP = true
 	}
