@@ -18,6 +18,7 @@ package getter
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"net/http"
 	"slices"
@@ -50,6 +51,7 @@ type getterOptions struct {
 	transport             *http.Transport
 	artifactType          string
 	maxResponseSize       uint64
+	ctx                   context.Context
 }
 
 // Option allows specifying various settings configurable by the user for overriding the defaults
@@ -119,6 +121,28 @@ func WithTimeout(timeout time.Duration) Option {
 	return func(opts *getterOptions) {
 		opts.timeout = timeout
 	}
+}
+
+// WithContext sets the context for the request. When ctx is cancelled or its
+// deadline passes, the HTTP getter aborts the request and a getter plugin is
+// stopped; the returned error wraps ctx.Err().
+//
+// The OCI getter ignores ctx for now: cancelling it does not stop a pull from
+// a registry. Such a pull is bounded only by the HTTP client timeout, set with
+// WithTimeout or on the client given to WithRegistryClient.
+func WithContext(ctx context.Context) Option {
+	return func(opts *getterOptions) {
+		opts.ctx = ctx
+	}
+}
+
+// requestContext returns the context set with WithContext, or
+// context.Background() if none was set.
+func (opts *getterOptions) requestContext() context.Context {
+	if opts.ctx != nil {
+		return opts.ctx
+	}
+	return context.Background()
 }
 
 func WithTagName(tagname string) Option {

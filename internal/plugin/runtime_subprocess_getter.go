@@ -26,9 +26,14 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"time"
 
 	"helm.sh/helm/v4/internal/plugin/schema"
 )
+
+// getterWaitDelay is how long a getter plugin's output is still read after
+// the plugin process is killed because its context ended.
+const getterWaitDelay = time.Second
 
 func getProtocolCommand(commands []SubprocessProtocolCommand, protocol string) *SubprocessProtocolCommand {
 	for _, c := range commands {
@@ -89,6 +94,13 @@ func (r *SubprocessPluginRuntime) runGetter(ctx context.Context, input *Input) (
 	cmd.Env = FormatEnv(env)
 	cmd.Stdout = &buf
 	cmd.Stderr = os.Stderr
+	if ctx.Done() != nil {
+		// Killing the plugin does not stop a child process it started, and
+		// such a child can keep stdout open and make Wait block until it
+		// exits. Stop reading stdout shortly after the kill instead. Only set
+		// when the caller can cancel, so other calls behave as before.
+		cmd.WaitDelay = getterWaitDelay
+	}
 
 	slog.Debug("executing plugin command", slog.String("pluginName", r.metadata.Name), slog.String("command", cmd.String()))
 	if err := executeCmd(cmd, r.metadata.Name); err != nil {

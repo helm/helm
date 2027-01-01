@@ -32,6 +32,9 @@ import (
 )
 
 // OCIGetter is the default HTTP(/S) backend handler
+//
+// OCIGetter does not honour WithContext yet: cancelling the context does not
+// stop a pull. See WithContext.
 type OCIGetter struct {
 	opts      getterOptions
 	transport *http.Transport
