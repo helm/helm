@@ -18,32 +18,23 @@ package registry
 
 import (
 	"context"
+	"errors"
 	"io"
-	"net/http"
 	"slices"
 	"sort"
 	"sync"
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
-	"oras.land/oras-go/v2"
-	"oras.land/oras-go/v2/content"
+	"github.com/oras-project/oras-go/v3"
+	"github.com/oras-project/oras-go/v3/content"
+	orasv2 "oras.land/oras-go/v2"
 	"oras.land/oras-go/v2/content/memory"
-	"oras.land/oras-go/v2/registry/remote"
-	"oras.land/oras-go/v2/registry/remote/auth"
-	"oras.land/oras-go/v2/registry/remote/credentials"
 )
 
 // GenericClient provides low-level OCI operations without artifact-specific assumptions
 type GenericClient struct {
-	debug              bool
-	enableCache        bool
-	credentialsFile    string
-	out                io.Writer
-	authorizer         *auth.Client
-	registryAuthorizer RemoteClient
-	credentialsStore   credentials.Store
-	httpClient         *http.Client
-	plainHTTP          bool
+	client *Client
+	out    io.Writer
 }
 
 // GenericPullOptions configures a generic pull operation
@@ -52,7 +43,8 @@ type GenericPullOptions struct {
 	AllowedMediaTypes []string
 	// Skip descriptors with these media types
 	SkipMediaTypes []string
-	// Custom PreCopy function for filtering
+	// Custom PreCopy function for filtering. Return SkipNode from either
+	// oras-go v2 or v3 to skip a descriptor.
 	PreCopy func(context.Context, ocispec.Descriptor) error
 }
 
@@ -60,6 +52,9 @@ type GenericPullOptions struct {
 type GenericPullResult struct {
 	Manifest    ocispec.Descriptor
 	Descriptors []ocispec.Descriptor
+	// MemoryStore is the oras-go v2 memory store, kept so this field and
+	// GetDescriptorData keep their existing types. It satisfies the oras-go
+	// v3 interfaces, so it is used with v3 directly.
 	MemoryStore *memory.Store
 	Ref         string
 }
@@ -67,15 +62,8 @@ type GenericPullResult struct {
 // NewGenericClient creates a new generic OCI client from an existing Client
 func NewGenericClient(client *Client) *GenericClient {
 	return &GenericClient{
-		debug:              client.debug,
-		enableCache:        client.enableCache,
-		credentialsFile:    client.credentialsFile,
-		out:                client.out,
-		authorizer:         client.authorizer,
-		registryAuthorizer: client.registryAuthorizer,
-		credentialsStore:   client.credentialsStore,
-		httpClient:         client.httpClient,
-		plainHTTP:          client.plainHTTP,
+		client: client,
+		out:    client.out,
 	}
 }
 
@@ -89,13 +77,10 @@ func (c *GenericClient) PullGeneric(ref string, options GenericPullOptions) (*Ge
 	memoryStore := memory.New()
 	var descriptors []ocispec.Descriptor
 
-	// Set up a repository with authentication and configuration
-	repository, err := remote.NewRepository(parsedRef.String())
+	repository, err := c.client.newRepository(parsedRef.String())
 	if err != nil {
 		return nil, err
 	}
-	repository.PlainHTTP = c.plainHTTP
-	repository.Client = c.authorizer
 
 	ctx := context.Background()
 
@@ -113,6 +98,11 @@ func (c *GenericClient) PullGeneric(ref string, options GenericPullOptions) (*Ge
 			// Apply a custom PreCopy function if provided
 			if options.PreCopy != nil {
 				if err := options.PreCopy(ctx, desc); err != nil {
+					// Callers written against oras-go v2 return its SkipNode,
+					// which oras-go v3 does not recognize as its own.
+					if errors.Is(err, orasv2.SkipNode) {
+						return oras.SkipNode
+					}
 					return err
 				}
 			}
