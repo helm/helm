@@ -18,8 +18,10 @@ package fileutil
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -111,3 +113,64 @@ func TestPlatformAtomicWriteFile_OverwritesExisting(t *testing.T) {
 
 	require.Equal(t, "second", string(contents))
 }
+
+// TestAtomicWriteFileNew verifies that a new file is created with the given
+// mode subject to the process umask, the way os.WriteFile does.
+func TestAtomicWriteFileNew(t *testing.T) {
+	dir := t.TempDir()
+	testpath := filepath.Join(dir, "new")
+
+	require.NoError(t, AtomicWriteFileNew(testpath, bytes.NewReader([]byte("content")), 0o644))
+
+	got, err := os.ReadFile(testpath)
+	require.NoError(t, err)
+	require.Equal(t, "content", string(got))
+
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(testpath)
+		require.NoError(t, err)
+		// The umask can only clear bits from the requested mode.
+		assert.Equal(t, os.FileMode(0), info.Mode().Perm()&^0o644)
+	}
+
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Len(t, entries, 1, "the temporary file must be gone")
+}
+
+// TestAtomicWriteFileNew_FailedWriteLeavesNoTemp verifies that a failed write
+// removes the temporary file and leaves the destination untouched.
+func TestAtomicWriteFileNew_FailedWriteLeavesNoTemp(t *testing.T) {
+	dir := t.TempDir()
+	testpath := filepath.Join(dir, "new")
+
+	err := AtomicWriteFileNew(testpath, errReader{}, 0o600)
+	require.Error(t, err)
+
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	assert.Empty(t, entries, "a failed write must not leave files behind")
+}
+
+// TestAtomicWriteFile_FailedWriteLeavesNoTemp verifies the same cleanup for
+// the chmod'ing writer.
+func TestAtomicWriteFile_FailedWriteLeavesNoTemp(t *testing.T) {
+	dir := t.TempDir()
+	testpath := filepath.Join(dir, "existing")
+	require.NoError(t, os.WriteFile(testpath, []byte("previous"), 0o600))
+
+	err := AtomicWriteFile(testpath, errReader{}, 0o600)
+	require.Error(t, err)
+
+	got, err := os.ReadFile(testpath)
+	require.NoError(t, err)
+	assert.Equal(t, "previous", string(got))
+
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Len(t, entries, 1, "a failed write must not leave files behind")
+}
+
+type errReader struct{}
+
+func (errReader) Read([]byte) (int, error) { return 0, errors.New("read failed") }
