@@ -81,7 +81,7 @@ func (cfg *Configuration) execHookWithDelayedShutdown(rl *release.Release, hook 
 			return shutdownNoOp, err
 		}
 
-		resources, err := cfg.KubeClient.Build(bytes.NewBufferString(h.Manifest), true)
+		resources, err := cfg.KubeClient.Build(bytes.NewBufferString(h.Manifest), !serverSideApply)
 		if err != nil {
 			return shutdownNoOp, fmt.Errorf("unable to build kubernetes object for %s hook %s: %w", hook, h.Path, err)
 		}
