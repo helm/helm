@@ -55,6 +55,39 @@ func TestSortScore(t *testing.T) {
 	assert.Equal(t, "1.2.3", in[6].Chart.Version, "Expected 1.2.3 to be last")
 }
 
+func TestSortScoreInvalidChartVersions(t *testing.T) {
+	newResult := func(version string) *Result {
+		return &Result{Name: "same-chart", Chart: &repo.ChartVersion{Metadata: &chart.Metadata{Version: version}}}
+	}
+
+	for _, tt := range []struct {
+		name       string
+		first      string
+		second     string
+		firstLess  bool
+		secondLess bool
+	}{
+		{name: "two invalid versions", first: "bad-one", second: "bad-two"},
+		{name: "invalid after valid", first: "bad", second: "1.0.0", secondLess: true},
+		{name: "valid before invalid", first: "1.0.0", second: "bad", firstLess: true},
+		{name: "newer valid version first", first: "2.0.0", second: "1.0.0", firstLess: true},
+		{name: "an invalid version is not less than itself", first: "bad", second: "bad"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := scoreSorter{newResult(tt.first), newResult(tt.second)}
+			assert.Equal(t, tt.firstLess, s.Less(0, 1))
+			assert.Equal(t, tt.secondLess, s.Less(1, 0))
+		})
+	}
+
+	results := []*Result{newResult("bad-one"), newResult("1.0.0"), newResult("bad-two"), newResult("2.0.0")}
+	SortScore(results)
+	assert.Equal(t, "2.0.0", results[0].Chart.Version)
+	assert.Equal(t, "1.0.0", results[1].Chart.Version)
+	assert.NotContains(t, []string{"1.0.0", "2.0.0"}, results[2].Chart.Version)
+	assert.NotContains(t, []string{"1.0.0", "2.0.0"}, results[3].Chart.Version)
+}
+
 var indexfileEntries = map[string]repo.ChartVersions{
 	"niña": {
 		{
