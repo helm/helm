@@ -163,6 +163,29 @@ func TestMemoryQuery(t *testing.T) {
 	}
 }
 
+func TestMemoryQueryEmptyLabel(t *testing.T) {
+	mem := NewMemory()
+	create := func(name string, labels map[string]string) *rspb.Release {
+		t.Helper()
+		rls := releaseStub(name, 1, "default", common.StatusDeployed)
+		rls.Labels = labels
+		require.NoError(t, mem.Create(testKey(name, 1), rls))
+		return rls
+	}
+
+	create("missing", nil)
+	create("nonempty", map[string]string{"feature": "enabled"})
+	query := map[string]string{"feature": ""}
+	_, err := mem.Query(query)
+	require.ErrorIs(t, err, ErrReleaseNotFound)
+
+	empty := create("empty", map[string]string{"feature": ""})
+	got, err := mem.Query(query)
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.Equal(t, empty, got[0])
+}
+
 func TestMemoryUpdate(t *testing.T) {
 	tests := []struct {
 		desc string
