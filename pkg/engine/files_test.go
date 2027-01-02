@@ -133,6 +133,27 @@ func TestToSecret(t *testing.T) {
 	as.Equal("captain.txt: VGhlIENhcHRhaW4=\nstowaway.txt: TGVnYXR0", out)
 }
 
+func TestFilesWithDuplicateBasenames(t *testing.T) {
+	f := files{
+		"a/settings.txt": []byte("alpha"),
+		"z/settings.txt": []byte("zulu"),
+	}
+	for _, tt := range []struct {
+		name   string
+		render func() string
+		want   string
+	}{
+		{"AsConfig", f.AsConfig, "settings.txt: zulu"},
+		{"AsSecrets", f.AsSecrets, "settings.txt: enVsdQ=="},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			for range 100 {
+				require.Equal(t, tt.want, tt.render())
+			}
+		})
+	}
+}
+
 func TestLines(t *testing.T) {
 	as := assert.New(t)
 

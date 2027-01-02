@@ -19,7 +19,9 @@ package engine
 import (
 	"encoding/base64"
 	"fmt"
+	"maps"
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/gobwas/glob"
@@ -119,8 +121,8 @@ func (f files) MustGlob(pattern string) (files, error) {
 
 // AsConfig turns a Files group and flattens it to a YAML map suitable for
 // including in the 'data' section of a Kubernetes ConfigMap definition.
-// Duplicate keys will be overwritten, so be aware that your file names
-// (regardless of path) should be unique.
+// If multiple files have the same base name, the lexicographically last
+// full path wins.
 //
 // This is designed to be called from a template, and will return empty string
 // (via toYAML function) if it cannot be serialized to YAML, or if the Files
@@ -140,8 +142,8 @@ func (f files) AsConfig() string {
 	m := make(map[string]string)
 
 	// Explicitly convert to strings, and file names
-	for k, v := range f {
-		m[path.Base(k)] = string(v)
+	for _, name := range slices.Sorted(maps.Keys(f)) {
+		m[path.Base(name)] = string(f[name])
 	}
 
 	return toYAML(m)
@@ -149,8 +151,8 @@ func (f files) AsConfig() string {
 
 // AsSecrets returns the base64-encoded value of a Files object suitable for
 // including in the 'data' section of a Kubernetes Secret definition.
-// Duplicate keys will be overwritten, so be aware that your file names
-// (regardless of path) should be unique.
+// If multiple files have the same base name, the lexicographically last
+// full path wins.
 //
 // This is designed to be called from a template, and will return empty string
 // (via toYAML function) if it cannot be serialized to YAML, or if the Files
@@ -169,8 +171,8 @@ func (f files) AsSecrets() string {
 
 	m := make(map[string]string)
 
-	for k, v := range f {
-		m[path.Base(k)] = base64.StdEncoding.EncodeToString(v)
+	for _, name := range slices.Sorted(maps.Keys(f)) {
+		m[path.Base(name)] = base64.StdEncoding.EncodeToString(f[name])
 	}
 
 	return toYAML(m)
