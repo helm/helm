@@ -1,0 +1,61 @@
+name: Template function compatibility
+
+on:
+  pull_request:
+    branches:
+      - main
+      - 'release-4.*'
+
+permissions:
+  contents: read
+
+jobs:
+  template-compatibility:
+    runs-on: ubuntu-latest
+    env:
+      GOWORK: 'off'
+    steps:
+      - name: Check out the proposed merge
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # pin@v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Add variables to environment file
+        run: cat ".github/env" >> "$GITHUB_ENV"
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # pin@7.1.0
+        with:
+          go-version: '${{ env.GOLANG_VERSION }}'
+          cache: false
+      - name: Compare template functions
+        shell: bash
+        run: |
+          base_dir="$RUNNER_TEMP/template-base"
+          snapshot="$RUNNER_TEMP/template-baseline.json"
+          harness="pkg/engine/template_compatibility_test.go"
+          git worktree add --detach "$base_dir" 'HEAD^1'
+          if [[ ! -f "$base_dir/$harness" ]]; then
+            # The first run compares against an engine that registers its
+            # map inline. Extract the map without changing its contents.
+            engine="$base_dir/pkg/engine/engine.go"
+            old_signature='func (e Engine) initFunMap(ctx context.Context, t *template.Template) {'
+            new_signature='func (e Engine) templateFunctions(ctx context.Context, t *template.Template) template.FuncMap {'
+            if ! grep -Fxq "$old_signature" "$engine" || ! grep -Eq '^[[:space:]]+t\.Funcs\(funcMap\)$' "$engine"; then
+              echo "::error::Unable to prepare the template compatibility baseline. The target engine layout has changed."
+              exit 1
+            fi
+            sed -i \
+              -e "s/^func (e Engine) initFunMap(ctx context.Context, t \\*template.Template) {$/$old_signature\n\tt.Funcs(e.templateFunctions(ctx, t))\n}\n\n$new_signature/" \
+              -e 's/^[[:space:]]\+t\.Funcs(funcMap)$/\treturn funcMap/' "$engine"
+            cp "$harness" "$base_dir/$harness"
+          fi
+          if ! (
+            cd "$base_dir" &&
+            HELM_TEMPLATE_COMPAT_SNAPSHOT="$snapshot" go test -count=1 ./pkg/engine -run '^TestTemplateCompatibility$' &&
+            test -s "$snapshot"
+          ); then
+            echo "::error::Could not generate the template function baseline from the target branch."
+            exit 1
+          fi
+          HELM_TEMPLATE_COMPAT_BASELINE="$snapshot" go test -count=1 ./pkg/engine \
+            -run '^(TestTemplateCompatibility|TestTemplateCompatibilityLateBindings|TestAcceptsTemplateCalls)$'
