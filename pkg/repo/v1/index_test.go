@@ -693,3 +693,24 @@ func TestLoadIndexMaxEntries(t *testing.T) {
 			"entries were sorted despite the index exceeding MaxIndexEntries")
 	})
 }
+
+func TestChartVersionsLessInvalidSemverOrdering(t *testing.T) {
+	cv := ChartVersions{
+		{Metadata: &chart.Metadata{Name: "a", Version: "not-a-semver-1"}},
+		{Metadata: &chart.Metadata{Name: "a", Version: "not-a-semver-2"}},
+		{Metadata: &chart.Metadata{Name: "a", Version: "1.0.0"}},
+		{Metadata: &chart.Metadata{Name: "a", Version: "2.0.0"}},
+	}
+
+	assert.False(t, cv.Less(0, 0), "invalid version must not be less than itself")
+	assert.False(t, cv.Less(0, 1), "two invalid versions must not compare less")
+	assert.False(t, cv.Less(1, 0), "two invalid versions must not compare less")
+	assert.True(t, cv.Less(0, 2), "invalid version sorts before valid in ascending order so Reverse pushes it back")
+	assert.False(t, cv.Less(2, 0), "valid version must not sort before invalid in ascending order")
+	assert.True(t, cv.Less(2, 3))
+	assert.False(t, cv.Less(3, 2))
+
+	sort.Sort(sort.Reverse(cv))
+	assert.Equal(t, "2.0.0", cv[0].Version)
+	assert.Equal(t, "1.0.0", cv[1].Version)
+}
