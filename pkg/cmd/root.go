@@ -422,21 +422,16 @@ func newRegistryClient(
 	out io.Writer, certFile, keyFile, caFile string, insecureSkipTLSVerify, plainHTTP bool,
 	registryHost *string, passCredentialsAll bool, username, password string,
 ) (*registry.Client, error) {
-	if certFile != "" && keyFile != "" || caFile != "" || insecureSkipTLSVerify {
-		registryClient, err := newRegistryClientWithTLS(out, certFile, keyFile, caFile, insecureSkipTLSVerify, registryHost, passCredentialsAll, username, password)
-		if err != nil {
-			return nil, err
-		}
-		return registryClient, nil
+	if certFile != "" || keyFile != "" || caFile != "" || insecureSkipTLSVerify {
+		return newRegistryClientWithTLS(out, certFile, keyFile, caFile, insecureSkipTLSVerify, plainHTTP, registryHost, passCredentialsAll, username, password)
 	}
-	registryClient, err := newDefaultRegistryClient(out, plainHTTP, registryHost, passCredentialsAll, username, password)
-	if err != nil {
-		return nil, err
-	}
-	return registryClient, nil
+	return newDefaultRegistryClient(out, plainHTTP, registryHost, passCredentialsAll, username, password)
 }
 
-func newDefaultRegistryClient(out io.Writer, plainHTTP bool, registryHost *string, passCredentialsAll bool, username, password string) (*registry.Client, error) {
+func baseRegistryClientOpts(
+	out io.Writer, plainHTTP bool,
+	registryHost *string, passCredentialsAll bool, username, password string,
+) []registry.ClientOption {
 	opts := []registry.ClientOption{
 		registry.ClientOptDebug(settings.Debug),
 		registry.ClientOptEnableCache(true),
@@ -447,17 +442,16 @@ func newDefaultRegistryClient(out io.Writer, plainHTTP bool, registryHost *strin
 	if plainHTTP {
 		opts = append(opts, registry.ClientOptPlainHTTP())
 	}
+	return opts
+}
 
-	// Create a new registry client
-	registryClient, err := registry.NewClient(opts...)
-	if err != nil {
-		return nil, err
-	}
-	return registryClient, nil
+func newDefaultRegistryClient(out io.Writer, plainHTTP bool, registryHost *string, passCredentialsAll bool, username, password string) (*registry.Client, error) {
+	opts := baseRegistryClientOpts(out, plainHTTP, registryHost, passCredentialsAll, username, password)
+	return registry.NewClient(opts...)
 }
 
 func newRegistryClientWithTLS(
-	out io.Writer, certFile, keyFile, caFile string, insecureSkipTLSVerify bool,
+	out io.Writer, certFile, keyFile, caFile string, insecureSkipTLSVerify, plainHTTP bool,
 	registryHost *string, passCredentialsAll bool, username, password string,
 ) (*registry.Client, error) {
 	tlsConf, err := tlsutil.NewTLSConfig(
@@ -469,25 +463,14 @@ func newRegistryClientWithTLS(
 		return nil, fmt.Errorf("can't create TLS config for client: %w", err)
 	}
 
-	// Create a new registry client
-	opts := []registry.ClientOption{
-		registry.ClientOptDebug(settings.Debug),
-		registry.ClientOptEnableCache(true),
-		registry.ClientOptWriter(out),
-		registry.ClientOptCredentialsFile(settings.RegistryConfig),
-		registry.ClientOptHTTPClient(&http.Client{
-			Transport: &http.Transport{
-				TLSClientConfig: tlsConf,
-				Proxy:           http.ProxyFromEnvironment,
-			},
-		}),
-	}
-	opts = append(opts, basicAuthRegistryClientOpts(registryHost, passCredentialsAll, username, password)...)
-	registryClient, err := registry.NewClient(opts...)
-	if err != nil {
-		return nil, err
-	}
-	return registryClient, nil
+	opts := baseRegistryClientOpts(out, plainHTTP, registryHost, passCredentialsAll, username, password)
+	opts = append(opts, registry.ClientOptHTTPClient(&http.Client{
+		Transport: &http.Transport{
+			TLSClientConfig: tlsConf,
+			Proxy:           http.ProxyFromEnvironment,
+		},
+	}))
+	return registry.NewClient(opts...)
 }
 
 // registryHostForRef derives the command line registry/repository reference
