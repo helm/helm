@@ -1,0 +1,56 @@
+name: SDK compatibility
+
+on:
+  pull_request:
+    branches:
+      - main
+      - "release-4.*"
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        goos: [linux, windows, darwin]
+    env:
+      GOWORK: "off"
+      GOFLAGS: -mod=readonly
+    steps:
+      - name: Check out the proposed merge
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # pin@v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Add variables to environment file
+        run: cat ".github/env" >> "$GITHUB_ENV"
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # pin@7.1.0
+        with:
+          go-version: '${{ env.GOLANG_VERSION }}'
+          cache: false
+      - name: Install the API checker for the host
+        run: |
+          GOBIN="$RUNNER_TEMP/sdk-tools" go install golang.org/x/exp/cmd/apidiff@v0.0.0-20261221221335-b60be12c2001
+      - name: Test the API checker
+        if: matrix.goos == 'linux'
+        run: bash scripts/test-sdk-compatibility.sh "$RUNNER_TEMP/sdk-tools/apidiff" "$RUNNER_TEMP/sdk-fixture"
+      - name: Compare exported Go APIs
+        shell: bash
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: amd64
+          CGO_ENABLED: "0"
+        run: |
+          # A pull request merge commit's first parent is the target branch
+          # revision used to construct that merge.
+          git worktree add --detach "$RUNNER_TEMP/sdk-base" 'HEAD^1'
+
+          # apidiff compares imported types by name in signatures. Review
+          # reported Helm API changes involving exposed Kubernetes types against
+          # HIP-0004's exception.
+          bash scripts/check-sdk-compatibility.sh "$RUNNER_TEMP/sdk-tools/apidiff" \
+            "$RUNNER_TEMP/sdk-base" "$GITHUB_WORKSPACE" helm.sh/helm/v4/pkg "$RUNNER_TEMP"
