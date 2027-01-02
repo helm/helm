@@ -98,7 +98,7 @@ func newTemplateCmd(cfg *action.Configuration, out io.Writer) *cobra.Command {
 			client.Replace = true // Skip the name check
 			client.APIVersions = common.VersionSet(extraAPIs)
 			client.IncludeCRDs = includeCrds
-			rel, err := runInstall(args, client, valueOpts, out, cmd.ErrOrStderr())
+			rel, err := runInstall(args, client, cfg.KubeClient, valueOpts, out, cmd.ErrOrStderr())
 
 			if err != nil && !settings.Debug {
 				if rel != nil {

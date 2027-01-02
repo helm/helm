@@ -38,6 +38,7 @@ import (
 	"helm.sh/helm/v4/pkg/cmd/require"
 	"helm.sh/helm/v4/pkg/downloader"
 	"helm.sh/helm/v4/pkg/getter"
+	"helm.sh/helm/v4/pkg/kube"
 	release "helm.sh/helm/v4/pkg/release/v1"
 )
 
@@ -134,6 +135,7 @@ func newInstallCmd(cfg *action.Configuration, out io.Writer) *cobra.Command {
 	client.WaitOptions = append(client.WaitOptions, defaultCLIWaitOptions()...)
 	valueOpts := &values.Options{}
 	var outfmt output.Format
+	var fieldManager string
 
 	cmd := &cobra.Command{
 		Use:   "install [NAME] [CHART]",
@@ -144,13 +146,18 @@ func newInstallCmd(cfg *action.Configuration, out io.Writer) *cobra.Command {
 			return compInstall(args, toComplete, client)
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			kubeClient, err := applyFieldManager(cfg, fieldManager)
+			if err != nil {
+				return err
+			}
+
 			dryRunStrategy, err := cmdGetDryRunFlagStrategy(cmd, false)
 			if err != nil {
 				return err
 			}
 			client.DryRunStrategy = dryRunStrategy
 
-			rel, err := runInstall(args, client, valueOpts, out, out)
+			rel, err := runInstall(args, client, kubeClient, valueOpts, out, out)
 			if err != nil {
 				return fmt.Errorf("INSTALLATION FAILED: %w", err)
 			}
@@ -167,6 +174,7 @@ func newInstallCmd(cfg *action.Configuration, out io.Writer) *cobra.Command {
 
 	f := cmd.Flags()
 	addInstallFlags(cmd, f, client, valueOpts)
+	bindFieldManagerFlag(cmd, &fieldManager)
 	// hide-secret is not available in all places the install flags are used so
 	// it is added separately
 	f.BoolVar(&client.HideSecret, "hide-secret", false, "hide Kubernetes Secrets when also using the --dry-run flag")
@@ -245,7 +253,9 @@ func addInstallFlags(cmd *cobra.Command, f *pflag.FlagSet, client *action.Instal
 	}
 }
 
-func runInstall(args []string, client *action.Install, valueOpts *values.Options, out, registryClientOut io.Writer) (*release.Release, error) {
+// runInstall installs a chart with the given action. kubeClient is the
+// Kubernetes client the action must use for this run.
+func runInstall(args []string, client *action.Install, kubeClient kube.Interface, valueOpts *values.Options, out, registryClientOut io.Writer) (*release.Release, error) {
 	slog.Debug("Original chart version", "version", client.Version)
 	if client.Version == "" && client.Devel {
 		slog.Debug("setting version to >0.0.0-0")
@@ -353,7 +363,7 @@ func runInstall(args []string, client *action.Install, valueOpts *values.Options
 		cancel()
 	}()
 
-	ri, err := client.RunWithContext(ctx, chartRequested, vals)
+	ri, err := client.RunWithKubeClient(ctx, kubeClient, chartRequested, vals)
 	rel, rerr := releaserToV1Release(ri)
 	if rerr != nil {
 		return nil, rerr
