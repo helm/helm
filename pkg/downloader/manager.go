@@ -26,7 +26,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -377,15 +376,14 @@ func (m *Manager) downloadAll(deps []*chart.Dependency) error {
 }
 
 func parseOCIRef(chartRef string) (string, string, error) {
-	refTagRegexp := regexp.MustCompile(`^(oci://[^:]+(:\d{1,5})?[^:]+):(.*)$`)
-	caps := refTagRegexp.FindStringSubmatch(chartRef)
-	if len(caps) != 4 {
+	// Only the last path component can contain a tag. The registry may
+	// contain colons in an IPv6 address or before a port.
+	slash := strings.LastIndexByte(chartRef, '/')
+	colon := strings.LastIndexByte(chartRef, ':')
+	if !registry.IsOCI(chartRef) || slash < len(registry.OCIScheme+"://") || colon <= slash+1 {
 		return "", "", fmt.Errorf("improperly formatted oci chart reference: %s", chartRef)
 	}
-	chartRef = caps[1]
-	tag := caps[3]
-
-	return chartRef, tag, nil
+	return chartRef[:colon], chartRef[colon+1:], nil
 }
 
 // safeMoveDeps moves all dependencies in the source and moves them into dest.
