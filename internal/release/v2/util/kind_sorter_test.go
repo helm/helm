@@ -269,6 +269,46 @@ func TestKindSorterKeepOriginalOrder(t *testing.T) {
 	}
 }
 
+// TestKindSorterCSIDriver verifies CSIDriver is ordered before the storage
+// kinds and workloads that may use its inline CSI volumes, since admission
+// (e.g. OpenShift's csi-ephemeral-volume-profile check) requires the
+// CSIDriver object to exist first.
+func TestKindSorterCSIDriver(t *testing.T) {
+	manifests := []Manifest{
+		{Name: "deployment", Head: &SimpleHead{Kind: "Deployment"}},
+		{Name: "csiDriver", Head: &SimpleHead{Kind: "CSIDriver"}},
+		{Name: "storageClass", Head: &SimpleHead{Kind: "StorageClass"}},
+		{Name: "configMap", Head: &SimpleHead{Kind: "ConfigMap"}},
+		{Name: "statefulSet", Head: &SimpleHead{Kind: "StatefulSet"}},
+		{Name: "persistentVolumeClaim", Head: &SimpleHead{Kind: "PersistentVolumeClaim"}},
+	}
+
+	for _, test := range []struct {
+		description string
+		order       KindSortOrder
+		expected    []string
+	}{
+		{
+			description: "install",
+			order:       InstallOrder,
+			expected:    []string{"configMap", "csiDriver", "storageClass", "persistentVolumeClaim", "deployment", "statefulSet"},
+		},
+		{
+			description: "uninstall",
+			order:       UninstallOrder,
+			expected:    []string{"statefulSet", "deployment", "persistentVolumeClaim", "storageClass", "csiDriver", "configMap"},
+		},
+	} {
+		t.Run(test.description, func(t *testing.T) {
+			var got []string
+			for _, r := range sortManifestsByKind(manifests, test.order) {
+				got = append(got, r.Name)
+			}
+			assert.Equal(t, test.expected, got)
+		})
+	}
+}
+
 func TestKindSorterNamespaceAgainstUnknown(t *testing.T) {
 	unknown := Manifest{
 		Name: "a",
