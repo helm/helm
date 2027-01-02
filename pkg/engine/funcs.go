@@ -18,6 +18,8 @@ package engine
 
 import (
 	"bytes"
+	"crypto/sha1"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,6 +33,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 	"github.com/Masterminds/sprig/v3"
+	"golang.org/x/crypto/bcrypt"
 	"sigs.k8s.io/yaml"
 	goYaml "sigs.k8s.io/yaml/goyaml.v3"
 )
@@ -69,6 +72,7 @@ func funcMap() template.FuncMap {
 		"mustToPrettyRawJson": mustToPrettyRawJSON,
 		"fromJson":            fromJSON,
 		"fromJsonArray":       fromJSONArray,
+		"htpasswd":            htpasswd,
 
 		// Duration helpers
 		"mustToDuration":       mustToDuration,
@@ -525,4 +529,26 @@ func durationTruncateTo(v, m any) time.Duration {
 		return d
 	}
 	return d.Truncate(mul)
+}
+
+// htpasswd generates an htpasswd entry for username and password using the
+// specified hashAlgorithm ("bcrypt" by default, or "sha").
+func htpasswd(username, password string, hashAlgorithm ...string) (string, error) {
+	alg := "bcrypt"
+	if len(hashAlgorithm) > 0 && hashAlgorithm[0] != "" {
+		alg = hashAlgorithm[0]
+	}
+	switch alg {
+	case "bcrypt":
+		hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("%s:%s", username, string(hash)), nil
+	case "sha":
+		sum := sha1.Sum([]byte(password))
+		return fmt.Sprintf("%s:{SHA}%s", username, base64.StdEncoding.EncodeToString(sum[:])), nil
+	default:
+		return "", fmt.Errorf("invalid hash algorithm %q: must be \"bcrypt\" or \"sha\"", alg)
+	}
 }
