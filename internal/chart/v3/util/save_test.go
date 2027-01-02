@@ -34,6 +34,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"sigs.k8s.io/yaml"
 
 	chart "helm.sh/helm/v4/internal/chart/v3"
 	"helm.sh/helm/v4/internal/chart/v3/loader"
@@ -313,4 +314,78 @@ func sha256Sum(filePath string) (string, error) {
 	}
 
 	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func TestSaveDependencyRepository(t *testing.T) {
+	tmp := t.TempDir()
+
+	deps := []*chart.Dependency{
+		{Name: "local", Version: "1.0.0"},
+		{Name: "remote", Version: "2.0.0", Repository: "https://example.com/charts"},
+	}
+
+	c := &chart.Chart{
+		Metadata: &chart.Metadata{
+			APIVersion:   chart.APIVersionV3,
+			Name:         "ahab",
+			Version:      "1.2.3",
+			Dependencies: deps,
+		},
+		Lock: &chart.Lock{
+			Digest:       "testdigest",
+			Dependencies: deps,
+		},
+	}
+
+	require.NoError(t, SaveDir(c, tmp), "Failed to save")
+	chartfile, err := os.ReadFile(filepath.Join(tmp, c.Name(), ChartfileName))
+	require.NoError(t, err)
+	assertDependencyRepositories(t, chartfile)
+
+	where, err := Save(c, tmp)
+	require.NoError(t, err, "Failed to save")
+	assertDependencyRepositories(t, readFileFromTar(t, where, path.Join(c.Name(), ChartfileName)))
+	assertDependencyRepositories(t, readFileFromTar(t, where, path.Join(c.Name(), "Chart.lock")))
+}
+
+func assertDependencyRepositories(t *testing.T, data []byte) {
+	t.Helper()
+
+	var doc struct {
+		Dependencies []map[string]any `json:"dependencies"`
+	}
+	require.NoError(t, yaml.Unmarshal(data, &doc), "unexpected content: %s", data)
+	require.Len(t, doc.Dependencies, 2, "unexpected content: %s", data)
+	assert.NotContains(t, doc.Dependencies[0], "repository", "unexpected content: %s", data)
+	assert.Equal(t, "https://example.com/charts", doc.Dependencies[1]["repository"], "unexpected content: %s", data)
+}
+
+func readFileFromTar(t *testing.T, archive, name string) []byte {
+	t.Helper()
+
+	f, err := os.Open(archive)
+	require.NoError(t, err)
+	defer f.Close()
+
+	unzipped, err := gzip.NewReader(f)
+	require.NoError(t, err)
+	defer unzipped.Close()
+
+	tr := tar.NewReader(unzipped)
+	for {
+		hd, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		require.NoError(t, err)
+		if hd.Name != name {
+			continue
+		}
+		data, err := io.ReadAll(tr)
+		require.NoError(t, err)
+		return data
+	}
+
+	t.Fatalf("file %q not found in archive %s", name, archive)
+	return nil
 }
