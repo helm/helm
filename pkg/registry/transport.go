@@ -40,6 +40,8 @@ var (
 	// toScrub is a set of headers that should be scrubbed from the log.
 	toScrub = []string{
 		"Authorization",
+		"Proxy-Authorization",
+		"Cookie",
 		"Set-Cookie",
 	}
 )
