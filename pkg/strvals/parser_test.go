@@ -755,3 +755,17 @@ func TestParseSetNestedLevels(t *testing.T) {
 		})
 	}
 }
+
+func TestParseFileEmptyPath(t *testing.T) {
+	for _, input := range []string{"config=", "files[0]=", "config=,other=values.yaml"} {
+		t.Run(input, func(t *testing.T) {
+			_, err := ParseFile(input, func(path []rune) (any, error) {
+				if len(path) == 0 {
+					return nil, fmt.Errorf("missing file path")
+				}
+				return "contents", nil
+			})
+			require.EqualError(t, err, "missing file path")
+		})
+	}
+}
