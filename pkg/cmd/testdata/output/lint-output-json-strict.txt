@@ -1,0 +1,2 @@
+[{"chart":"testdata/testcharts/chart-with-deprecated-api","messages":[{"severity":"INFO","path":"Chart.yaml","message":"icon is recommended"},{"severity":"WARNING","path":"templates/poddisruptionbudget.yaml","message":"policy/v1beta1 PodDisruptionBudget is deprecated in v1.21+, unavailable in v1.25+; use policy/v1 PodDisruptionBudget"}]}]
+Error: 1 chart(s) linted, 1 chart(s) failed
