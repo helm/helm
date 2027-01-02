@@ -107,7 +107,13 @@ func (s *Show) Run(chartpath string) (string, error) {
 			if err != nil {
 				return "", fmt.Errorf("error parsing jsonpath %s: %w", s.JSONPathTemplate, err)
 			}
-			printer.Execute(&out, s.chart.Values)
+			// A missing key has always printed nothing in `helm show values`,
+			// so keep that behavior and only report evaluation failures such as
+			// an out-of-bounds array index.
+			printer.AllowMissingKeys(true)
+			if err := printer.Execute(&out, s.chart.Values); err != nil {
+				return "", fmt.Errorf("error executing jsonpath %s: %w", s.JSONPathTemplate, err)
+			}
 		} else {
 			for _, f := range s.chart.Raw {
 				if f.Name == chartutil.ValuesfileName {

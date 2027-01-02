@@ -95,6 +95,60 @@ func TestShowValuesByJsonPathFormat(t *testing.T) {
 	assert.Equal(t, expect, output, "Expected\n%q\nGot\n%q\n", expect, output)
 }
 
+func TestShowValuesByJsonPathEvalError(t *testing.T) {
+	values := map[string]any{
+		"items": []any{"first"},
+		"empty": "",
+	}
+
+	tests := []struct {
+		name     string
+		template string
+		want     string
+		wantErr  string
+	}{
+		{
+			name:     "existing index",
+			template: "{.items[0]}",
+			want:     "first",
+		},
+		{
+			name:     "empty value",
+			template: "{.empty}",
+			want:     "",
+		},
+		{
+			name:     "missing key stays empty",
+			template: "{.missing}",
+			want:     "",
+		},
+		{
+			name:     "out of bounds index fails",
+			template: "{.items[1]}",
+			wantErr:  "error executing jsonpath {.items[1]}:",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			config := actionConfigFixture(t)
+			client := NewShow(ShowValues, config)
+			client.JSONPathTemplate = tt.template
+			client.chart = buildChart(withValues(values))
+
+			output, err := client.Run("")
+			if tt.wantErr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tt.wantErr)
+				assert.Contains(t, err.Error(), "array index out of bounds")
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, output)
+		})
+	}
+}
+
 func TestShowCRDs(t *testing.T) {
 	config := actionConfigFixture(t)
 	client := NewShow(ShowCRDs, config)
