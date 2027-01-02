@@ -68,6 +68,9 @@ type Upgrade struct {
 	Namespace string
 	// SkipCRDs skips installing CRDs when install flag is enabled during upgrade
 	SkipCRDs bool
+	// CheckCRDs checks the live cluster for CRDs, served versions, and schema fields
+	// required by the chart's crds/ directory and its enabled dependencies.
+	CheckCRDs bool
 	// Timeout is the timeout for this operation
 	Timeout time.Duration
 	// WaitStrategy determines what type of waiting should be done
@@ -277,6 +280,12 @@ func (u *Upgrade) prepareUpgrade(ctx context.Context, name string, chart *chartv
 
 	if err := chartutil.ProcessDependencies(chart, vals); err != nil {
 		return nil, nil, false, err
+	}
+
+	if u.CheckCRDs {
+		if err := u.checkCRDs(ctx, chart.CRDObjects()); err != nil {
+			return nil, nil, false, err
+		}
 	}
 
 	// Increment revision count. This is passed to templates, and also stored on
