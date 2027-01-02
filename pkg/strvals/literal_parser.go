@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io"
 	"strconv"
+	"unicode/utf8"
 )
 
 // ParseLiteral parses a set line interpreting the value as a literal string.
@@ -105,11 +106,7 @@ func (t *literalParser) key(data map[string]any, nestedNameLevel int) (reterr er
 
 		case lastRune == '=':
 			// found end of key: swallow the '=' and get the value
-			value, err := t.val()
-			if err == nil && !errors.Is(err, io.EOF) {
-				return err
-			}
-			set(data, string(key), string(value))
+			set(data, string(key), t.val())
 			return nil
 
 		case lastRune == '.':
@@ -183,11 +180,7 @@ func (t *literalParser) listItem(list []any, i, nestedNameLevel int) ([]any, err
 		return list, err
 
 	case lastRune == '=':
-		value, err := t.val()
-		if err != nil && !errors.Is(err, io.EOF) {
-			return list, err
-		}
-		return setIndex(list, i, string(value))
+		return setIndex(list, i, t.val())
 
 	case lastRune == '.':
 		// we have a nested object. Send to t.key
@@ -236,8 +229,12 @@ func (t *literalParser) listItem(list []any, i, nestedNameLevel int) ([]any, err
 	}
 }
 
-func (t *literalParser) val() ([]rune, error) {
-	stop := runeSet([]rune{})
-	v, _, err := runesUntilLiteral(t.sc, stop)
-	return v, err
+func (t *literalParser) val() string {
+	// A literal consumes the rest of the input, including commas and escapes.
+	value := t.sc.Next(t.sc.Len())
+	if !utf8.Valid(value) {
+		// Preserve ReadRune's replacement of each invalid byte with U+FFFD.
+		return string(bytes.Runes(value))
+	}
+	return string(value)
 }
