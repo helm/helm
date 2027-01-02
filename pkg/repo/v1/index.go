@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path"
@@ -330,27 +331,24 @@ type ChartVersion struct {
 //
 // The index returned will be in an unsorted state
 func IndexDirectory(dir, baseURL string) (*IndexFile, error) {
-	archives, err := filepath.Glob(filepath.Join(dir, "*.tgz"))
+	// Match archive names relative to the directory so that characters in dir
+	// are treated literally.
+	chartFS := os.DirFS(filepath.Clean(dir))
+	archives, err := fs.Glob(chartFS, "*.tgz")
 	if err != nil {
 		return nil, err
 	}
-	moreArchives, err := filepath.Glob(filepath.Join(dir, "**", "*.tgz"))
+	moreArchives, err := fs.Glob(chartFS, "*/*.tgz")
 	if err != nil {
 		return nil, err
 	}
 	archives = append(archives, moreArchives...)
 
 	index := NewIndexFile()
-	for _, arch := range archives {
-		fname, err := filepath.Rel(dir, arch)
-		if err != nil {
-			return index, err
-		}
-
-		var parentDir string
-		parentDir, fname = filepath.Split(fname)
-		// filepath.Split appends an extra slash to the end of parentDir. We want to strip that out.
-		parentDir = strings.TrimSuffix(parentDir, string(os.PathSeparator))
+	for _, archive := range archives {
+		arch := filepath.Join(dir, filepath.FromSlash(archive))
+		parentDir, fname := path.Split(archive)
+		parentDir = strings.TrimSuffix(parentDir, "/")
 		parentURL, err := urlutil.URLJoin(baseURL, parentDir)
 		if err != nil {
 			parentURL = path.Join(baseURL, parentDir)
