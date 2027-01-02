@@ -26,7 +26,6 @@ import (
 
 	"helm.sh/helm/v4/internal/plugin"
 	"helm.sh/helm/v4/internal/third_party/dep/fs"
-	"helm.sh/helm/v4/pkg/helmpath"
 )
 
 // ErrPluginNotADirectory indicates that the plugin path is not a directory.
@@ -116,7 +115,7 @@ func (i *LocalInstaller) installFromArchive() error {
 		return fmt.Errorf("failed to extract plugin metadata from tarball: %w", err)
 	}
 	filename := fmt.Sprintf("%s-%s.tgz", metadata.Name, metadata.Version)
-	tarballPath := helmpath.DataPath("plugins", filename)
+	tarballPath := filepath.Join(i.pluginsDir(), filename)
 	if err := os.MkdirAll(filepath.Dir(tarballPath), 0o755); err != nil {
 		return fmt.Errorf("failed to create plugins directory: %w", err)
 	}

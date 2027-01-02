@@ -60,7 +60,7 @@ func newPluginListCmd(out io.Writer) *cobra.Command {
 				}
 				// Get signing status
 				signedStatus := "unknown"
-				if info, ok := signingInfo[m.Name]; ok {
+				if info, ok := signingInfo[p.Dir()]; ok {
 					signedStatus = info.Status
 				}
 				table.AddRow(m.Name, m.Version, m.Type, m.APIVersion, signedStatus, sourceURL)

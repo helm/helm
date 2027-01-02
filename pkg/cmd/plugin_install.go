@@ -20,6 +20,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -123,6 +125,23 @@ func (o *pluginInstallOptions) run(out io.Writer) error {
 	i, err := o.newInstallerForSource()
 	if err != nil {
 		return err
+	}
+
+	// The plugin gets installed into the first directory of HELM_PLUGINS, but
+	// it must not exist in any of them: the same plugin in two directories is
+	// a name conflict when plugins are loaded
+	for _, dir := range filepath.SplitList(settings.PluginsDirectory) {
+		if dir == "" {
+			continue
+		}
+		existing := filepath.Join(dir, filepath.Base(i.Path()))
+		if existing == i.Path() {
+			// Checked by the installer itself
+			continue
+		}
+		if _, err := os.Stat(existing); !os.IsNotExist(err) {
+			return fmt.Errorf("plugin already exists in %s", dir)
+		}
 	}
 
 	// Determine if we should verify based on installer type and flags

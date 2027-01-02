@@ -42,6 +42,30 @@ func pluginsDirList(dirs ...string) string {
 	return strings.Join(dirs, string(filepath.ListSeparator))
 }
 
+// pluginsDirSetups are the HELM_PLUGINS values the installers are expected to
+// save their tarball under. Each one receives a fresh temp directory, and
+// returns the value to give to HELM_PLUGINS and the directory the tarball
+// kept for provenance checks is expected to be saved into.
+var pluginsDirSetups = []struct {
+	name  string
+	setup func(tmp string) (helmPluginsDir, expectDir string)
+}{
+	{
+		name: "custom helm plugins dir",
+		setup: func(tmp string) (string, string) {
+			dir := filepath.Join(tmp, "custom")
+			return dir, dir
+		},
+	}, {
+		name: "list of helm plugins dirs",
+		setup: func(tmp string) (string, string) {
+			first := filepath.Join(tmp, "first")
+			second := filepath.Join(tmp, "second")
+			return pluginsDirList(first, second), first
+		},
+	},
+}
+
 func TestPath(t *testing.T) {
 	customPluginsDir := "/foo/bar"
 	otherPluginsDir := "/foo/baz"

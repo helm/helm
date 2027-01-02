@@ -76,27 +76,39 @@ func TestPluginUpdate(t *testing.T) {
 	// to HELM_PLUGINS and the directory the plugin is installed into.
 	tests := []struct {
 		name  string
-		setup func(tmp string) (helmPluginsDir, pluginsDir string)
+		setup func(t *testing.T, tmp string) (helmPluginsDir, pluginsDir string)
 	}{
 		{
 			name: "custom helm plugins dir",
-			setup: func(tmp string) (string, string) {
+			setup: func(_ *testing.T, tmp string) (string, string) {
 				dir := filepath.Join(tmp, "custom")
 				return dir, dir
 			},
 		}, {
 			name: "first of a list of helm plugins dirs",
-			setup: func(tmp string) (string, string) {
+			setup: func(_ *testing.T, tmp string) (string, string) {
 				first := filepath.Join(tmp, "first")
 				second := filepath.Join(tmp, "second")
 				return first + string(filepath.ListSeparator) + second, first
 			},
 		}, {
 			name: "second of a list of helm plugins dirs",
-			setup: func(tmp string) (string, string) {
+			setup: func(_ *testing.T, tmp string) (string, string) {
 				first := filepath.Join(tmp, "first")
 				second := filepath.Join(tmp, "second")
 				return first + string(filepath.ListSeparator) + second, second
+			},
+		}, {
+			// Once its symbolic links are resolved, the directory of a plugin
+			// can hold a path list separator: it must not be taken for a list
+			name: "helm plugins dir linked to a directory with a separator in its name",
+			setup: func(t *testing.T, tmp string) (string, string) {
+				t.Helper()
+				dir := filepath.Join(tmp, "plugins"+string(filepath.ListSeparator)+"dir")
+				link := filepath.Join(tmp, "link")
+				require.NoError(t, os.MkdirAll(dir, 0o755))
+				require.NoError(t, os.Symlink(dir, link))
+				return link, dir
 			},
 		},
 	}
@@ -108,7 +120,7 @@ func TestPluginUpdate(t *testing.T) {
 
 			ensure.HelmHome(t)
 			tmp := t.TempDir()
-			helmPluginsDir, pluginsDir := tt.setup(tmp)
+			helmPluginsDir, pluginsDir := tt.setup(t, tmp)
 			t.Setenv("HELM_PLUGINS", helmPluginsDir)
 			settings = cli.New()
 
