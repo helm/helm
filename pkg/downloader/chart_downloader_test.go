@@ -432,6 +432,31 @@ func TestDownloadToCache(t *testing.T) {
 	})
 }
 
+func TestCopyChartToTempDirCreatesIsolatedCopies(t *testing.T) {
+	chartPath := filepath.Join(t.TempDir(), "widget-1.0.0.tgz")
+	chartData := []byte("chart archive")
+	require.NoError(t, os.WriteFile(chartPath, chartData, 0o600))
+
+	firstPath, cleanupFirst, err := copyChartToTempDir(chartPath, filepath.Base(chartPath))
+	require.NoError(t, err)
+	defer cleanupFirst()
+
+	secondPath, cleanupSecond, err := copyChartToTempDir(chartPath, filepath.Base(chartPath))
+	require.NoError(t, err)
+
+	assert.NotEqual(t, firstPath, secondPath)
+	assert.Equal(t, filepath.Base(chartPath), filepath.Base(firstPath))
+	assert.Equal(t, filepath.Base(chartPath), filepath.Base(secondPath))
+
+	cleanupSecond()
+	assert.FileExists(t, firstPath, "cleaning up one verification must not remove another call's chart")
+	assert.NoFileExists(t, secondPath)
+
+	data, err := os.ReadFile(firstPath)
+	require.NoError(t, err)
+	assert.Equal(t, chartData, data)
+}
+
 // The content cache is shared across repositories, so DownloadToCache must key
 // downloaded charts by the SHA256 of the bytes actually received, and refuse
 // content that does not match the digest advertised by the repository.
