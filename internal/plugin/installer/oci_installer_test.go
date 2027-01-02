@@ -596,6 +596,38 @@ func TestExtractTar_SuccessfulExtraction(t *testing.T) {
 	assert.Equal(t, testContent, string(content), "expected content %s, got %s", testContent, string(content))
 }
 
+func TestExtractTar_ManyFiles(t *testing.T) {
+	tempDir := t.TempDir()
+
+	const numFiles = 300
+	var buf bytes.Buffer
+	tarWriter := tar.NewWriter(&buf)
+
+	for i := range numFiles {
+		name := fmt.Sprintf("files/file-%03d.txt", i)
+		content := fmt.Sprintf("content for file %03d", i)
+		header := &tar.Header{
+			Name:     name,
+			Mode:     0o644,
+			Size:     int64(len(content)),
+			Typeflag: tar.TypeReg,
+		}
+		require.NoError(t, tarWriter.WriteHeader(header))
+		_, err := tarWriter.Write([]byte(content))
+		require.NoError(t, err)
+	}
+	require.NoError(t, tarWriter.Close())
+
+	require.NoError(t, extractTar(bytes.NewReader(buf.Bytes()), tempDir), "extractTar failed")
+
+	for i := range numFiles {
+		path := filepath.Join(tempDir, "files", fmt.Sprintf("file-%03d.txt", i))
+		content, err := os.ReadFile(path)
+		require.NoError(t, err, "failed to read extracted file %s", path)
+		assert.Equal(t, fmt.Sprintf("content for file %03d", i), string(content))
+	}
+}
+
 func TestOCIInstaller_Install_PlainHTTPOption(t *testing.T) {
 	// Test that PlainHTTP option is properly passed to getter
 	source := "oci://example.com/test-plugin:v1.0.0"

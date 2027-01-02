@@ -240,7 +240,7 @@ func extractTar(r io.Reader, targetDir string) error {
 			_, copyErr := io.Copy(outFile, tarReader)
 			closeErr := outFile.Close()
 			if copyErr != nil {
-				return copyErr
+				return errors.Join(copyErr, closeErr)
 			}
 			if closeErr != nil {
 				return closeErr
