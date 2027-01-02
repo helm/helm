@@ -152,8 +152,8 @@ func getAPIResourceForGVK(gvk schema.GroupVersionKind, config *rest.Config) (met
 			res = resource
 			res.Group = gvk.Group
 			res.Version = gvk.Version
-			break
+			return res, nil
 		}
 	}
-	return res, nil
+	return res, fmt.Errorf("resource kind %q not found in group/version %q", gvk.Kind, gvk.GroupVersion().String())
 }
