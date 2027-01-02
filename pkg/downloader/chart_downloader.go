@@ -99,6 +99,10 @@ type ChartDownloader struct {
 // Returns a string path to the location where the file was downloaded and a verification
 // (if provenance was verified), or an error if something bad happened.
 func (c *ChartDownloader) DownloadTo(ref, version, dest string) (string, *provenance.Verification, error) {
+	return c.downloadTo(ref, version, dest, nil)
+}
+
+func (c *ChartDownloader) downloadTo(ref, version, dest string, rf *repo.File) (string, *provenance.Verification, error) {
 	if c.Cache == nil {
 		if c.ContentCache == "" {
 			return "", nil, errors.New("content cache must be set")
@@ -106,7 +110,7 @@ func (c *ChartDownloader) DownloadTo(ref, version, dest string) (string, *proven
 		c.Cache = &DiskCache{Root: c.ContentCache}
 		slog.Debug("set up default downloader cache")
 	}
-	hash, u, err := c.ResolveChartVersion(ref, version)
+	hash, u, err := c.resolveChartVersion(ref, version, rf)
 	if err != nil {
 		return "", nil, err
 	}
@@ -374,6 +378,10 @@ func (c *ChartDownloader) DownloadToCache(ref, version string) (string, *provena
 //
 // TODO: support OCI hash
 func (c *ChartDownloader) ResolveChartVersion(ref, version string) (string, *url.URL, error) {
+	return c.resolveChartVersion(ref, version, nil)
+}
+
+func (c *ChartDownloader) resolveChartVersion(ref, version string, rf *repo.File) (string, *url.URL, error) {
 	u, err := url.Parse(ref)
 	if err != nil {
 		return "", nil, fmt.Errorf("invalid chart URL format: %s", ref)
@@ -388,9 +396,11 @@ func (c *ChartDownloader) ResolveChartVersion(ref, version string) (string, *url
 		return digest, OCIref, err
 	}
 
-	rf, err := loadRepoConfig(c.RepositoryConfig)
-	if err != nil {
-		return "", u, err
+	if rf == nil {
+		rf, err = loadRepoConfig(c.RepositoryConfig)
+		if err != nil {
+			return "", u, err
+		}
 	}
 
 	if u.IsAbs() && u.Host != "" && u.Path != "" {

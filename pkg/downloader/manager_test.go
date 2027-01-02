@@ -59,7 +59,9 @@ func TestFindChartURL(t *testing.T) {
 		RepositoryConfig: repoConfig,
 		RepositoryCache:  repoCache,
 	}
-	repos, err := m.loadChartRepositories()
+	rf, err := loadRepoConfig(repoConfig)
+	require.NoError(t, err)
+	repos, err := m.loadChartRepositories(rf)
 	require.NoError(t, err)
 
 	name := "alpine"
@@ -105,15 +107,17 @@ func TestFindChartURL(t *testing.T) {
 func TestGetRepoNames(t *testing.T) {
 	b := bytes.NewBuffer(nil)
 	m := &Manager{
-		Out:              b,
-		RepositoryConfig: repoConfig,
-		RepositoryCache:  repoCache,
+		Out:                 b,
+		OnlyReferencedRepos: true,
+		RepositoryConfig:    repoConfig,
+		RepositoryCache:     repoCache,
 	}
 	tests := []struct {
-		name   string
-		req    []*chart.Dependency
-		expect map[string]string
-		err    bool
+		name     string
+		req      []*chart.Dependency
+		expect   map[string]string
+		selected []string
+		err      bool
 	}{
 		{
 			name: "no repo definition, but references a url",
@@ -134,7 +138,8 @@ func TestGetRepoNames(t *testing.T) {
 			req: []*chart.Dependency{
 				{Name: "oedipus-rex", Repository: "http://example.com"},
 			},
-			expect: map[string]string{"oedipus-rex": "testing"},
+			expect:   map[string]string{"oedipus-rex": "testing"},
+			selected: []string{"testing"},
 		},
 		{
 			name: "repo from local path",
@@ -148,14 +153,21 @@ func TestGetRepoNames(t *testing.T) {
 			req: []*chart.Dependency{
 				{Name: "oedipus-rex", Repository: "alias:testing"},
 			},
-			expect: map[string]string{"oedipus-rex": "testing"},
+			expect:   map[string]string{"oedipus-rex": "testing"},
+			selected: []string{"testing"},
 		},
 		{
 			name: "repo alias (@)",
 			req: []*chart.Dependency{
 				{Name: "oedipus-rex", Repository: "@testing"},
 			},
-			expect: map[string]string{"oedipus-rex": "testing"},
+			expect:   map[string]string{"oedipus-rex": "testing"},
+			selected: []string{"testing"},
+		},
+		{
+			name:   "OCI repository",
+			req:    []*chart.Dependency{{Name: "worker", Repository: "oci://registry.example.com/charts"}},
+			expect: map[string]string{"worker": "oci://registry.example.com/charts"},
 		},
 		{
 			name: "repo from local chart under charts path",
@@ -168,12 +180,16 @@ func TestGetRepoNames(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			l, err := m.resolveRepoNames(tt.req)
+			l, rf, err := m.resolveRepoNames(tt.req)
 			if tt.err {
 				require.Error(t, err)
 			} else {
 				require.NoError(t, err)
-				// m1 and m2 are the maps we want to compare
+				var names []string
+				for _, entry := range rf.Repositories {
+					names = append(names, entry.Name)
+				}
+				assert.Equal(t, tt.selected, names)
 				assert.Equal(t, l, tt.expect, "%s: expected map %v, got %v", tt.name, l, tt.name)
 			}
 		})
@@ -209,7 +225,9 @@ func TestDownloadAll(t *testing.T) {
 
 	// create a 'tmpcharts' directory to test #5567
 	require.NoError(t, os.MkdirAll(filepath.Join(chartPath, "tmpcharts"), 0o755))
-	require.NoError(t, m.downloadAll([]*chart.Dependency{signDep, localDep}))
+	rf, err := loadRepoConfig(repoConfig)
+	require.NoError(t, err)
+	require.NoError(t, m.downloadAll([]*chart.Dependency{signDep, localDep}, rf))
 
 	_, err = os.Stat(filepath.Join(chartPath, "charts", "signtest-0.1.0.tgz"))
 	require.NotErrorIs(t, err, fs.ErrNotExist)
@@ -229,7 +247,7 @@ version: 0.1.0`
 		Repository: "file://./testdata/bad-local-subchart",
 		Version:    "0.1.0",
 	}
-	require.Error(t, m.downloadAll([]*chart.Dependency{badLocalDep}), "Expected error for bad dependency name")
+	require.Error(t, m.downloadAll([]*chart.Dependency{badLocalDep}, rf), "Expected error for bad dependency name")
 }
 
 func TestUpdateBeforeBuild(t *testing.T) {

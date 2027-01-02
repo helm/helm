@@ -71,17 +71,18 @@ func newDependencyUpdateCmd(_ *action.Configuration, out io.Writer) *cobra.Comma
 			}
 
 			man := &downloader.Manager{
-				Out:              out,
-				ChartPath:        chartpath,
-				Keyring:          client.Keyring,
-				SkipUpdate:       client.SkipRefresh,
-				Getters:          getter.All(settings),
-				RegistryClient:   registryClient,
-				RepositoryConfig: settings.RepositoryConfig,
-				RepositoryCache:  settings.RepositoryCache,
-				ContentCache:     settings.ContentCache,
-				Debug:            settings.Debug,
-				SourceDateEpoch:  sourceDateEpoch,
+				Out:                 out,
+				ChartPath:           chartpath,
+				Keyring:             client.Keyring,
+				SkipUpdate:          client.SkipRefresh,
+				OnlyReferencedRepos: client.OnlyReferencedRepos,
+				Getters:             getter.All(settings),
+				RegistryClient:      registryClient,
+				RepositoryConfig:    settings.RepositoryConfig,
+				RepositoryCache:     settings.RepositoryCache,
+				ContentCache:        settings.ContentCache,
+				Debug:               settings.Debug,
+				SourceDateEpoch:     sourceDateEpoch,
 			}
 			if client.Verify {
 				man.Verify = downloader.VerifyAlways
