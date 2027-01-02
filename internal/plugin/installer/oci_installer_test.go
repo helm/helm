@@ -661,3 +661,41 @@ func TestOCIInstaller_Install_ValidationErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestExtractTarTruncatesOverwrittenFile(t *testing.T) {
+	var tarBuf bytes.Buffer
+	tw := tar.NewWriter(&tarBuf)
+	for _, content := range []string{"long-initial-contents-1234567890", "short"} {
+		require.NoError(t, tw.WriteHeader(&tar.Header{
+			Name:     "data.txt",
+			Mode:     0o644,
+			Size:     int64(len(content)),
+			Typeflag: tar.TypeReg,
+		}))
+		_, err := tw.Write([]byte(content))
+		require.NoError(t, err)
+	}
+	require.NoError(t, tw.Close())
+
+	// 1. OCI extractTar truncates pre-existing and duplicate entries.
+	ociDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(ociDir, "data.txt"), []byte("stale-preexisting-data-longer-than-short"), 0o644))
+	require.NoError(t, extractTar(bytes.NewReader(tarBuf.Bytes()), ociDir))
+	got, err := os.ReadFile(filepath.Join(ociDir, "data.txt"))
+	require.NoError(t, err)
+	assert.Equal(t, "short", string(got))
+
+	// 2. TarGzExtractor.Extract truncates pre-existing and duplicate entries.
+	var gzBuf bytes.Buffer
+	gzw := gzip.NewWriter(&gzBuf)
+	_, err = gzw.Write(tarBuf.Bytes())
+	require.NoError(t, err)
+	require.NoError(t, gzw.Close())
+
+	gzDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(gzDir, "data.txt"), []byte("stale-preexisting-data-longer-than-short"), 0o644))
+	require.NoError(t, (&TarGzExtractor{}).Extract(&gzBuf, gzDir))
+	got, err = os.ReadFile(filepath.Join(gzDir, "data.txt"))
+	require.NoError(t, err)
+	assert.Equal(t, "short", string(got))
+}

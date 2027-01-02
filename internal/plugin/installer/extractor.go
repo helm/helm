@@ -123,6 +123,21 @@ func cleanJoin(root, dest string) (string, error) {
 	return filepath.ToSlash(newpath), nil
 }
 
+// writeTarFile writes r to path, truncating any existing content and propagating close errors.
+func writeTarFile(path string, mode os.FileMode, r io.Reader) (retErr error) {
+	outFile, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if closeErr := outFile.Close(); closeErr != nil && retErr == nil {
+			retErr = closeErr
+		}
+	}()
+	_, err = io.Copy(outFile, r)
+	return err
+}
+
 // Extract extracts compressed archives
 //
 // Implements Extractor.
@@ -131,6 +146,7 @@ func (g *TarGzExtractor) Extract(buffer *bytes.Buffer, targetDir string) error {
 	if err != nil {
 		return err
 	}
+	defer uncompressedStream.Close()
 
 	if err := os.MkdirAll(targetDir, 0o755); err != nil {
 		return err
@@ -161,15 +177,9 @@ func (g *TarGzExtractor) Extract(buffer *bytes.Buffer, targetDir string) error {
 			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 				return err
 			}
-			outFile, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, os.FileMode(header.Mode))
-			if err != nil {
+			if err := writeTarFile(path, os.FileMode(header.Mode), tarReader); err != nil {
 				return err
 			}
-			if _, err := io.Copy(outFile, tarReader); err != nil {
-				outFile.Close()
-				return err
-			}
-			outFile.Close()
 		// We don't want to process these extension header files.
 		case tar.TypeXGlobalHeader, tar.TypeXHeader:
 			continue
