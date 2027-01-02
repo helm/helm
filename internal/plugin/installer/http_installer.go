@@ -51,11 +51,6 @@ func NewHTTPInstaller(source string) (*HTTPInstaller, error) {
 		return nil, err
 	}
 
-	extractor, err := NewExtractor(source)
-	if err != nil {
-		return nil, err
-	}
-
 	get, err := getter.All(new(cli.EnvSettings)).ByScheme("http")
 	if err != nil {
 		return nil, err
@@ -65,9 +60,34 @@ func NewHTTPInstaller(source string) (*HTTPInstaller, error) {
 		CacheDir:   helmpath.CachePath("plugins", key),
 		PluginName: stripPluginName(filepath.Base(source)),
 		base:       newBase(source),
-		extractor:  extractor,
 		getter:     get,
 	}
+
+	extractor, err := NewExtractor(source)
+	if err == nil {
+		i.extractor = extractor
+		return i, nil
+	}
+
+	// The URL does not end with a known archive suffix, so neither the archive
+	// format nor the plugin name can be taken from it. Download the archive
+	// once here and read them from its content; Install reuses the cached data.
+	data, err := get.Get(source)
+	if err != nil {
+		return nil, err
+	}
+	i.pluginData = data.Bytes()
+
+	if i.extractor, err = extractorForData(i.pluginData); err != nil {
+		return nil, err
+	}
+
+	metadata, err := plugin.ExtractTgzPluginMetadata(bytes.NewReader(i.pluginData))
+	if err != nil {
+		return nil, fmt.Errorf("failed to extract plugin metadata from tarball: %w", err)
+	}
+	i.PluginName = metadata.Name
+
 	return i, nil
 }
 
