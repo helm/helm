@@ -65,4 +65,9 @@ func HelmPlugin() uint32 {
 	return 0
 }
 
+//go:wasmexport helm_plugin_fail
+func HelmPluginFail() uint32 {
+	return 42
+}
+
 func main() {}

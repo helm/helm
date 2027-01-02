@@ -195,6 +195,7 @@ func (p *ExtismV1PluginRuntime) Invoke(ctx context.Context, input *Input) (*Outp
 	if exitCode != 0 {
 		return nil, &InvokeExecError{
 			ExitCode: int(exitCode),
+			Err:      fmt.Errorf("plugin %q exited with error (exit code %d)", p.metadata.Name, exitCode),
 		}
 	}
 
