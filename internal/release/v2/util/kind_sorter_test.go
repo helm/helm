@@ -177,6 +177,22 @@ func TestKindSorter(t *testing.T) {
 			Head: &SimpleHead{Kind: "PriorityClass"},
 		},
 		{
+			Name: "7",
+			Head: &SimpleHead{Kind: "ValidatingAdmissionPolicyBinding"},
+		},
+		{
+			Name: "4",
+			Head: &SimpleHead{Kind: "MutatingAdmissionPolicy"},
+		},
+		{
+			Name: "6",
+			Head: &SimpleHead{Kind: "MutatingAdmissionPolicyBinding"},
+		},
+		{
+			Name: "5",
+			Head: &SimpleHead{Kind: "ValidatingAdmissionPolicy"},
+		},
+		{
 			Name: "M",
 			Head: &SimpleHead{Kind: "MutatingWebhookConfiguration"},
 		},
@@ -191,8 +207,8 @@ func TestKindSorter(t *testing.T) {
 		order       KindSortOrder
 		expected    string
 	}{
-		{"install", InstallOrder, "FaAbcC3deEf1gh2iIjJkKlLmnopqrxstuUvwMV!"},
-		{"uninstall", UninstallOrder, "VMwvUmutsxrqponLlKkJjIi2hg1fEed3CcbAaF!"},
+		{"install", InstallOrder, "FaAbcC3deEf1gh2iIjJkKlLm4567nopqrxstuUvwMV!"},
+		{"uninstall", UninstallOrder, "VM7654wvUmutsxrqponLlKkJjIi2hg1fEed3CcbAaF!"},
 	} {
 		var buf bytes.Buffer
 		t.Run(test.description, func(t *testing.T) {

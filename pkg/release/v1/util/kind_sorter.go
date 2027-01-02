@@ -54,6 +54,11 @@ var InstallOrder KindSortOrder = []string{
 	"RoleBinding",
 	"RoleBindingList",
 	"Service",
+	// Install policies before their bindings and bindings before workloads.
+	"MutatingAdmissionPolicy",
+	"ValidatingAdmissionPolicy",
+	"MutatingAdmissionPolicyBinding",
+	"ValidatingAdmissionPolicyBinding",
 	"DaemonSet",
 	"Pod",
 	"ReplicationController",
@@ -77,6 +82,11 @@ var UninstallOrder KindSortOrder = []string{
 	// For uninstall, we remove validation before mutation to ensure webhooks don't block removal
 	"ValidatingWebhookConfiguration",
 	"MutatingWebhookConfiguration",
+	// Remove bindings before their policies and any workloads they may match.
+	"ValidatingAdmissionPolicyBinding",
+	"MutatingAdmissionPolicyBinding",
+	"ValidatingAdmissionPolicy",
+	"MutatingAdmissionPolicy",
 	"APIService",
 	"Ingress",
 	"IngressClass",
