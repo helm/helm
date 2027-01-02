@@ -190,7 +190,7 @@ func TestUpgradeRelease_RollbackOnFailure(t *testing.T) {
 		is.Equal(common.StatusDeployed, updatedRes.Info.Status)
 	})
 
-	t.Run("rollback-on-failure uninstall fails", func(t *testing.T) {
+	t.Run("retry rolls back to the last successful revision", func(t *testing.T) {
 		is := assert.New(t)
 		req := require.New(t)
 		upAction := upgradeAction(t)
@@ -206,9 +206,25 @@ func TestUpgradeRelease_RollbackOnFailure(t *testing.T) {
 		vals := map[string]any{}
 
 		_, err := upAction.Run(rel.Name, buildChart(), vals)
-		req.Error(err)
 		req.ErrorContains(err, "update fail")
-		is.ErrorContains(err, "an error occurred while rolling back the release")
+		req.ErrorContains(err, "an error occurred while rolling back the release")
+		failed, err := upAction.cfg.Releases.Query(map[string]string{"name": rel.Name, "owner": "helm", "status": "failed"})
+		req.NoError(err)
+		is.Len(failed, 2)
+
+		// Both the upgrade (revision 2) and its rollback (revision 3) failed.
+		// The next rollback must still use the last successful revision.
+		failer.UpdateError = nil
+		failer.WatchUntilReadyError = errors.New("hook failed")
+		_, err = upAction.Run(rel.Name, buildChart(), vals)
+		req.ErrorContains(err, "hook failed")
+
+		rolledBack, err := upAction.cfg.Releases.Get(rel.Name, 5)
+		req.NoError(err)
+		result, err := releaserToV1Release(rolledBack)
+		req.NoError(err)
+		is.Equal(common.StatusDeployed, result.Info.Status)
+		is.Equal(1, result.Info.RollbackRevision)
 	})
 }
 

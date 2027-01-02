@@ -272,10 +272,10 @@ func (r *Rollback) performRollback(currentRelease, targetRelease *release.Releas
 	if err != nil {
 		msg := fmt.Sprintf("Rollback %q failed: %s", targetRelease.Name, err)
 		r.cfg.Logger().Warn(msg)
-		currentRelease.Info.Status = common.StatusSuperseded
+		// Automatic rollbacks treat superseded revisions as successful.
+		// Only supersede prior deployments after the rollback succeeds.
 		targetRelease.Info.Status = common.StatusFailed
 		targetRelease.Info.Description = msg
-		r.cfg.recordRelease(currentRelease)
 		r.cfg.recordRelease(targetRelease)
 		if r.CleanupOnFail {
 			r.cfg.Logger().Debug("cleanup on fail set, cleaning up resources", "count", len(results.Created))
