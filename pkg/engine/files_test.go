@@ -144,6 +144,25 @@ func TestLines(t *testing.T) {
 	as.Equal("bar", out[0])
 }
 
+func TestLinesWithCRLF(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		input string
+		want  []string
+	}{
+		{"terminated", "alpha\r\nbeta\r\n", []string{"alpha", "beta"}},
+		{"mixed", "alpha\r\n\nbeta", []string{"alpha", "", "beta"}},
+		{"blank lines", "\r\n\r\n", []string{"", ""}},
+		{"unpaired carriage returns", "a\rb\r\nc\r", []string{"a\rb", "c\r"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := files{"input": []byte(tc.input)}
+			assert.Equal(t, tc.want, f.Lines("input"))
+			assert.Equal(t, tc.input, f.Get("input"))
+		})
+	}
+}
+
 func TestBlankLines(t *testing.T) {
 	as := assert.New(t)
 
