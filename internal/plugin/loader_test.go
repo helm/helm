@@ -330,6 +330,17 @@ runtime: subprocess
 			expectError:  false,
 			expectedName: "my-plugin",
 		},
+		"null runtimeConfig": {
+			yaml: `apiVersion: v1
+name: my-plugin
+version: 1.0.0
+type: cli/v1
+runtime: subprocess
+runtimeConfig: null
+`,
+			expectError:  false,
+			expectedName: "my-plugin",
+		},
 	}
 
 	for name, tc := range testCases {
@@ -342,6 +353,11 @@ runtime: subprocess
 			} else {
 				require.NoError(t, err)
 				assert.Equal(t, tc.expectedName, m.Name)
+
+				// Ensure omitted runtimeConfig produces a usable non-nil RuntimeConfig
+				p, err := (&RuntimeSubprocess{}).CreatePlugin(t.TempDir(), m)
+				require.NoError(t, err)
+				assert.NotNil(t, p)
 			}
 		})
 	}

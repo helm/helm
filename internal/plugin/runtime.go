@@ -39,18 +39,21 @@ type RuntimeConfig interface {
 	Validate() error
 }
 
-func remarshalRuntimeConfig[T RuntimeConfig](runtimeData map[string]any) (RuntimeConfig, error) {
+func remarshalRuntimeConfig[T any, PT interface {
+	*T
+	RuntimeConfig
+}](runtimeData map[string]any) (RuntimeConfig, error) {
 	data, err := yaml.Marshal(runtimeData)
 	if err != nil {
 		return nil, err
 	}
 
-	var config T
-	if err := yaml.Unmarshal(data, &config); err != nil {
+	config := new(T)
+	if err := yaml.Unmarshal(data, config); err != nil {
 		return nil, err
 	}
 
-	return config, nil
+	return PT(config), nil
 }
 
 // ParseEnv takes a list of "KEY=value" environment variable strings

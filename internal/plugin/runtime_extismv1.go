@@ -100,7 +100,7 @@ var _ Runtime = (*RuntimeExtismV1)(nil)
 
 func (r *RuntimeExtismV1) CreatePlugin(pluginDir string, metadata *Metadata) (Plugin, error) {
 	rc, ok := metadata.RuntimeConfig.(*RuntimeConfigExtismV1)
-	if !ok {
+	if !ok || rc == nil {
 		return nil, fmt.Errorf("invalid extism/v1 plugin runtime config type: %T", metadata.RuntimeConfig)
 	}
 

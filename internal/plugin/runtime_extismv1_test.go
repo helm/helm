@@ -141,3 +141,28 @@ func TestBuildHostFunctionsNotFound(t *testing.T) {
 	_, err := buildHostFunctions(map[string]extism.HostFunction{}, &RuntimeConfigExtismV1{HostFunctions: []string{"missing_fn"}})
 	assert.ErrorContains(t, err, `plugin requested host function "missing_fn" not found`)
 }
+
+func TestRuntimeExtismV1CreatePluginInvalidRuntimeConfig(t *testing.T) {
+	r := &RuntimeExtismV1{}
+	var typedNil *RuntimeConfigExtismV1
+
+	tests := map[string]RuntimeConfig{
+		"nil":        nil,
+		"typed nil":  typedNil,
+		"wrong type": &RuntimeConfigSubprocess{},
+	}
+
+	for name, rc := range tests {
+		t.Run(name, func(t *testing.T) {
+			p, err := r.CreatePlugin(t.TempDir(), &Metadata{
+				Name:          "foo",
+				Version:       "1.0.0",
+				Type:          "cli/v1",
+				Runtime:       "extism/v1",
+				RuntimeConfig: rc,
+			})
+			require.ErrorContains(t, err, "invalid extism/v1 plugin runtime config type")
+			assert.Nil(t, p)
+		})
+	}
+}

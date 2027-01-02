@@ -214,9 +214,9 @@ func convertMetadataRuntimeConfig(runtimeType string, runtimeConfigRaw map[strin
 
 	switch runtimeType {
 	case "subprocess":
-		runtimeConfig, err = remarshalRuntimeConfig[*RuntimeConfigSubprocess](runtimeConfigRaw)
+		runtimeConfig, err = remarshalRuntimeConfig[RuntimeConfigSubprocess](runtimeConfigRaw)
 	case "extism/v1":
-		runtimeConfig, err = remarshalRuntimeConfig[*RuntimeConfigExtismV1](runtimeConfigRaw)
+		runtimeConfig, err = remarshalRuntimeConfig[RuntimeConfigExtismV1](runtimeConfigRaw)
 	default:
 		return nil, fmt.Errorf("unsupported plugin runtime type: %q", runtimeType)
 	}
