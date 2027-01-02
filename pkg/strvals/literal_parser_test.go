@@ -91,6 +91,34 @@ func TestParseLiteral(t *testing.T) {
 			err:    false,
 		},
 		{
+			str: `annotations.example\.com/path=a\,b=c\d`,
+			expect: map[string]any{
+				"annotations": map[string]any{"example.com/path": `a\,b=c\d`},
+			},
+		},
+		{
+			str: `items[0].a\[b\=c]=x.y`,
+			expect: map[string]any{
+				"items": []any{map[string]any{"a[b=c]": "x.y"}},
+			},
+		},
+		{
+			str:    `key\name=value`,
+			expect: map[string]any{`key\name`: "value"},
+		},
+		{
+			str:    `\\host\share=value`,
+			expect: map[string]any{`\\host\share`: "value"},
+		},
+		{
+			str:    `key\\=a\\b\`,
+			expect: map[string]any{`key\`: `a\\b\`},
+		},
+		{
+			str:    `key\\\.name=x`,
+			expect: map[string]any{`key\.name`: "x"},
+		},
+		{
 			str:    "outer.middle.inner=value",
 			expect: map[string]any{"outer": map[string]any{"middle": map[string]any{"inner": "value"}}},
 			err:    false,
