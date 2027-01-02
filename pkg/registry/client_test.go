@@ -20,6 +20,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -55,6 +56,73 @@ func TestTagManifestTransformsReferences(t *testing.T) {
 
 	_, err = memStore.Resolve(ctx, refWithPlus)
 	require.Error(t, err, "Should NOT find the reference with the original +")
+}
+
+// Charts whose version has build metadata are stored under a tag with an
+// underscore (_) in place of the plus (+) sign. A reference carrying such a tag,
+// in either form, must resolve to the chart version it stands for.
+// See https://github.com/helm/helm/issues/10166
+func TestValidateReferenceBuildMetadataTag(t *testing.T) {
+	// Resolving these references must not need the registry.
+	srv := httptest.NewServer(http.NotFoundHandler())
+	defer srv.Close()
+	host := strings.TrimPrefix(srv.URL, "http://")
+
+	client, err := NewClient(ClientOptPlainHTTP())
+	require.NoError(t, err)
+
+	tests := []struct {
+		name     string
+		ref      string
+		version  string
+		wantPath string
+		wantErr  string
+	}{
+		{
+			name:     "tag with plus sign",
+			ref:      "charts/test:1.0.0+metadata",
+			wantPath: "charts/test:1.0.0+metadata",
+		},
+		{
+			name:     "tag with underscore",
+			ref:      "charts/test:1.0.0_metadata",
+			wantPath: "charts/test:1.0.0+metadata",
+		},
+		{
+			name:     "tag with plus sign and matching version",
+			ref:      "charts/test:1.0.0+metadata",
+			version:  "1.0.0+metadata",
+			wantPath: "charts/test:1.0.0+metadata",
+		},
+		{
+			name:     "tag with underscore and matching version",
+			ref:      "charts/test:1.0.0_metadata",
+			version:  "1.0.0+metadata",
+			wantPath: "charts/test:1.0.0+metadata",
+		},
+		{
+			name:    "tag with underscore and different version",
+			ref:     "charts/test:1.0.0_metadata",
+			version: "1.0.0+other",
+			wantErr: "chart reference and version mismatch: 1.0.0+other is not 1.0.0+metadata",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ref := "oci://" + host + "/" + tt.ref
+			u, err := url.Parse(ref)
+			require.NoError(t, err)
+
+			_, got, err := client.ValidateReference(ref, tt.version, u)
+			if tt.wantErr != "" {
+				require.EqualError(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantPath, got.Path)
+		})
+	}
 }
 
 // Verifies that Login always restores ForceAttemptOAuth2 to false on success.
