@@ -21,6 +21,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"testing"
 
@@ -448,4 +449,120 @@ func Test_NewTransport(t *testing.T) {
 			}
 		})
 	}
+}
+
+func Test_logHeader(t *testing.T) {
+	tests := []struct {
+		name   string
+		header http.Header
+		want   string
+	}{
+		{
+			name:   "Empty header",
+			header: http.Header{},
+			want:   "   Empty header",
+		},
+		{
+			name:   "Authorization scrubbed",
+			header: http.Header{"Authorization": []string{"Bearer secret-token"}},
+			want:   `   "Authorization": "*****"`,
+		},
+		{
+			name:   "Proxy-Authorization scrubbed",
+			header: http.Header{"Proxy-Authorization": []string{"Basic cHJveHk6c2VjcmV0"}},
+			want:   `   "Proxy-Authorization": "*****"`,
+		},
+		{
+			name:   "Lowercase proxy-authorization scrubbed",
+			header: http.Header{"proxy-authorization": []string{"Basic cHJveHk6c2VjcmV0"}},
+			want:   `   "proxy-authorization": "*****"`,
+		},
+		{
+			name:   "Cookie scrubbed",
+			header: http.Header{"Cookie": []string{"session=secret1", "csrf=secret2"}},
+			want:   `   "Cookie": "*****"`,
+		},
+		{
+			name:   "Lowercase cookie scrubbed",
+			header: http.Header{"cookie": []string{"session=secret1"}},
+			want:   `   "cookie": "*****"`,
+		},
+		{
+			name:   "Set-Cookie scrubbed",
+			header: http.Header{"Set-Cookie": []string{"session=secret1; HttpOnly"}},
+			want:   `   "Set-Cookie": "*****"`,
+		},
+		{
+			name:   "Non-sensitive challenge header preserved",
+			header: http.Header{"Www-Authenticate": []string{`Bearer realm="https://auth.example.com/token"`}},
+			want:   `   "Www-Authenticate": "Bearer realm=\"https://auth.example.com/token\""`,
+		},
+		{
+			name:   "Proxy-Authenticate challenge header preserved",
+			header: http.Header{"Proxy-Authenticate": []string{`Basic realm="corp"`}},
+			want:   `   "Proxy-Authenticate": "Basic realm=\"corp\""`,
+		},
+		{
+			name:   "Empty sensitive header value scrubbed",
+			header: http.Header{"Cookie": []string{""}},
+			want:   `   "Cookie": "*****"`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			orig := tt.header.Clone()
+			assert.Equal(t, tt.want, logHeader(tt.header))
+			assert.Equal(t, orig, tt.header)
+		})
+	}
+}
+
+type staticRoundTripper struct {
+	resp *http.Response
+}
+
+func (s staticRoundTripper) RoundTrip(*http.Request) (*http.Response, error) {
+	return s.resp, nil
+}
+
+func TestLoggingTransport_RoundTrip_ScrubsSensitiveHeaders(t *testing.T) {
+	var buf bytes.Buffer
+	origLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	defer slog.SetDefault(origLogger)
+
+	rt := &LoggingTransport{
+		RoundTripper: staticRoundTripper{
+			resp: &http.Response{
+				Status:     "200 OK",
+				StatusCode: http.StatusOK,
+				Header: http.Header{
+					"Content-Type": []string{"text/plain"},
+					"Set-Cookie":   []string{"sid=resp-secret; HttpOnly"},
+				},
+				Body: io.NopCloser(bytes.NewReader([]byte("ok"))),
+			},
+		},
+	}
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://registry.example.com/v2/", http.NoBody)
+	require.NoError(t, err)
+	req.Header.Set("Authorization", "Bearer auth-secret")
+	req.Header.Set("Proxy-Authorization", "Basic proxy-secret")
+	req.Header.Set("Cookie", "sid=req-secret")
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := rt.RoundTrip(req)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+
+	logs := buf.String()
+	assert.NotContains(t, logs, "auth-secret")
+	assert.NotContains(t, logs, "proxy-secret")
+	assert.NotContains(t, logs, "req-secret")
+	assert.NotContains(t, logs, "resp-secret")
+	assert.Contains(t, logs, "application/json")
+	assert.Equal(t, "sid=req-secret", req.Header.Get("Cookie"))
+	assert.Equal(t, "Basic proxy-secret", req.Header.Get("Proxy-Authorization"))
 }
