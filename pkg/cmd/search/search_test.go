@@ -55,6 +55,35 @@ func TestSortScore(t *testing.T) {
 	assert.Equal(t, "1.2.3", in[6].Chart.Version, "Expected 1.2.3 to be last")
 }
 
+func TestSortScoreInvalidVersions(t *testing.T) {
+	mk := func(version string) *Result {
+		return &Result{Name: "ver", Score: 5, Chart: &repo.ChartVersion{Metadata: &chart.Metadata{Version: version}}}
+	}
+	// Less must be a strict weak ordering even when a version does not
+	// parse as semver: an invalid version sorts after valid ones and is
+	// never less than another invalid version or itself.
+	versions := []string{"2.0.0", "1.0.0", "not-a-version", "also-bad"}
+	for _, a := range versions {
+		for _, b := range versions {
+			s := scoreSorter{mk(a), mk(b)}
+			assert.Falsef(t, s.Less(0, 1) && s.Less(1, 0),
+				"Less(%q, %q) and Less(%q, %q) are both true", a, b, b, a)
+		}
+		s := scoreSorter{mk(a)}
+		assert.Falsef(t, s.Less(0, 0), "Less(%q, %q) is true", a, a)
+	}
+
+	in := []*Result{mk("bad-1"), mk("1.0.0"), mk("bad-2"), mk("2.0.0")}
+	SortScore(in)
+	got := make([]string, len(in))
+	for i, r := range in {
+		got[i] = r.Chart.Version
+	}
+	// Valid versions first, newest first; invalid versions last.
+	assert.Equal(t, []string{"2.0.0", "1.0.0"}, got[:2])
+	assert.ElementsMatch(t, []string{"bad-1", "bad-2"}, got[2:])
+}
+
 var indexfileEntries = map[string]repo.ChartVersions{
 	"niña": {
 		{

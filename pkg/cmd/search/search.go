@@ -206,7 +206,10 @@ func (s scoreSorter) Less(a, b int) bool {
 	if first.Name == second.Name {
 		v1, err := semver.NewVersion(first.Chart.Version)
 		if err != nil {
-			return true
+			// An unparseable version sorts after every valid version and
+			// is never less than another unparseable version (or itself),
+			// so Less remains a strict weak ordering.
+			return false
 		}
 		v2, err := semver.NewVersion(second.Chart.Version)
 		if err != nil {
