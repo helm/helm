@@ -82,6 +82,13 @@ func (s *secretClient) Delete(ctx context.Context, name string, opts metav1.Dele
 	return s.client.CoreV1().Secrets(s.namespace).Delete(ctx, name, opts)
 }
 
+func (s *secretClient) DeleteWithResult(ctx context.Context, name string, opts metav1.DeleteOptions) (metav1.APIResult, error) {
+	if err := s.init(); err != nil {
+		return nil, err
+	}
+	return s.client.CoreV1().Secrets(s.namespace).DeleteWithResult(ctx, name, opts)
+}
+
 func (s *secretClient) DeleteCollection(ctx context.Context, opts metav1.DeleteOptions, listOpts metav1.ListOptions) error {
 	if err := s.init(); err != nil {
 		return err
@@ -152,6 +159,13 @@ func (c *configMapClient) Delete(ctx context.Context, name string, opts metav1.D
 		return err
 	}
 	return c.client.CoreV1().ConfigMaps(c.namespace).Delete(ctx, name, opts)
+}
+
+func (c *configMapClient) DeleteWithResult(ctx context.Context, name string, opts metav1.DeleteOptions) (metav1.APIResult, error) {
+	if err := c.init(); err != nil {
+		return nil, err
+	}
+	return c.client.CoreV1().ConfigMaps(c.namespace).DeleteWithResult(ctx, name, opts)
 }
 
 func (c *configMapClient) DeleteCollection(ctx context.Context, opts metav1.DeleteOptions, listOpts metav1.ListOptions) error {

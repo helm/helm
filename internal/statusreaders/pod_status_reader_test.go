@@ -91,7 +91,7 @@ func TestPodConditions(t *testing.T) {
 				Name: "pod-unknown",
 				Spec: v1.PodSpec{},
 				Status: v1.PodStatus{
-					Phase: v1.PodUnknown,
+					Phase: "SomethingUnexpected",
 				},
 			},
 			expectedStatus: status.InProgressStatus,
