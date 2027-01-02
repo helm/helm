@@ -18,6 +18,7 @@ package cmd
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -187,6 +188,41 @@ func TestTemplateCreateNamespaceHelp(t *testing.T) {
 	_, out, err := executeActionCommand("template --help")
 	require.NoError(t, err)
 	require.Contains(t, out, "ignored by template (accepted for compatibility)")
+}
+
+func TestTemplateOutputDirWithReleaseNameIncludesCRDs(t *testing.T) {
+	t.Run("release name scopes CRDs and manifests", func(t *testing.T) {
+		outputDir := t.TempDir()
+		_, _, err := executeActionCommand(fmt.Sprintf(
+			"template sample '%s' --include-crds --output-dir '%s' --release-name",
+			chartPath, outputDir))
+		require.NoError(t, err)
+
+		releaseDir := filepath.Join(outputDir, "sample", "subchart")
+		_, err = os.Stat(filepath.Join(releaseDir, "templates", "service.yaml"))
+		require.NoError(t, err)
+		_, err = os.Stat(filepath.Join(releaseDir, "crds", "crdA.yaml"))
+		require.NoError(t, err)
+
+		_, err = os.Stat(filepath.Join(outputDir, "subchart", "crds", "crdA.yaml"))
+		require.ErrorIs(t, err, os.ErrNotExist)
+	})
+
+	t.Run("without release name preserves the chart directory", func(t *testing.T) {
+		outputDir := t.TempDir()
+		_, _, err := executeActionCommand(fmt.Sprintf(
+			"template sample '%s' --include-crds --output-dir '%s'",
+			chartPath, outputDir))
+		require.NoError(t, err)
+
+		chartDir := filepath.Join(outputDir, "subchart")
+		_, err = os.Stat(filepath.Join(chartDir, "templates", "service.yaml"))
+		require.NoError(t, err)
+		_, err = os.Stat(filepath.Join(chartDir, "crds", "crdA.yaml"))
+		require.NoError(t, err)
+		_, err = os.Stat(filepath.Join(outputDir, "sample"))
+		require.ErrorIs(t, err, os.ErrNotExist)
+	})
 }
 
 func TestTemplateVersionCompletion(t *testing.T) {
