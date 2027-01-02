@@ -358,3 +358,32 @@ data:
 	is.Contains(logOutput, "dryrun-unowned-deploy")
 	is.Contains(logOutput, "Deployment")
 }
+
+func TestManifestForUninstallAfterUpgradeFailure(t *testing.T) {
+	u := uninstallAction(t)
+	deployed := releaseStub()
+	deployed.Manifest = "deployed resources"
+	require.NoError(t, u.cfg.Releases.Create(deployed))
+
+	failed := releaseStub()
+	failed.Version = 2
+	failed.Manifest = "attempted resources"
+	failed.Info.Status = common.StatusFailed
+	// A failure during resource application must not select an older manifest.
+	manifest, err := u.manifestForUninstall(failed)
+	require.NoError(t, err)
+	assert.Equal(t, failed.Manifest, manifest)
+
+	failed.Info.Description = "Upgrade \"angry-panda\" failed: pre-upgrade hooks failed: timeout"
+	manifest, err = u.manifestForUninstall(failed)
+	require.NoError(t, err)
+	assert.Equal(t, deployed.Manifest, manifest)
+	assert.Equal(t, deployed.Version, failed.UninstallRevision)
+
+	// Retrying an uninstall uses the same manifest after the status has changed.
+	failed.Info.Status = common.StatusUninstalling
+	failed.Info.Description = "Deletion in progress (or silently failed)"
+	manifest, err = u.manifestForUninstall(failed)
+	require.NoError(t, err)
+	assert.Equal(t, deployed.Manifest, manifest)
+}

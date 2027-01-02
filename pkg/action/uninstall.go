@@ -89,7 +89,11 @@ func (u *Uninstall) Run(name string) (*releasei.UninstallReleaseResponse, error)
 		}
 
 		// Verify ownership in dry-run mode to show what would actually be deleted
-		manifests := releaseutil.SplitManifests(r.Manifest)
+		manifest, err := u.manifestForUninstall(r)
+		if err != nil {
+			return nil, err
+		}
+		manifests := releaseutil.SplitManifests(manifest)
 		_, files, err := releaseutil.SortManifests(manifests, nil, releaseutil.UninstallOrder)
 		if err == nil {
 			filesToKeep, filesToDelete := filterManifestsToKeep(files)
@@ -192,6 +196,10 @@ func (u *Uninstall) Run(name string) (*releasei.UninstallReleaseResponse, error)
 		return nil, fmt.Errorf("the release named %q is already deleted", name)
 	}
 
+	manifest, err := u.manifestForUninstall(rel)
+	if err != nil {
+		return nil, err
+	}
 	u.cfg.Logger().Debug("uninstall: deleting release", "name", name)
 	rel.Info.Status = common.StatusUninstalling
 	rel.Info.Deleted = time.Now()
@@ -213,7 +221,7 @@ func (u *Uninstall) Run(name string) (*releasei.UninstallReleaseResponse, error)
 		u.cfg.Logger().Debug("uninstall: Failed to store updated release", slog.Any("error", err))
 	}
 
-	deletedResources, kept, errs := u.deleteRelease(rel)
+	deletedResources, kept, errs := u.deleteRelease(rel, manifest)
 	if errs != nil {
 		u.cfg.Logger().Debug("uninstall: Failed to delete release", slog.Any("error", errs))
 		return nil, fmt.Errorf("failed to delete release: %s", name)
@@ -316,18 +324,56 @@ func (e *joinedErrors) Unwrap() []error {
 	return e.errs
 }
 
+// manifestForUninstall selects the applied resources while keeping hook execution
+// and release history on the revision being uninstalled.
+func (u *Uninstall) manifestForUninstall(rel *release.Release) (string, error) {
+	revision := rel.UninstallRevision
+	if revision == 0 {
+		// Older releases only recorded the stage of the upgrade failure in the description.
+		prefix := fmt.Sprintf("Upgrade %q failed: pre-upgrade hooks failed:", rel.Name)
+		if rel.Info.Status != common.StatusFailed || !strings.HasPrefix(rel.Info.Description, prefix) {
+			return rel.Manifest, nil
+		}
+		deployed, err := u.cfg.Releases.Deployed(rel.Name)
+		if errors.Is(err, driver.ErrNoDeployedReleases) {
+			return rel.Manifest, nil
+		}
+		if err != nil {
+			return "", err
+		}
+		prior, err := releaserToV1Release(deployed)
+		if err != nil {
+			return "", err
+		}
+		if prior.Version >= rel.Version {
+			return "", fmt.Errorf("invalid deployed revision %d for uninstall of revision %d", prior.Version, rel.Version)
+		}
+		rel.UninstallRevision = prior.Version // Preserve the choice if deletion needs to be retried.
+		return prior.Manifest, nil
+	}
+	prior, err := u.cfg.releaseContent(rel.Name, revision)
+	if err != nil {
+		return "", err
+	}
+	r, err := releaserToV1Release(prior)
+	if err != nil {
+		return "", err
+	}
+	return r.Manifest, nil
+}
+
 // deleteRelease deletes the release and returns list of delete resources and manifests that were kept in the deletion process
-func (u *Uninstall) deleteRelease(rel *release.Release) (kube.ResourceList, string, []error) {
+func (u *Uninstall) deleteRelease(rel *release.Release, manifest string) (kube.ResourceList, string, []error) {
 	var errs []error
 
-	manifests := releaseutil.SplitManifests(rel.Manifest)
+	manifests := releaseutil.SplitManifests(manifest)
 	_, files, err := releaseutil.SortManifests(manifests, nil, releaseutil.UninstallOrder)
 	if err != nil {
 		// We could instead just delete everything in no particular order.
 		// FIXME: One way to delete at this point would be to try a label-based
 		// deletion. The problem with this is that we could get a false positive
 		// and delete something that was not legitimately part of this release.
-		return nil, rel.Manifest, []error{fmt.Errorf("corrupted release record. You must manually delete the resources: %w", err)}
+		return nil, manifest, []error{fmt.Errorf("corrupted release record. You must manually delete the resources: %w", err)}
 	}
 
 	filesToKeep, filesToDelete := filterManifestsToKeep(files)
