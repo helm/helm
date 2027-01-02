@@ -129,6 +129,13 @@ func coalesceDeps(printf printFn, chrt chart.Charter, dest map[string]any, prefi
 			if err != nil {
 				return dest, err
 			}
+			// The values this chart sets for the subchart were merged with nulls
+			// retained, so that a null could still erase the subchart's own
+			// default. That is done now, so remove the nulls that erased a value
+			// set by this chart.
+			if parentVals, ok := ch.Values()[sub.Name()].(map[string]any); ok && !merge {
+				removeNullified(dvmap, parentVals)
+			}
 		}
 	}
 	return dest, nil
@@ -366,6 +373,22 @@ func cleanNilValues(m map[string]any) {
 			delete(m, key)
 		} else if sub, ok := val.(map[string]any); ok {
 			cleanNilValues(sub)
+		}
+	}
+}
+
+// removeNullified recursively removes the nil entries of dst whose value in src
+// is not nil, i.e. the values of src that dst sets to null.
+func removeNullified(dst, src map[string]any) {
+	for key, val := range src {
+		dv, ok := dst[key]
+		switch {
+		case !ok || val == nil:
+			continue
+		case dv == nil:
+			delete(dst, key)
+		case istable(dv) && istable(val):
+			removeNullified(dv.(map[string]any), val.(map[string]any))
 		}
 	}
 }
