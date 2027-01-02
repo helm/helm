@@ -179,6 +179,21 @@ func TestList_LimitOffsetOutOfBounds(t *testing.T) {
 	is.Len(list, 2)
 }
 
+func TestList_NegativeLimitOffset(t *testing.T) {
+	req := require.New(t)
+	lister := newListFixture(t)
+	makeMeSomeReleases(t, lister.cfg.Releases)
+
+	lister.Offset = -1
+	_, err := lister.Run()
+	req.ErrorContains(err, "offset must not be negative")
+
+	lister.Offset = 0
+	lister.Limit = -1
+	_, err = lister.Run()
+	req.ErrorContains(err, "limit must not be negative")
+}
+
 func TestList_StateMask(t *testing.T) {
 	is := assert.New(t)
 	req := require.New(t)
