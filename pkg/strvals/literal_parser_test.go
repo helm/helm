@@ -146,9 +146,16 @@ func TestParseLiteral(t *testing.T) {
 			err: true,
 		},
 		{
-			str:    "noval[0]",
-			expect: map[string]any{"noval": []any{}},
-			err:    false,
+			str: "noval[0]",
+			err: true,
+		},
+		{
+			str: "noval[0][1]",
+			err: true,
+		},
+		{
+			str: "nested.noval[3]",
+			err: true,
 		},
 		{
 			str:    "noval[0]=",
