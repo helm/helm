@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"reflect"
 	"testing"
 	"time"
@@ -28,8 +29,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/cli-runtime/pkg/resource"
+	"k8s.io/client-go/rest/fake"
 
 	chart "helm.sh/helm/v4/pkg/chart/v2"
 	"helm.sh/helm/v4/pkg/kube"
@@ -78,6 +83,115 @@ func TestUpgradeRelease_Success(t *testing.T) {
 	lastRelease, err := releaserToV1Release(lastReleasei)
 	req.NoError(err)
 	is.Equal(common.StatusDeployed, lastRelease.Info.Status)
+}
+
+type upgradeAdoptionKubeClient struct {
+	kube.Interface
+	target           kube.ResourceList
+	original         kube.ResourceList
+	originalManifest string
+}
+
+func (c *upgradeAdoptionKubeClient) Build(r io.Reader, _ bool) (kube.ResourceList, error) {
+	manifest, err := io.ReadAll(r)
+	if err != nil || len(manifest) == 0 {
+		return nil, err
+	}
+	if string(manifest) == c.originalManifest {
+		return c.original, nil
+	}
+	return c.target, nil
+}
+
+func (c *upgradeAdoptionKubeClient) Update(original, target kube.ResourceList, options ...kube.ClientUpdateOption) (*kube.Result, error) {
+	return (&kube.Client{}).Update(original, target, options...)
+}
+
+func TestUpgradeRelease_TakeOwnershipCustomResource(t *testing.T) {
+	const live = `{"apiVersion":"example.com/v1","kind":"Widget","metadata":{"name":"widget","namespace":"spaced","annotations":{"example.com/extra":"keep"}},"spec":{"value":"old"}}`
+	const desired = `{"apiVersion":"example.com/v1","kind":"Widget","metadata":{"name":"widget","namespace":"spaced"},"spec":{"value":"new"}}`
+
+	const ownedDesired = `{"apiVersion":"example.com/v1","kind":"Widget","metadata":{"name":"owned","namespace":"spaced","annotations":{"meta.helm.sh/release-name":"upgrade-adoption","meta.helm.sh/release-namespace":"spaced"},"labels":{"app.kubernetes.io/managed-by":"Helm"}},"spec":{"replicas":2}}`
+	const ownedLive = `{"apiVersion":"example.com/v1","kind":"Widget","metadata":{"name":"owned","namespace":"spaced","annotations":{"meta.helm.sh/release-name":"upgrade-adoption","meta.helm.sh/release-namespace":"spaced"},"labels":{"app.kubernetes.io/managed-by":"Helm"}},"spec":{"replicas":5}}`
+
+	newWidget := func(live, desired string, patch *[]byte) *resource.Info {
+		obj := &unstructured.Unstructured{}
+		require.NoError(t, obj.UnmarshalJSON([]byte(desired)))
+		gv := schema.GroupVersion{Group: "example.com", Version: "v1"}
+		client := &fake.RESTClient{
+			GroupVersion:         gv,
+			NegotiatedSerializer: resource.UnstructuredPlusDefaultContentConfig().NegotiatedSerializer,
+			Client: fake.CreateHTTPClient(func(req *http.Request) (*http.Response, error) {
+				body := live
+				if req.Method == http.MethodPatch {
+					var err error
+					*patch, err = io.ReadAll(req.Body)
+					if err != nil {
+						return nil, err
+					}
+					body = desired
+				}
+				header := http.Header{}
+				header.Set("Content-Type", runtime.ContentTypeJSON)
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     header,
+					Body:       stringBody(body),
+				}, nil
+			}),
+		}
+		return &resource.Info{
+			Name:      obj.GetName(),
+			Namespace: obj.GetNamespace(),
+			Object:    obj,
+			Client:    client,
+			Mapping: &meta.RESTMapping{
+				Resource:         gv.WithResource("widgets"),
+				GroupVersionKind: gv.WithKind("Widget"),
+				Scope:            meta.RESTScopeNamespace,
+			},
+		}
+	}
+
+	var patch, ownedPatch []byte
+	target := newWidget(live, desired, &patch)
+	owned := newWidget(ownedLive, ownedDesired, &ownedPatch)
+	ownedOriginal := *owned
+	ownedOriginal.Object = owned.Object.DeepCopyObject()
+
+	upAction := upgradeAction(t)
+	upAction.TakeOwnership = true
+	upAction.DisableHooks = true
+	upAction.WaitStrategy = kube.HookOnlyStrategy
+	upAction.cfg.KubeClient = &upgradeAdoptionKubeClient{
+		Interface:        upAction.cfg.KubeClient,
+		target:           kube.ResourceList{target, owned},
+		original:         kube.ResourceList{&ownedOriginal},
+		originalManifest: ownedDesired,
+	}
+	original := namedReleaseStub("upgrade-adoption", common.StatusDeployed)
+	original.Namespace = "spaced"
+	original.Manifest = ownedDesired
+	require.NoError(t, upAction.cfg.Releases.Create(original))
+	upgraded := namedReleaseStub(original.Name, common.StatusPendingUpgrade)
+	upgraded.Namespace = original.Namespace
+	upgraded.Version = original.Version + 1
+	upgraded.Manifest = desired + "\n---\n" + ownedDesired
+
+	result, err := upAction.performUpgrade(t.Context(), original, upgraded, false)
+	require.NoError(t, err)
+	require.Equal(t, common.StatusDeployed, result.Info.Status)
+	assert.JSONEq(t, `{
+		"metadata": {
+			"annotations": {
+				"meta.helm.sh/release-name": "upgrade-adoption",
+				"meta.helm.sh/release-namespace": "spaced"
+			},
+			"labels": {"app.kubernetes.io/managed-by": "Helm"}
+		},
+		"spec": {"value": "new"}
+	}`, string(patch))
+	assert.Empty(t, ownedPatch, "take ownership must not reset replicas on already-owned custom resources")
 }
 
 func TestUpgradeRelease_Wait(t *testing.T) {
