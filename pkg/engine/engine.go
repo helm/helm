@@ -271,7 +271,7 @@ func (e Engine) initFunMap(ctx context.Context, t *template.Template) {
 	funcMap["fail"] = func(msg string) (string, error) {
 		if e.LintMode {
 			// Don't fail when linting
-			slog.Info("funcMap fail", "message", msg)
+			slog.Warn("funcMap fail", "message", msg)
 			return "", nil
 		}
 		return "", errors.New(warnWrap(msg))

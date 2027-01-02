@@ -1825,7 +1825,7 @@ func TestRenderResources_PostRenderer_Success(t *testing.T) {
 
 	hooks, buf, notes, err := cfg.renderResources(
 		t.Context(), ch, values, "test-release", "", false, false, false,
-		mockPR, false, false, false, PostRenderStrategyCombined,
+		mockPR, false, false, false, PostRenderStrategyCombined, false,
 	)
 
 	require.NoError(t, err)
@@ -1872,7 +1872,7 @@ func TestRenderResources_PostRenderer_Error(t *testing.T) {
 
 	_, _, _, err := cfg.renderResources(
 		t.Context(), ch, values, "test-release", "", false, false, false,
-		mockPR, false, false, false, PostRenderStrategyCombined,
+		mockPR, false, false, false, PostRenderStrategyCombined, false,
 	)
 
 	assert.ErrorContains(t, err, "error while running post render on files")
@@ -1899,7 +1899,7 @@ func TestRenderResources_PostRenderer_MergeError(t *testing.T) {
 
 	_, _, _, err := cfg.renderResources(
 		t.Context(), ch, values, "test-release", "", false, false, false,
-		mockPR, false, false, false, PostRenderStrategyCombined,
+		mockPR, false, false, false, PostRenderStrategyCombined, false,
 	)
 
 	require.Error(t, err)
@@ -1921,7 +1921,7 @@ func TestRenderResources_PostRenderer_SplitError(t *testing.T) {
 
 	_, _, _, err := cfg.renderResources(
 		t.Context(), ch, values, "test-release", "", false, false, false,
-		mockPR, false, false, false, PostRenderStrategyCombined,
+		mockPR, false, false, false, PostRenderStrategyCombined, false,
 	)
 
 	assert.ErrorContains(t, err, "error while parsing post rendered output: error parsing YAML: MalformedYAMLError:")
@@ -1941,7 +1941,7 @@ func TestRenderResources_PostRenderer_Integration(t *testing.T) {
 
 	hooks, buf, notes, err := cfg.renderResources(
 		t.Context(), ch, values, "test-release", "", false, false, false,
-		mockPR, false, false, false, PostRenderStrategyCombined,
+		mockPR, false, false, false, PostRenderStrategyCombined, false,
 	)
 
 	require.NoError(t, err)
@@ -1980,7 +1980,7 @@ func TestRenderResources_NoPostRenderer(t *testing.T) {
 
 	hooks, buf, notes, err := cfg.renderResources(
 		t.Context(), ch, values, "test-release", "", false, false, false,
-		nil, false, false, false, PostRenderStrategyCombined,
+		nil, false, false, false, PostRenderStrategyCombined, false,
 	)
 
 	require.NoError(t, err)
@@ -2039,7 +2039,7 @@ spec:
 
 	hooks, buf, _, err := cfg.renderResources(
 		t.Context(), ch, nil, "test-release", "", false, false, false,
-		mockPR, false, false, false, PostRenderStrategySeparate,
+		mockPR, false, false, false, PostRenderStrategySeparate, false,
 	)
 
 	require.NoError(t, err)
@@ -2081,7 +2081,7 @@ metadata:
 
 	_, _, _, err := cfg.renderResources(
 		t.Context(), ch, nil, "test-release", "", false, false, false,
-		mockPR, false, false, false, PostRenderStrategyCombined,
+		mockPR, false, false, false, PostRenderStrategyCombined, false,
 	)
 
 	require.NoError(t, err)
@@ -2117,7 +2117,7 @@ metadata:
 
 	_, _, _, err := cfg.renderResources(
 		t.Context(), ch, nil, "test-release", "", false, false, false,
-		mockPR, false, false, false, PostRenderStrategy(""),
+		mockPR, false, false, false, PostRenderStrategy(""), false,
 	)
 
 	require.NoError(t, err)
@@ -2151,7 +2151,7 @@ metadata:
 
 	_, _, _, err := cfg.renderResources(
 		t.Context(), ch, nil, "test-release", "", false, false, false,
-		mockPR, false, false, false, PostRenderStrategySeparate,
+		mockPR, false, false, false, PostRenderStrategySeparate, false,
 	)
 
 	require.NoError(t, err)
@@ -2185,7 +2185,7 @@ metadata:
 
 	_, _, _, err := cfg.renderResources(
 		t.Context(), ch, nil, "test-release", "", false, false, false,
-		mockPR, false, false, false, PostRenderStrategySeparate,
+		mockPR, false, false, false, PostRenderStrategySeparate, false,
 	)
 
 	require.NoError(t, err)
@@ -2219,7 +2219,7 @@ metadata:
 
 	hooks, manifestDoc, _, err := cfg.renderResources(
 		t.Context(), ch, nil, "test-release", "", false, false, false,
-		mockPR, false, false, false, PostRenderStrategyNoHooks,
+		mockPR, false, false, false, PostRenderStrategyNoHooks, false,
 	)
 
 	require.NoError(t, err)
@@ -2256,7 +2256,7 @@ metadata:
 
 	_, _, _, err := cfg.renderResources(
 		t.Context(), ch, nil, "test-release", "", false, false, false,
-		mockPR, false, false, false, PostRenderStrategyNoHooks,
+		mockPR, false, false, false, PostRenderStrategyNoHooks, false,
 	)
 
 	require.NoError(t, err)
@@ -2278,7 +2278,7 @@ metadata:
 
 	_, _, _, err := cfg.renderResources(
 		t.Context(), ch, nil, "test-release", "", false, false, false,
-		mockPR, false, false, false, PostRenderStrategy("bogus"),
+		mockPR, false, false, false, PostRenderStrategy("bogus"), false,
 	)
 
 	require.ErrorContains(t, err, "unknown post-render strategy")

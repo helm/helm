@@ -17,8 +17,11 @@ limitations under the License.
 package engine
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"path"
 	"strings"
 	"sync"
@@ -491,6 +494,37 @@ func TestFailErrors(t *testing.T) {
 	out, err := e.render(t.Context(), tplsFailed)
 	require.NoError(t, err)
 	assert.Equal(t, "All your base are belong to us", out["failtpl"])
+}
+
+func TestLintModeWarnings(t *testing.T) {
+	var logBuf bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logBuf, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	vals := common.Values{"Values": map[string]any{}}
+	tpls := map[string]renderable{
+		"lint": {tpl: `{{ required "missing value" .Values.missing }}{{ fail "intentional fail" }}`, vals: vals},
+	}
+
+	var e Engine
+	e.LintMode = true
+	out, err := e.render(t.Context(), tpls)
+	require.NoError(t, err)
+	assert.Empty(t, out["lint"])
+
+	var records []map[string]string
+	for line := range strings.SplitSeq(strings.TrimSpace(logBuf.String()), "\n") {
+		var record map[string]string
+		require.NoError(t, json.Unmarshal([]byte(line), &record))
+		records = append(records, record)
+	}
+	require.Len(t, records, 2)
+	for _, record := range records {
+		assert.Equal(t, "WARN", record["level"])
+	}
+	assert.Equal(t, "missing value", records[0]["message"])
+	assert.Equal(t, "intentional fail", records[1]["message"])
 }
 
 func TestAllTemplates(t *testing.T) {

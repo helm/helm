@@ -84,6 +84,16 @@ func TestTemplateCmd(t *testing.T) {
 			golden: "output/template-chart-with-template-lib-archive-dep.txt",
 		},
 		{
+			name:      "chart with missing required value fails by default",
+			cmd:       "template testdata/testcharts/lint-mode",
+			wantError: true,
+		},
+		{
+			name:   "lint-mode skips required, fail and lookup",
+			cmd:    "template testdata/testcharts/lint-mode --lint-mode",
+			golden: "output/template-lint-mode.txt",
+		},
+		{
 			name:   "check kube version",
 			cmd:    fmt.Sprintf("template --kube-version 1.16.0 '%s'", chartPath),
 			golden: "output/template-with-kube-version.txt",

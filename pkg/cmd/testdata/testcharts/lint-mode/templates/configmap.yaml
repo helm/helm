@@ -1,0 +1,8 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ required "name is required" .Values.name | default "lint-mode" }}
+data:
+  required: {{ required "missing required value" .Values.missing | quote }}
+  failed: {{ fail "intentional fail" | quote }}
+  lookup: {{ lookup "v1" "ConfigMap" "" "" | toYaml | quote }}
