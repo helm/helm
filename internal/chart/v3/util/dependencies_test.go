@@ -15,6 +15,8 @@ limitations under the License.
 package util
 
 import (
+	"bytes"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
@@ -424,4 +426,50 @@ func TestChartWithDependencyAliasedTwiceAndDoublyReferencedSubDependency(t *test
 	require.NoError(t, processDependencyEnabled(c, c.Values, ""), "expected no errors")
 	require.Len(t, c.Dependencies(), 2, "expected two dependencies after processing aliases")
 	validateDependencyTree(t, c)
+}
+
+func TestProcessDependencyConditions(t *testing.T) {
+	restoreLogger := func(prev *slog.Logger) {
+		slog.SetDefault(prev)
+	}
+
+	t.Run("does not warn on missing optional condition key (ErrNoValue)", func(t *testing.T) {
+		var buf bytes.Buffer
+		prev := slog.Default()
+		t.Cleanup(func() { restoreLogger(prev) })
+		slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+
+		reqs := []*chart.Dependency{{Name: "subchart", Condition: "missing.enabled,also.missing", Enabled: true}}
+		processDependencyConditions(reqs, common.Values{}, "")
+
+		assert.True(t, reqs[0].Enabled)
+		assert.Empty(t, buf.String())
+	})
+
+	t.Run("warns on non-bool condition value", func(t *testing.T) {
+		var buf bytes.Buffer
+		prev := slog.Default()
+		t.Cleanup(func() { restoreLogger(prev) })
+		slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+
+		reqs := []*chart.Dependency{{Name: "subchart", Condition: "scalar.enabled", Enabled: true}}
+		processDependencyConditions(reqs, common.Values{"scalar": map[string]any{"enabled": "not-a-bool"}}, "")
+
+		assert.True(t, reqs[0].Enabled)
+		assert.Contains(t, buf.String(), "returned non-bool value")
+		assert.NotContains(t, buf.String(), "the method PathValue returned error")
+	})
+
+	t.Run("updates enabled on bool condition value without warning", func(t *testing.T) {
+		var buf bytes.Buffer
+		prev := slog.Default()
+		t.Cleanup(func() { restoreLogger(prev) })
+		slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+
+		reqs := []*chart.Dependency{{Name: "subchart", Condition: "subchart.enabled", Enabled: true}}
+		processDependencyConditions(reqs, common.Values{"subchart": map[string]any{"enabled": false}}, "")
+
+		assert.False(t, reqs[0].Enabled)
+		assert.Empty(t, buf.String())
+	})
 }
