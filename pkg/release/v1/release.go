@@ -41,6 +41,9 @@ type Release struct {
 	Config map[string]any `json:"config,omitempty"`
 	// Manifest is the string representation of the rendered template.
 	Manifest string `json:"manifest,omitempty"`
+	// UninstallRevision identifies the deployed manifest to remove when a pre-upgrade hook
+	// failed before the new manifest was applied. Zero selects this revision.
+	UninstallRevision int `json:"uninstall_revision,omitempty"`
 	// Hooks are all of the hooks declared for this release.
 	Hooks []*Hook `json:"hooks,omitempty"`
 	// Version is an int which represents the revision of the release.
