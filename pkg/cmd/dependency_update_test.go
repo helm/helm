@@ -27,6 +27,7 @@ import (
 
 	"helm.sh/helm/v4/internal/test/ensure"
 	chart "helm.sh/helm/v4/pkg/chart/v2"
+	"helm.sh/helm/v4/pkg/chart/v2/loader"
 	chartutil "helm.sh/helm/v4/pkg/chart/v2/util"
 	"helm.sh/helm/v4/pkg/helmpath"
 	"helm.sh/helm/v4/pkg/provenance"
@@ -217,6 +218,49 @@ func TestDependencyUpdateCmd_WithRepoThatWasNotAdded(t *testing.T) {
 	// This is written directly to stdout, so we have to capture as is
 	assert.Contains(t, out, `Getting updates for unmanaged Helm repositories...`, "No ‘unmanaged’ Helm repo used in test chartdependency or it doesn’t cause the creation "+
 		"of an ‘ad hoc’ repo index cache file\n%s", out)
+}
+
+func TestDependencyUpdateRefreshesEachConfiguredRepositoryAlias(t *testing.T) {
+	server := repotest.NewTempServer(t)
+	t.Cleanup(server.Stop)
+	publish := func(version string) {
+		t.Helper()
+		_, err := chartutil.Save(&chart.Chart{Metadata: &chart.Metadata{
+			APIVersion: chart.APIVersionV2, Name: "worker", Version: version,
+		}}, server.Root())
+		require.NoError(t, err)
+		require.NoError(t, server.CreateIndex())
+	}
+	publish("1.0.0")
+
+	root := t.TempDir()
+	flags := fmt.Sprintf("--repository-config '%s' --repository-cache '%s' --content-cache '%s'",
+		filepath.Join(root, "repositories.yaml"), filepath.Join(root, "repo-cache"), filepath.Join(root, "content-cache"))
+	for _, alias := range []string{"primary", "secondary"} {
+		_, out, err := executeActionCommand(fmt.Sprintf("repo add %s '%s' %s", alias, server.URL(), flags))
+		require.NoError(t, err, "%s", out)
+	}
+	publish("1.1.0")
+
+	for _, alias := range []string{"primary", "secondary"} {
+		t.Run(alias, func(t *testing.T) {
+			require.NoError(t, chartutil.SaveDir(&chart.Chart{Metadata: &chart.Metadata{
+				APIVersion: chart.APIVersionV2, Name: alias, Version: "1.0.0",
+				Dependencies: []*chart.Dependency{{Name: "worker", Version: "^1.0.0", Repository: "@" + alias}},
+			}}, root))
+			dir := filepath.Join(root, alias)
+			_, out, err := executeActionCommand(fmt.Sprintf("dependency update '%s' %s", dir, flags))
+			require.NoError(t, err, "%s", out)
+
+			parent, err := loader.LoadDir(dir)
+			require.NoError(t, err)
+			require.NotNil(t, parent.Lock)
+			require.Len(t, parent.Lock.Dependencies, 1)
+			assert.Equal(t, "1.1.0", parent.Lock.Dependencies[0].Version, "%s", out)
+			assert.FileExists(t, filepath.Join(dir, "charts", "worker-1.1.0.tgz"))
+			assert.NoFileExists(t, filepath.Join(dir, "charts", "worker-1.0.0.tgz"))
+		})
+	}
 }
 
 func setupMockRepoServer(t *testing.T) *repotest.Server {
