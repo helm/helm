@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+	"runtime"
 	"testing"
 	"time"
 
@@ -468,6 +469,56 @@ func TestUpgradeRelease_Interrupted_RollbackOnFailure(t *testing.T) {
 	req.NoError(err)
 	// Should have rolled back to the previous
 	is.Equal(common.StatusDeployed, updatedRes.Info.Status)
+}
+
+// The ctx path fails the release and tries to roll it back, and RunWithContext returns.
+// The wait in releasingUpgrade then fails too. That must not fail or roll back the release a second time.
+func TestUpgradeRelease_Interrupted_RollbackOnFailure_WaitFailsLater(t *testing.T) {
+	req := require.New(t)
+
+	upAction := upgradeAction(t)
+	rel := releaseStub()
+	rel.Name = "interrupted-release"
+	rel.Info.Status = common.StatusDeployed
+	req.NoError(upAction.cfg.Releases.Create(rel))
+
+	failer := upAction.cfg.KubeClient.(*kubefake.FailingKubeClient)
+	failer.WaitDuration = 500 * time.Millisecond
+	failer.WaitError = errors.New("wait failed")
+	upAction.cfg.KubeClient = failer
+	upAction.RollbackOnFailure = true
+	vals := map[string]any{}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	time.AfterFunc(100*time.Millisecond, cancel)
+
+	_, err := upAction.RunWithContext(ctx, rel.Name, buildChart(), vals)
+	req.ErrorIs(err, context.Canceled)
+
+	history := func() map[int]common.Status {
+		hist, err := upAction.cfg.Releases.History(rel.Name)
+		req.NoError(err)
+		statuses := map[int]common.Status{}
+		for _, r := range hist {
+			v1, err := releaserToV1Release(r)
+			req.NoError(err)
+			statuses[v1.Version] = v1.Info.Status
+		}
+		return statuses
+	}
+	atReturn := history()
+
+	// Give the upgrade goroutine time to finish its wait and a possible second rollback.
+	time.Sleep(4 * failer.WaitDuration)
+
+	req.Equal(atReturn, history(), "release history changed after RunWithContext returned")
+	req.Len(atReturn, 3, "expected the original, the failed upgrade and one rollback")
+	req.Equal(common.StatusFailed, atReturn[2])
+
+	// A goroutine stuck here would leak once per cancelled upgrade.
+	buf := make([]byte, 1<<20)
+	buf = buf[:runtime.Stack(buf, true)]
+	req.NotContains(string(buf), "reportToPerformUpgrade", "upgrade goroutine is stuck sending its result")
 }
 
 func TestMergeCustomLabels(t *testing.T) {
