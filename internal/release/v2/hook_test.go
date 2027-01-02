@@ -175,6 +175,10 @@ func TestHookExecutionUnmarshalJSON(t *testing.T) {
 				assert.Equal(t, tt.expected.StartedAt.Unix(), exec.StartedAt.Unix())
 				assert.Equal(t, tt.expected.CompletedAt.Unix(), exec.CompletedAt.Unix())
 				assert.Equal(t, tt.expected.Phase, exec.Phase)
+
+				reused := HookExecution{StartedAt: started, CompletedAt: completed}
+				require.NoError(t, json.Unmarshal([]byte(tt.input), &reused))
+				assert.Equal(t, exec, reused)
 			}
 		})
 	}

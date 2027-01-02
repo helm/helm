@@ -86,7 +86,14 @@ func (i *Info) UnmarshalJSON(data []byte) error {
 		return err
 	}
 
-	// Copy values to Info struct
+	// A reused receiver must not retain timestamps from the previous release.
+	*i = Info{
+		Description:      tmp.Description,
+		Status:           tmp.Status,
+		RollbackRevision: tmp.RollbackRevision,
+		Notes:            tmp.Notes,
+		Resources:        tmp.Resources,
+	}
 	if tmp.FirstDeployed != nil {
 		i.FirstDeployed = *tmp.FirstDeployed
 	}
@@ -96,11 +103,6 @@ func (i *Info) UnmarshalJSON(data []byte) error {
 	if tmp.Deleted != nil {
 		i.Deleted = *tmp.Deleted
 	}
-	i.Description = tmp.Description
-	i.Status = tmp.Status
-	i.RollbackRevision = tmp.RollbackRevision
-	i.Notes = tmp.Notes
-	i.Resources = tmp.Resources
 
 	return nil
 }

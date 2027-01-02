@@ -263,6 +263,10 @@ func TestInfoUnmarshalJSON(t *testing.T) {
 				assert.Equal(t, tt.expected.RollbackRevision, info.RollbackRevision)
 				assert.Equal(t, tt.expected.Notes, info.Notes)
 				assert.Equal(t, tt.expected.Resources, info.Resources)
+
+				reused := Info{FirstDeployed: now, LastDeployed: later, Deleted: deleted}
+				require.NoError(t, json.Unmarshal([]byte(tt.input), &reused))
+				assert.Equal(t, info, reused)
 			}
 		})
 	}
