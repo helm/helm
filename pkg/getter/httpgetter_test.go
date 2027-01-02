@@ -559,3 +559,14 @@ func TestHTTPTransportOption(t *testing.T) {
 	usedTransport := verifyInsecureSkipVerify(t, &g, "HTTPGetter with 2 way ssl", false)
 	require.Nil(t, usedTransport.TLSClientConfig, "transport.TLSClientConfig should not be set")
 }
+
+func TestHTTPGetterPartialCertKeyPair(t *testing.T) {
+	for _, opts := range []getterOptions{
+		{certFile: "testdata/client.crt"},
+		{keyFile: "testdata/client.key"},
+	} {
+		g := HTTPGetter{opts: opts}
+		_, err := g.httpClient(g.opts)
+		require.ErrorContains(t, err, "certFile and keyFile must be provided together")
+	}
+}

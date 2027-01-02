@@ -151,6 +151,22 @@ func TestOCIPusher_newRegistryClient(t *testing.T) {
 			opts: []Option{},
 		},
 		{
+			name: "cert file without key file",
+			opts: []Option{
+				WithTLSClientConfig(pub, "", ""),
+			},
+			expectError:   true,
+			errorContains: "certFile and keyFile must be provided together",
+		},
+		{
+			name: "key file without cert file",
+			opts: []Option{
+				WithTLSClientConfig("", priv, ""),
+			},
+			expectError:   true,
+			errorContains: "certFile and keyFile must be provided together",
+		},
+		{
 			name: "invalid cert file",
 			opts: []Option{
 				WithTLSClientConfig("/non/existent/cert.pem", priv, ca),

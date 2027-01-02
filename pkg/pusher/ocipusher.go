@@ -109,7 +109,7 @@ func NewOCIPusher(ops ...Option) (Pusher, error) {
 }
 
 func (pusher *OCIPusher) newRegistryClient() (*registry.Client, error) {
-	if (pusher.opts.certFile != "" && pusher.opts.keyFile != "") || pusher.opts.caFile != "" || pusher.opts.insecureSkipTLSVerify {
+	if pusher.opts.certFile != "" || pusher.opts.keyFile != "" || pusher.opts.caFile != "" || pusher.opts.insecureSkipTLSVerify {
 		tlsConf, err := tlsutil.NewTLSConfig(
 			tlsutil.WithInsecureSkipVerify(pusher.opts.insecureSkipTLSVerify),
 			tlsutil.WithCertKeyPairFiles(pusher.opts.certFile, pusher.opts.keyFile),

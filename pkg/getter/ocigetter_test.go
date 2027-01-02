@@ -99,3 +99,15 @@ func TestOCIHTTPTransportReuse(t *testing.T) {
 
 	require.Equal(t, transport2, transport1, "Expected default transport to be reused")
 }
+
+func TestOCIGetterPartialCertKeyPair(t *testing.T) {
+	cd := "../../testdata"
+	for _, opts := range []getterOptions{
+		{certFile: filepath.Join(cd, "crt.pem")},
+		{keyFile: filepath.Join(cd, "key.pem")},
+	} {
+		g := OCIGetter{opts: opts}
+		_, err := g.newRegistryClient()
+		require.ErrorContains(t, err, "certFile and keyFile must be provided together")
+	}
+}

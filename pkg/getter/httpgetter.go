@@ -135,7 +135,7 @@ func (g *HTTPGetter) httpClient(opts getterOptions) (*http.Client, error) {
 	}
 
 	// Check if we need custom TLS configuration
-	needsCustomTLS := (opts.certFile != "" && opts.keyFile != "") || opts.caFile != "" || opts.insecureSkipVerifyTLS
+	needsCustomTLS := opts.certFile != "" || opts.keyFile != "" || opts.caFile != "" || opts.insecureSkipVerifyTLS
 
 	if needsCustomTLS {
 		// Create a new transport for custom TLS to avoid race conditions
