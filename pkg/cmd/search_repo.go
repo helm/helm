@@ -26,6 +26,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/Masterminds/semver/v3"
 	"github.com/gosuri/uitable"
@@ -65,6 +66,7 @@ const searchMaxScore = 25
 
 type searchRepoOptions struct {
 	versions       bool
+	showCreated    bool
 	regexp         bool
 	devel          bool
 	version        string
@@ -92,6 +94,7 @@ func newSearchRepoCmd(out io.Writer) *cobra.Command {
 	f := cmd.Flags()
 	f.BoolVarP(&o.regexp, "regexp", "r", false, "use regular expressions for searching repositories you have added")
 	f.BoolVarP(&o.versions, "versions", "l", false, "show the long listing, with each version of each chart on its own line, for repositories you have added")
+	f.BoolVar(&o.showCreated, "with-created-timestamp", false, "include the chart version creation timestamp from the repository index")
 	f.BoolVar(&o.devel, "devel", false, "use development versions (alpha, beta, and release candidate releases), too. Equivalent to version '>0.0.0-0'. If --version is set, this is ignored")
 	f.StringVar(&o.version, "version", "", "search using semantic versioning constraints on repositories you have added")
 	f.UintVar(&o.maxColWidth, "max-col-width", 50, "maximum column width for output table")
@@ -127,7 +130,12 @@ func (o *searchRepoOptions) run(out io.Writer, args []string) error {
 		return err
 	}
 
-	return o.outputFormat.Write(out, &repoSearchWriter{data, o.maxColWidth, o.failOnNoResult})
+	return o.outputFormat.Write(out, &repoSearchWriter{
+		results:        data,
+		columnWidth:    o.maxColWidth,
+		failOnNoResult: o.failOnNoResult,
+		showCreated:    o.showCreated,
+	})
 }
 
 func (o *searchRepoOptions) setupSearchedVersion() {
@@ -204,9 +212,11 @@ type repoChartElement struct {
 	Version     string `json:"version"`
 	AppVersion  string `json:"app_version"`
 	Description string `json:"description"`
+	Created     string `json:"created,omitempty"`
 }
 
 type repoSearchWriter struct {
+	showCreated    bool
 	results        []*search.Result
 	columnWidth    uint
 	failOnNoResult bool
@@ -227,11 +237,26 @@ func (r *repoSearchWriter) WriteTable(out io.Writer) error {
 	}
 	table := uitable.New()
 	table.MaxColWidth = r.columnWidth
-	table.AddRow("NAME", "CHART VERSION", "APP VERSION", "DESCRIPTION")
-	for _, r := range r.results {
-		table.AddRow(r.Name, r.Chart.Version, r.Chart.AppVersion, r.Chart.Description)
+	header := []any{"NAME", "CHART VERSION", "APP VERSION", "DESCRIPTION"}
+	if r.showCreated {
+		header = append(header, "CREATED")
+	}
+	table.AddRow(header...)
+	for _, result := range r.results {
+		row := []any{result.Name, result.Chart.Version, result.Chart.AppVersion, result.Chart.Description}
+		if r.showCreated {
+			row = append(row, r.createdTimestamp(result.Chart.Created))
+		}
+		table.AddRow(row...)
 	}
 	return output.EncodeTable(out, table)
+}
+
+func (r *repoSearchWriter) createdTimestamp(created time.Time) string {
+	if !r.showCreated || created.IsZero() {
+		return ""
+	}
+	return created.UTC().Format(time.RFC3339Nano)
 }
 
 func (r *repoSearchWriter) WriteJSON(out io.Writer) error {
@@ -251,8 +276,14 @@ func (r *repoSearchWriter) encodeByFormat(out io.Writer, format output.Format) e
 	// Initialize the array so no results returns an empty array instead of null
 	chartList := make([]repoChartElement, 0, len(r.results))
 
-	for _, r := range r.results {
-		chartList = append(chartList, repoChartElement{r.Name, r.Chart.Version, r.Chart.AppVersion, r.Chart.Description})
+	for _, result := range r.results {
+		chartList = append(chartList, repoChartElement{
+			Name:        result.Name,
+			Version:     result.Chart.Version,
+			AppVersion:  result.Chart.AppVersion,
+			Description: result.Chart.Description,
+			Created:     r.createdTimestamp(result.Chart.Created),
+		})
 	}
 
 	switch format {
