@@ -61,7 +61,8 @@ func NewUninstall(cfg *Configuration) *Uninstall {
 // Run uninstalls the given release.
 func (u *Uninstall) Run(name string) (*releasei.UninstallReleaseResponse, error) {
 	if err := u.cfg.KubeClient.IsReachable(); err != nil {
-		return nil, err
+		u.cfg.Logger().Error("cluster reachability check failed", slog.Any("error", err))
+		return nil, fmt.Errorf("cluster reachability check failed: %w", err)
 	}
 
 	var waiter kube.Waiter

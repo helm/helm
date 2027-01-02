@@ -58,7 +58,10 @@ func TestRollbackRun_UnreachableKubeClient(t *testing.T) {
 	config.KubeClient = &failingKubeClient
 
 	client := NewRollback(config)
-	assert.Error(t, client.Run(""))
+	err := client.Run("")
+
+	require.ErrorContains(t, err, "cluster reachability check failed: connection refused")
+	assert.ErrorIs(t, err, failingKubeClient.ConnectionError)
 }
 
 func TestRollback_WaitOptionsPassedDownstream(t *testing.T) {

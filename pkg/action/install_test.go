@@ -1074,7 +1074,8 @@ func TestInstallRun_UnreachableKubeClient(t *testing.T) {
 
 	done()
 	assert.Nil(t, res)
-	assert.ErrorContains(t, err, "connection refused")
+	require.ErrorContains(t, err, "cluster reachability check failed: connection refused")
+	assert.ErrorIs(t, err, failingKubeClient.ConnectionError)
 }
 
 func TestInstallSetRegistryClient(t *testing.T) {

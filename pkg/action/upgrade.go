@@ -169,7 +169,8 @@ func (u *Upgrade) Run(name string, chart chart.Charter, vals map[string]any) (ri
 // RunWithContext executes the upgrade on the given release with context.
 func (u *Upgrade) RunWithContext(ctx context.Context, name string, ch chart.Charter, vals map[string]any) (ri.Releaser, error) {
 	if err := u.cfg.KubeClient.IsReachable(); err != nil {
-		return nil, err
+		u.cfg.Logger().Error("cluster reachability check failed", slog.Any("error", err))
+		return nil, fmt.Errorf("cluster reachability check failed: %w", err)
 	}
 
 	var chrt *chartv2.Chart
@@ -189,7 +190,7 @@ func (u *Upgrade) RunWithContext(ctx context.Context, name string, ch chart.Char
 	}
 
 	if err := chartutil.ValidateReleaseName(name); err != nil {
-		return nil, fmt.Errorf("release name is invalid: %s", name)
+		return nil, fmt.Errorf("release name is invalid: %s: %w", name, err)
 	}
 
 	u.cfg.Logger().Debug("preparing upgrade", "name", name)
@@ -276,7 +277,8 @@ func (u *Upgrade) prepareUpgrade(ctx context.Context, name string, chart *chartv
 	}
 
 	if err := chartutil.ProcessDependencies(chart, vals); err != nil {
-		return nil, nil, false, err
+		u.cfg.Logger().Error("chart dependencies processing failed", slog.Any("error", err))
+		return nil, nil, false, fmt.Errorf("chart dependencies processing failed: %w", err)
 	}
 
 	// Increment revision count. This is passed to templates, and also stored on

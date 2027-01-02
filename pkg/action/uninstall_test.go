@@ -178,7 +178,8 @@ func TestUninstallRun_UnreachableKubeClient(t *testing.T) {
 	result, err := client.Run("")
 
 	assert.Nil(t, result)
-	assert.ErrorContains(t, err, "connection refused")
+	require.ErrorContains(t, err, "cluster reachability check failed: connection refused")
+	assert.ErrorIs(t, err, failingKubeClient.ConnectionError)
 }
 
 func TestUninstallRelease_OwnershipVerification(t *testing.T) {

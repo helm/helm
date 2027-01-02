@@ -85,7 +85,8 @@ func (r *Rollback) Run(name string) error {
 	}
 
 	if err := r.cfg.KubeClient.IsReachable(); err != nil {
-		return err
+		r.cfg.Logger().Error("cluster reachability check failed", slog.Any("error", err))
+		return fmt.Errorf("cluster reachability check failed: %w", err)
 	}
 
 	r.cfg.Releases.MaxHistory = r.MaxHistory
