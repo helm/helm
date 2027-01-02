@@ -19,8 +19,10 @@ package cmd
 import (
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/spf13/cobra"
+	orasregistry "oras.land/oras-go/v2/registry"
 
 	"helm.sh/helm/v4/pkg/action"
 	"helm.sh/helm/v4/pkg/cmd/require"
@@ -74,7 +76,7 @@ func newPushCmd(cfg *action.Configuration, out io.Writer) *cobra.Command {
 			chartRef := args[0]
 			remote := args[1]
 
-			registryHost, err := registry.GetRegistryHost(remote)
+			registryHost, err := pushRegistryHost(remote)
 			if err != nil {
 				return fmt.Errorf("parsing remote: %w", err)
 			}
@@ -110,4 +112,24 @@ func newPushCmd(cfg *action.Configuration, out io.Writer) *cobra.Command {
 	f.StringVar(&o.password, "password", "", "chart repository password where to locate the requested chart")
 
 	return cmd
+}
+
+// pushRegistryHost derives the host-only credential scope required by ORAS v2.
+// When migrating to ORAS v3, scope push credentials to the full repository,
+// including the chart name.
+func pushRegistryHost(remote string) (string, error) {
+	const prefix = registry.OCIScheme + "://"
+	if target, ok := strings.CutPrefix(remote, prefix); ok {
+		// Match the OCI pusher, which drops trailing slashes when joining the
+		// destination with the chart name.
+		target = strings.TrimRight(target, "/")
+		if !strings.Contains(target, "/") {
+			// GetRegistryHost requires a repository, which a root destination
+			// gets only after the pusher appends the chart name.
+			ref := orasregistry.Reference{Registry: target}
+			return target, ref.ValidateRegistry()
+		}
+		remote = prefix + target
+	}
+	return registry.GetRegistryHost(remote)
 }
