@@ -18,6 +18,7 @@ package cmd
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -224,4 +225,56 @@ func TestTemplateFileCompletion(t *testing.T) {
 	checkFileCompletion(t, "template --generate-name", true)
 	checkFileCompletion(t, "template myname", true)
 	checkFileCompletion(t, "template myname mychart", false)
+}
+
+func writeDependencyUpdateCharts(t *testing.T, root, version, constraint string) {
+	t.Helper()
+	child := filepath.Join(root, "child")
+	parent := filepath.Join(root, "parent")
+	require.NoError(t, os.MkdirAll(filepath.Join(child, "templates"), 0o755))
+	require.NoError(t, os.MkdirAll(parent, 0o755))
+	cm := "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: child-{{ .Chart.Version }}\n"
+	require.NoError(t, os.WriteFile(filepath.Join(child, "templates", "cm.yaml"), []byte(cm), 0o644))
+	childChart := "apiVersion: v2\nname: child\nversion: " + version + "\n"
+	require.NoError(t, os.WriteFile(filepath.Join(child, "Chart.yaml"), []byte(childChart), 0o644))
+	parentChart := `apiVersion: v2
+name: parent
+version: 1.0.0
+dependencies:
+  - name: child
+    repository: file://../child
+    version: ` + constraint + "\n"
+	require.NoError(t, os.WriteFile(filepath.Join(parent, "Chart.yaml"), []byte(parentChart), 0o644))
+}
+
+func TestTemplateDependencyUpdateVersion(t *testing.T) {
+	root := t.TempDir()
+	child := filepath.Join(root, "child")
+	parent := filepath.Join(root, "parent")
+
+	for _, tc := range []struct {
+		version, constraint, flags, want string
+	}{
+		{"1.0.0", "1.0.0", "--dependency-update", "1.0.0"},
+		{"1.1.0", "^1.0.0", "--dependency-update", "1.0.0"},
+		{"1.1.0", "1.1.0", "", "1.0.0"},
+		{"1.1.0", "1.1.0", "--dependency-update", "1.1.0"},
+	} {
+		writeDependencyUpdateCharts(t, root, tc.version, tc.constraint)
+		_, out, err := executeActionCommand(fmt.Sprintf("template demo %q %s", parent, tc.flags))
+		require.NoError(t, err)
+		require.Contains(t, out, "name: child-"+tc.want)
+	}
+
+	// A manually unpacked copy survives the download and subsequent renders.
+	unpacked := filepath.Join(parent, "charts", "child")
+	require.NoError(t, os.CopyFS(unpacked, os.DirFS(child)))
+	require.NoError(t, os.WriteFile(filepath.Join(unpacked, "templates", "old.yaml"), []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: obsolete\n"), 0o644))
+	require.NoError(t, os.Remove(filepath.Join(parent, "charts", "child-1.1.0.tgz")))
+	require.NoError(t, os.WriteFile(filepath.Join(unpacked, "Chart.yaml"), []byte("apiVersion: v2\nname: child\nversion: 1.0.0\n"), 0o644))
+	_, out, err := executeActionCommand(fmt.Sprintf("template demo %q --dependency-update", parent))
+	require.NoError(t, err)
+	require.Contains(t, out, "name: child-1.1.0")
+	require.NotContains(t, out, "obsolete")
+	require.FileExists(t, filepath.Join(unpacked, "templates", "old.yaml"))
 }

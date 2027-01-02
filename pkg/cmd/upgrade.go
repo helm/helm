@@ -214,10 +214,9 @@ func newUpgradeCmd(cfg *action.Configuration, out io.Writer) *cobra.Command {
 				if err != nil {
 					return err
 				}
-				if err := action.CheckDependencies(ch, req); err != nil {
-					err = fmt.Errorf("an error occurred while checking for chart dependencies. You may need to run 'helm dependency build' to fetch missing dependencies: %w", err)
+				if err := checkChartDependencies(ch, req, client.DependencyUpdate); err != nil {
 					if !client.DependencyUpdate {
-						return err
+						return fmt.Errorf("an error occurred while checking for chart dependencies. You may need to run 'helm dependency build' to fetch missing dependencies: %w", err)
 					}
 					man := &downloader.Manager{
 						Out:              out,
@@ -238,6 +237,9 @@ func newUpgradeCmd(cfg *action.Configuration, out io.Writer) *cobra.Command {
 					// Reload the chart with the updated Chart.lock file.
 					if ch, err = loader.Load(chartPath); err != nil {
 						return fmt.Errorf("failed reloading chart after repo update: %w", err)
+					}
+					if err := checkChartDependencies(ch, req, client.DependencyUpdate); err != nil {
+						return err
 					}
 				}
 			}

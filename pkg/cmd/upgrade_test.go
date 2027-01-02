@@ -184,6 +184,37 @@ func TestUpgradeCmd(t *testing.T) {
 	runTestCmd(t, tests)
 }
 
+func TestUpgradeDependencyUpdateVersion(t *testing.T) {
+	for _, tc := range []struct {
+		name, flag, want string
+	}{
+		{name: "keep cached dependency", want: "1.0.0"},
+		{name: "update incompatible dependency", flag: "--dependency-update", want: "1.1.0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			defer resetEnv()()
+			store := storageFixture()
+			root := t.TempDir()
+			parent := filepath.Join(root, "parent")
+			writeDependencyUpdateCharts(t, root, "1.0.0", "1.0.0")
+			_, _, err := executeActionCommandC(store, fmt.Sprintf("install demo %q --dependency-update", parent))
+			require.NoError(t, err)
+			require.FileExists(t, filepath.Join(parent, "charts", "child-1.0.0.tgz"))
+
+			writeDependencyUpdateCharts(t, root, "1.1.0", "1.1.0")
+			_, _, err = executeActionCommandC(store, fmt.Sprintf("upgrade demo %q %s", parent, tc.flag))
+			require.NoError(t, err)
+
+			rel, err := store.Get("demo", 2)
+			require.NoError(t, err)
+			upgraded, err := releaserToV1Release(rel)
+			require.NoError(t, err)
+			assert.Contains(t, upgraded.Manifest, "name: child-"+tc.want)
+			assert.FileExists(t, filepath.Join(parent, "charts", "child-"+tc.want+".tgz"))
+		})
+	}
+}
+
 // TestUpgradeDependencyUpdateOCINoPanic is a regression test for a nil-pointer
 // panic in `helm upgrade --dependency-update` when a chart declares an OCI
 // dependency. The upgrade command built its downloader.Manager without a
