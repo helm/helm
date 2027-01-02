@@ -19,6 +19,7 @@ import (
 	"bytes"
 	"crypto/tls"
 	"fmt"
+	"math"
 	"net"
 	"net/http"
 	"path"
@@ -70,6 +71,9 @@ func (g *OCIGetter) get(href string) (*bytes.Buffer, error) {
 
 	// Default to chart behavior for backward compatibility
 	var pullOpts []registry.PullOption
+	if max := clampToInt64(g.opts.maxResponseSize); max > 0 {
+		pullOpts = append(pullOpts, registry.PullOptWithMaxBytes(max))
+	}
 	requestingProv := strings.HasSuffix(ref, ".prov")
 	if requestingProv {
 		ref = strings.TrimSuffix(ref, ".prov")
@@ -87,6 +91,13 @@ func (g *OCIGetter) get(href string) (*bytes.Buffer, error) {
 		return bytes.NewBuffer(result.Prov.Data), nil
 	}
 	return bytes.NewBuffer(result.Chart.Data), nil
+}
+
+func clampToInt64(n uint64) int64 {
+	if n > math.MaxInt64 {
+		return math.MaxInt64
+	}
+	return int64(n)
 }
 
 // NewOCIGetter constructs a valid http/https client as a Getter
@@ -196,6 +207,9 @@ func (g *OCIGetter) getPlugin(client *registry.Client, ref string) (*bytes.Buffe
 	}
 
 	var pullOpts []registry.PluginPullOption
+	if max := clampToInt64(g.opts.maxResponseSize); max > 0 {
+		pullOpts = append(pullOpts, registry.PullPluginOptWithMaxBytes(max))
+	}
 	if requestingProv {
 		pullOpts = append(pullOpts, registry.PullPluginOptWithProv(true))
 	}

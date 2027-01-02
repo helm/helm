@@ -497,6 +497,7 @@ type (
 		withChart         bool
 		withProv          bool
 		ignoreMissingProv bool
+		maxBytes          int64
 	}
 )
 
@@ -648,6 +649,7 @@ func (c *Client) Pull(ref string, options ...PullOption) (*PullResult, error) {
 	genericClient := c.Generic()
 	genericResult, err := genericClient.PullGeneric(ref, GenericPullOptions{
 		AllowedMediaTypes: allowedMediaTypes,
+		MaxBytes:          operation.maxBytes,
 	})
 	if err != nil {
 		return nil, err
@@ -668,6 +670,15 @@ func PullOptWithChart(withChart bool) PullOption {
 func PullOptWithProv(withProv bool) PullOption {
 	return func(operation *pullOperation) {
 		operation.withProv = withProv
+	}
+}
+
+// PullOptWithMaxBytes returns a function that caps the declared size of any
+// single layer or manifest read into memory during a pull. A value <= 0 leaves
+// the pull unbounded.
+func PullOptWithMaxBytes(maxBytes int64) PullOption {
+	return func(operation *pullOperation) {
+		operation.maxBytes = maxBytes
 	}
 }
 

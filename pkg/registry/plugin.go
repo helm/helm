@@ -66,6 +66,7 @@ func (c *Client) PullPlugin(ref, pluginName string, options ...PluginPullOption)
 			"application/vnd.oci.image.layer.v1.tar",
 			"application/vnd.oci.image.layer.v1.tar+gzip",
 		},
+		MaxBytes: operation.maxBytes,
 	})
 	if err != nil {
 		return nil, err
@@ -167,6 +168,7 @@ type (
 	pluginPullOperation struct {
 		pluginName string
 		withProv   bool
+		maxBytes   int64
 	}
 
 	// PluginPullOption allows customizing plugin pull operations
@@ -209,5 +211,14 @@ func GetPluginName(source string) (string, error) {
 func PullPluginOptWithProv(withProv bool) PluginPullOption {
 	return func(operation *pluginPullOperation) {
 		operation.withProv = withProv
+	}
+}
+
+// PullPluginOptWithMaxBytes caps the declared size of any single layer or
+// manifest read into memory during a plugin pull. A value <= 0 leaves the pull
+// unbounded.
+func PullPluginOptWithMaxBytes(maxBytes int64) PluginPullOption {
+	return func(operation *pluginPullOperation) {
+		operation.maxBytes = maxBytes
 	}
 }
