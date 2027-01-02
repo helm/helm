@@ -159,14 +159,14 @@ func (h *HookExecution) UnmarshalJSON(data []byte) error {
 		return err
 	}
 
-	// Copy values to HookExecution struct
+	// A reused receiver must not retain timestamps from the previous execution.
+	*h = HookExecution{Phase: tmp.Phase}
 	if tmp.StartedAt != nil {
 		h.StartedAt = *tmp.StartedAt
 	}
 	if tmp.CompletedAt != nil {
 		h.CompletedAt = *tmp.CompletedAt
 	}
-	h.Phase = tmp.Phase
 
 	return nil
 }
