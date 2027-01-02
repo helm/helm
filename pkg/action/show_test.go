@@ -95,6 +95,17 @@ func TestShowValuesByJsonPathFormat(t *testing.T) {
 	assert.Equal(t, expect, output, "Expected\n%q\nGot\n%q\n", expect, output)
 }
 
+func TestShowValuesByJsonPathFormatMissingKey(t *testing.T) {
+	config := actionConfigFixture(t)
+	client := NewShow(ShowValues, config)
+	client.JSONPathTemplate = "{$.nestedKey.doesNotExist}"
+	client.chart = buildChart(withSampleValues())
+	output, err := client.Run("")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "error executing jsonpath")
+	assert.Empty(t, output)
+}
+
 func TestShowCRDs(t *testing.T) {
 	config := actionConfigFixture(t)
 	client := NewShow(ShowCRDs, config)
