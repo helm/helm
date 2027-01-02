@@ -168,6 +168,10 @@ func (u *Upgrade) Run(name string, chart chart.Charter, vals map[string]any) (ri
 
 // RunWithContext executes the upgrade on the given release with context.
 func (u *Upgrade) RunWithContext(ctx context.Context, name string, ch chart.Charter, vals map[string]any) (ri.Releaser, error) {
+	if err := validateTimeout(u.Timeout); err != nil {
+		return nil, err
+	}
+
 	if err := u.cfg.KubeClient.IsReachable(); err != nil {
 		return nil, err
 	}

@@ -292,6 +292,10 @@ func (i *Install) Run(chrt ci.Charter, vals map[string]any) (ri.Releaser, error)
 // When the task is cancelled through ctx, the function returns and the install
 // proceeds in the background.
 func (i *Install) RunWithContext(ctx context.Context, ch ci.Charter, vals map[string]any) (ri.Releaser, error) {
+	if err := validateTimeout(i.Timeout); err != nil {
+		return nil, err
+	}
+
 	var chrt *chart.Chart
 	switch c := ch.(type) {
 	case *chart.Chart:
