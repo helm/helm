@@ -136,6 +136,36 @@ func extractChartNames(c *chart.Chart) []string {
 	return out
 }
 
+func TestProcessDependenciesRetainsImportValues(t *testing.T) {
+	parent := &chart.Chart{Metadata: &chart.Metadata{
+		Name: "parent",
+		Dependencies: []*chart.Dependency{{
+			Name:    "child",
+			Version: "1.0.0",
+			ImportValues: []any{
+				"defaults",
+				map[string]any{"child": "settings", "parent": "imported"},
+			},
+		}},
+	}}
+	parent.AddDependency(&chart.Chart{
+		Metadata: &chart.Metadata{Name: "child", Version: "1.0.0"},
+		Values: map[string]any{
+			"exports":  map[string]any{"defaults": map[string]any{"port": 8080}},
+			"settings": map[string]any{"name": "example"},
+		},
+	})
+
+	for range 2 {
+		// Reuse the chart with fresh parent values, as an SDK caller can do.
+		parent.Values = map[string]any{}
+		require.NoError(t, ProcessDependencies(parent, nil))
+		assert.Len(t, parent.Metadata.Dependencies[0].ImportValues, 2)
+		assert.Equal(t, 8080, parent.Values["port"])
+		assert.Equal(t, map[string]any{"name": "example"}, parent.Values["imported"])
+	}
+}
+
 func TestProcessDependencyImportValues(t *testing.T) {
 	c := loadChart(t, "testdata/subpop")
 
