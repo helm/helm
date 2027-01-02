@@ -154,6 +154,23 @@ func coalesceGlobals(printf printFn, dest, src map[string]any, prefix string, _ 
 		return
 	}
 
+	// The globals of a chart are handed down to each of its dependencies, so dest
+	// must not share any table with src: merging the values of a dependency into
+	// a table of the globals would otherwise change the globals of the parent
+	// chart and of its other dependencies. See issue #12181.
+	//
+	// This section is fault-tolerant as there is no ability to return an error.
+	// When the globals cannot be copied, the shallow copy made for each table
+	// below leaves the tables nested in the globals shared with src.
+	sgCopy, err := copystructure.Copy(sg)
+	if err != nil {
+		printf("warning: unable to copy globals, err: %s", err)
+	} else if deep, ok := sgCopy.(map[string]any); ok {
+		sg = deep
+	} else {
+		printf("warning: unable to convert globals copy to a table")
+	}
+
 	// EXPERIMENTAL: In the past, we have disallowed globals to test tables. This
 	// reverses that decision. It may somehow be possible to introduce a loop
 	// here, but I haven't found a way. So for the time being, let's allow
