@@ -118,6 +118,13 @@ func TestRetryingRoundTripper_RoundTrip(t *testing.T) {
 			expectedCode:  500,
 		},
 		{
+			name:          "retry on etcdserver leader changed message with charset parameter",
+			resp:          newRespWithBody(500, "Application/JSON; charset=utf-8", marshalErr(500, "some error etcdserver: leader changed")),
+			err:           nil,
+			expectedCalls: 2,
+			expectedCode:  500,
+		},
+		{
 			name:          "no retry on other error message",
 			resp:          newRespWithBody(500, "application/json", marshalErr(500, "other server error")),
 			err:           nil,

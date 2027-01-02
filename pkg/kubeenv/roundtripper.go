@@ -22,6 +22,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"mime"
 	"net/http"
 	"strings"
 )
@@ -47,7 +48,7 @@ func (rt *RetryingRoundTripper) roundTrip(req *http.Request, retry int, prevResp
 	if resp.StatusCode < 500 {
 		return resp, rtErr
 	}
-	if resp.Header.Get("content-type") != "application/json" {
+	if mediaType, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type")); err != nil || mediaType != "application/json" {
 		return resp, rtErr
 	}
 	b, err := io.ReadAll(resp.Body)
