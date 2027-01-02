@@ -42,7 +42,8 @@ name: e2e-registries
 #           classic personal access token with write:packages covers every
 #           package the owner has. Packages are created on first push.
 #
-# Adding a registry is a matrix entry plus its five settings.
+# Adding a registry is a matrix entry plus its five settings, and naming its two
+# secrets in the "Resolve registry configuration" step.
 
 on:
   schedule:
@@ -84,6 +85,10 @@ jobs:
       # Configuration is read as environment variables rather than interpolated
       # into the script, so neither a credential nor a variable becomes shell
       # source.
+      #
+      # Secrets are named one by one on purpose. With a computed name, such as
+      # secrets[format(...)], GitHub cannot tell which secrets the job needs and
+      # sends the runner all of them, including the release upload credentials.
       - name: Resolve registry configuration
         id: config
         env:
@@ -91,8 +96,22 @@ jobs:
           NAME: ${{ matrix.name }}
           SINGLE_REPO: ${{ matrix.single-repo }}
           REGISTRY: ${{ vars[format('E2E_{0}_REGISTRY', matrix.id)] }}
-          USERNAME: ${{ secrets[format('E2E_{0}_USERNAME', matrix.id)] || vars[format('E2E_{0}_USERNAME', matrix.id)] }}
-          PASSWORD: ${{ secrets[format('E2E_{0}_PASSWORD', matrix.id)] }}
+          USERNAME: >-
+            ${{
+              (matrix.id == 'DOCKER' && secrets.E2E_DOCKER_USERNAME) ||
+              (matrix.id == 'GITLAB' && secrets.E2E_GITLAB_USERNAME) ||
+              (matrix.id == 'QUAY' && secrets.E2E_QUAY_USERNAME) ||
+              (matrix.id == 'GHCR' && secrets.E2E_GHCR_USERNAME) ||
+              vars[format('E2E_{0}_USERNAME', matrix.id)]
+            }}
+          PASSWORD: >-
+            ${{
+              (matrix.id == 'DOCKER' && secrets.E2E_DOCKER_PASSWORD) ||
+              (matrix.id == 'GITLAB' && secrets.E2E_GITLAB_PASSWORD) ||
+              (matrix.id == 'QUAY' && secrets.E2E_QUAY_PASSWORD) ||
+              (matrix.id == 'GHCR' && secrets.E2E_GHCR_PASSWORD) ||
+              ''
+            }}
           NAMESPACE: ${{ vars[format('E2E_{0}_NAMESPACE', matrix.id)] }}
           REPOSITORY: ${{ vars[format('E2E_{0}_REPOSITORY', matrix.id)] }}
         run: |

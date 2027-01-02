@@ -115,7 +115,8 @@ settings named after its id: `vars.E2E_<ID>_REGISTRY`,
 `secrets.E2E_<ID>_USERNAME` and `secrets.E2E_<ID>_PASSWORD`. The username is
 still read from `vars.E2E_<ID>_USERNAME` when no secret is set. Adding a
 registry is a new matrix entry, saying whether it needs single-repository mode,
-plus those settings.
+plus those settings, and naming its two secrets in the workflow's
+"Resolve registry configuration" step.
 
 To run the suite yourself against one of those registries, set
 `HELM_E2E_USERNAME` and `HELM_E2E_PASSWORD` to the same credential, and

@@ -9,6 +9,8 @@ ifeq ($(GOBIN),)
 GOBIN         = $(shell go env GOPATH)/bin
 endif
 GORELEASER    = $(GOBIN)/goreleaser
+# Pinned because it runs in the release job, alongside the upload credentials
+GORELEASER_VERSION = v2.20.7
 GOIMPORTS     = $(GOBIN)/goimports
 ARCH          = $(shell go env GOARCH)
 
@@ -170,7 +172,7 @@ gen-test-golden: test-unit
 # without a go.mod file when downloading the following dependencies
 
 $(GORELEASER):
-	(cd /; go install github.com/goreleaser/goreleaser/v2@latest)
+	(cd /; go install github.com/goreleaser/goreleaser/v2@$(GORELEASER_VERSION))
 
 $(GOIMPORTS):
 	(cd /; go install golang.org/x/tools/cmd/goimports@latest)
