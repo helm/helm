@@ -70,11 +70,14 @@ func validateValuesFile(valuesPath string, overrides map[string]any, skipSchemaV
 	ext := filepath.Ext(valuesPath)
 	schemaPath := valuesPath[:len(valuesPath)-len(ext)] + ".schema.json"
 	schema, err := os.ReadFile(schemaPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
 	if len(schema) == 0 {
 		return nil
-	}
-	if err != nil {
-		return err
 	}
 
 	if !skipSchemaValidation {

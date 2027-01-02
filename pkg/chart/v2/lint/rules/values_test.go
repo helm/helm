@@ -76,6 +76,30 @@ func TestValidateValuesFileSchema(t *testing.T) {
 	require.NoErrorf(t, validateValuesFile(valfile, map[string]any{}, false), "Failed validation")
 }
 
+func TestValidateValuesFileSchemaMissingAndEmpty(t *testing.T) {
+	yaml := "username: admin\npassword: swordfish"
+
+	t.Run("missing schema file", func(t *testing.T) {
+		tmpdir := ensure.TempFile(t, "values.yaml", []byte(yaml))
+		valfile := filepath.Join(tmpdir, "values.yaml")
+		require.NoError(t, validateValuesFile(valfile, map[string]any{}, false))
+	})
+
+	t.Run("empty schema file", func(t *testing.T) {
+		tmpdir := ensure.TempFile(t, "values.yaml", []byte(yaml))
+		require.NoError(t, os.WriteFile(filepath.Join(tmpdir, "values.schema.json"), nil, 0o600))
+		valfile := filepath.Join(tmpdir, "values.yaml")
+		require.NoError(t, validateValuesFile(valfile, map[string]any{}, false))
+	})
+
+	t.Run("unreadable schema path returns error", func(t *testing.T) {
+		tmpdir := ensure.TempFile(t, "values.yaml", []byte(yaml))
+		require.NoError(t, os.Mkdir(filepath.Join(tmpdir, "values.schema.json"), 0o755))
+		valfile := filepath.Join(tmpdir, "values.yaml")
+		require.Error(t, validateValuesFile(valfile, map[string]any{}, false))
+	})
+}
+
 func TestValidateValuesFileSchemaFailure(t *testing.T) {
 	// 1234 is an int, not a string. This should fail.
 	yaml := "username: 1234\npassword: swordfish"
