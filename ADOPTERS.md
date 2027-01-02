@@ -20,6 +20,7 @@
 - [Softonic](https://hello.softonic.com/)  
 - [SyncTune](https://mb-consulting.dev)  
 - [Syself](https://syself.com)  
+- [Unified Techs](https://unifiedtechs.net/)  
 - [Ville de Montreal](https://montreal.ca)  
 
 
