@@ -151,7 +151,9 @@ func (t *literalParser) key(data map[string]any, nestedNameLevel int) (reterr er
 
 			// now we need to get the value after the ]
 			list, err = t.listItem(list, i, nestedNameLevel)
-			set(data, kk, list)
+			if err == nil || errors.Is(err, io.EOF) {
+				set(data, kk, list)
+			}
 			return err
 		}
 	}
@@ -193,12 +195,8 @@ func (t *literalParser) listItem(list []any, i, nestedNameLevel int) ([]any, err
 		// we have a nested object. Send to t.key
 		inner := map[string]any{}
 		if len(list) > i {
-			var ok bool
-			inner, ok = list[i].(map[string]any)
-			if !ok {
-				// We have indices out of order. Initialize empty value.
-				list[i] = map[string]any{}
-				inner = list[i].(map[string]any)
+			if existing, ok := list[i].(map[string]any); ok {
+				inner = existing
 			}
 		}
 
