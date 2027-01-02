@@ -642,6 +642,35 @@ func TestParseJSON(t *testing.T) {
 	}
 }
 
+func TestParseJSONExplicitAssignmentBoundaries(t *testing.T) {
+	cases := []struct {
+		input  string
+		values map[string]any
+	}{
+		{`first="1second=2"`, map[string]any{"first": "1second=2"}},
+		{`first=1,second=2`, map[string]any{"first": float64(1), "second": float64(2)}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.input, func(t *testing.T) {
+			values := map[string]any{}
+			require.NoError(t, ParseJSON(tc.input, values))
+			assert.Equal(t, tc.values, values)
+		})
+	}
+}
+
+func TestParseJSONMissingSeparator(t *testing.T) {
+	for _, input := range []string{
+		`first=1second=2`,
+		`first[0]=1second=2`,
+	} {
+		t.Run(input, func(t *testing.T) {
+			err := ParseJSON(input, map[string]any{})
+			require.ErrorContains(t, err, "expected a comma after JSON value")
+		})
+	}
+}
+
 func TestParseFile(t *testing.T) {
 	input := "name1=path1"
 	expect := map[string]any{
