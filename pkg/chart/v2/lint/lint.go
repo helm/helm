@@ -25,11 +25,19 @@ import (
 )
 
 type linterOptions struct {
+	ReleaseName          string
 	KubeVersion          *common.KubeVersion
 	SkipSchemaValidation bool
 }
 
 type LinterOption func(lo *linterOptions)
+
+// WithReleaseName sets the release name used when rendering templates.
+func WithReleaseName(releaseName string) LinterOption {
+	return func(lo *linterOptions) {
+		lo.ReleaseName = releaseName
+	}
+}
 
 func WithKubeVersion(kubeVersion *common.KubeVersion) LinterOption {
 	return func(lo *linterOptions) {
@@ -62,6 +70,7 @@ func RunAll(baseDir string, values map[string]any, namespace string, options ...
 		namespace,
 		values,
 		rules.TemplateLinterKubeVersion(lo.KubeVersion),
+		rules.TemplateLinterReleaseName(lo.ReleaseName),
 		rules.TemplateLinterSkipSchemaValidation(lo.SkipSchemaValidation))
 	rules.Dependencies(&result)
 	rules.Crds(&result)
