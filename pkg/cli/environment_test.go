@@ -219,6 +219,48 @@ func TestEnvOrBool(t *testing.T) {
 	}
 }
 
+func TestEnvCSV(t *testing.T) {
+	const envName = "TEST_ENV_CSV"
+	tests := []struct {
+		name     string
+		val      string
+		expected []string
+	}{
+		{
+			name:     "empty",
+			val:      "",
+			expected: nil,
+		},
+		{
+			name:     "only separators",
+			val:      " , ,, ",
+			expected: nil,
+		},
+		{
+			name:     "plain list",
+			val:      "admins,devs",
+			expected: []string{"admins", "devs"},
+		},
+		{
+			name:     "spaces around values",
+			val:      "admins, devs ,  ops",
+			expected: []string{"admins", "devs", "ops"},
+		},
+		{
+			name:     "empty values in the middle",
+			val:      "admins,,devs, ,ops",
+			expected: []string{"admins", "devs", "ops"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(envName, tt.val)
+			assert.Equal(t, tt.expected, envCSV(envName))
+		})
+	}
+}
+
 func TestUserAgentHeaderInK8sRESTClientConfig(t *testing.T) {
 	cleanup := resetEnv()
 	t.Cleanup(cleanup)
